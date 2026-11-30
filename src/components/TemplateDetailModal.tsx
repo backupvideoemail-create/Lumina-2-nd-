@@ -27,7 +27,8 @@ import { Template, TemplateInputDef, FxRateStatus } from '../types';
 import {
   normalizeTemplateReadinessStatus,
   getBilingualCustomizationChips,
-  isSmartCanvasCustomization
+  isSmartCanvasCustomization,
+  resolveTemplateInputSlots
 } from '../services/validation/templateReadiness';
 import { useApp } from '../context/AppContext';
 import { isVideoMedia } from '../utils/mediaUtils';
@@ -37,7 +38,8 @@ import {
   calculateEstimatedProviderCostUsd,
   getRegisteredModelEntry,
   MODEL_REGISTRY,
-  resolveCanonicalModelId
+  resolveCanonicalModelId,
+  resolveTemplateCapability
 } from '../services/pricing/pricingService';
 import { queueHdDownload, protectMediaUrl, unprotectMediaUrl, isCachedBlobUrl } from '../services/media/hdDownloadQueue';
 import {
@@ -381,21 +383,10 @@ export const TemplateDetailModal: React.FC = () => {
       setWardrobeSource((selectedTemplate.defaultWardrobeSource as any) || 'AUTO');
       setWardrobeSourceA('AUTO');
       setWardrobeSourceB('AUTO');
-      const modelEntry = getRegisteredModelEntry(selectedTemplate.model);
-      const isSmartSelected = Boolean(
-        (selectedTemplate as any).isSmartTemplate ||
-        (selectedTemplate as any).smartMode ||
-        (selectedTemplate as any).source === 'smart' ||
-        (selectedTemplate as any).smartAssetRole ||
-        selectedTemplate.engine === 'SMART_TEMPLATE'
-      );
-      const verifiedResolutions = isSmartSelected
-        ? (['720p', '1080p'] as Array<'480p' | '720p' | '1080p'>)
-        : modelEntry
-        ? (Object.entries(modelEntry.resolutionTariffs)
-            .filter(([_, t]) => t.supportStatus === 'SUPPORTED')
-            .map(([res]) => res as '480p' | '720p' | '1080p'))
-        : [];
+      const cap = resolveTemplateCapability(selectedTemplate);
+      const modelEntry = cap.modelEntry || getRegisteredModelEntry(selectedTemplate.model);
+      const isSmartSelected = cap.isSmartCanvas || Boolean((selectedTemplate as any).smartAssetRole);
+      const verifiedResolutions = cap.supportedResolutions;
       if (verifiedResolutions.length > 0) {
         setSelectedResolution(verifiedResolutions[0]);
       } else if (modelEntry?.appDefaultResolution) {
@@ -424,22 +415,21 @@ export const TemplateDetailModal: React.FC = () => {
 
   const tpl = selectedTemplate;
   const userBalance = wallet?.balance ?? 0;
-  const isSmartTemplate = Boolean((tpl as any).isSmartTemplate || (tpl as any).smartMode || (tpl as any).source === 'smart' || (tpl as any).smartAssetRole || tpl.engine === 'SMART_TEMPLATE');
+  const tplCapability = resolveTemplateCapability(tpl);
+  const isSmartTemplate = tplCapability.isSmartCanvas || Boolean((tpl as any).smartAssetRole);
 
-  const canonicalModel = resolveCanonicalModelId(tpl.model) || tpl.model || '';
-  const modelEntry = getRegisteredModelEntry(tpl.model);
-  const supportedResolutions = isSmartTemplate
-    ? (['720p', '1080p'] as Array<'480p' | '720p' | '1080p'>)
-    : modelEntry
-    ? (Object.entries(modelEntry.resolutionTariffs)
-        .filter(([_, t]) => t.supportStatus === 'SUPPORTED')
-        .map(([res]) => res as '480p' | '720p' | '1080p'))
-    : [];
+  const canonicalModel = tplCapability.canonicalModel || resolveCanonicalModelId(tpl.model) || tpl.model || '';
+  const modelEntry = tplCapability.modelEntry || getRegisteredModelEntry(tpl.model);
+  const supportedResolutions = tplCapability.supportedResolutions;
 
   const selectedResolutionTariff = modelEntry?.resolutionTariffs[selectedResolution];
-  const isResolutionSupported = isSmartTemplate ? true : selectedResolutionTariff?.supportStatus === 'SUPPORTED';
+  const isResolutionSupported = isSmartTemplate
+    ? true
+    : modelEntry
+    ? selectedResolutionTariff?.supportStatus === 'SUPPORTED'
+    : tplCapability.isLegacyCustomOverride && tplCapability.supportedResolutions.includes(selectedResolution);
 
-  const isDurationSupported = isSmartTemplate || modelEntry?.billingUnit === 'per_image'
+  const isDurationSupported = isSmartTemplate || modelEntry?.billingUnit === 'per_image' || tplCapability.isLegacyCustomOverride
     ? true
     : (modelEntry?.minDurationSeconds !== undefined && modelEntry?.maxDurationSeconds !== undefined
         ? (selectedDuration >= modelEntry.minDurationSeconds && selectedDuration <= modelEntry.maxDurationSeconds)
@@ -506,88 +496,29 @@ export const TemplateDetailModal: React.FC = () => {
     setNeedsUserSoundInteraction(false);
   };
 
-  // Derive required upload slots by prioritizing explicit requiredInputs first,
-  // then configured inputType / recipe.inputType, avoiding defaulting to video slot solely because tpl.type === 'video'
-  const requiredSlots: TemplateInputDef[] = (() => {
-    // Couple category defaults to 2 separate customer photos
-    if (tpl.category === 'Couple') {
-      if (tpl.requiredInputs && tpl.requiredInputs.length >= 2) {
-        return tpl.requiredInputs;
-      }
-      return [
-        {
-          id: 'partner_1',
-          slotId: 'partner_1',
-          label: 'Upload Your Photo',
-          type: 'image',
-          isRequired: true,
-          description: 'आपकी Photo (Person A / Boy)'
-        },
-        {
-          id: 'partner_2',
-          slotId: 'partner_2',
-          label: 'Upload Partner Photo',
-          type: 'image',
-          isRequired: true,
-          description: 'Partner की Photo (Person B / Girl)'
-        }
-      ];
-    }
-    if (tpl.requiredInputs && tpl.requiredInputs.length > 0) {
-      return tpl.requiredInputs;
-    }
-    // Check configured inputType
-    const configuredType = tpl.inputType || tpl.recipe?.inputType;
-    if (configuredType === 'IMAGE_ONLY') {
-      return [
-        {
-          id: 'slot_1',
-          label: 'Upload User Face Photo',
-          type: 'image',
-          description: 'Clear front-facing User Face photo'
-        }
-      ];
-    }
-    if (configuredType === 'VIDEO_ONLY') {
-      return [
-        {
-          id: 'slot_1',
-          label: 'Upload Driving Video',
-          type: 'video',
-          description: 'Clear portrait driving video'
-        }
-      ];
-    }
-    if (configuredType === 'IMAGE_OR_VIDEO') {
-      return [
-        {
-          id: 'slot_1',
-          label: 'Upload Face Photo or Video',
-          type: 'image',
-          description: 'Clear front-facing portrait photo'
-        }
-      ];
-    }
-    // Default fallback: if template is face swap, has drivingVideoUrl, or is photo, expect customer face photo
-    if (tpl.isFaceSwap || tpl.drivingVideoUrl || tpl.recipe?.drivingVideoUrl || tpl.type === 'photo') {
-      return [
-        {
-          id: 'slot_1',
-          label: 'Upload User Face Photo',
-          type: 'image',
-          description: 'Clear front-facing User Face photo'
-        }
-      ];
-    }
-    return [
-      {
-        id: 'slot_1',
-        label: 'Upload Video',
-        type: 'video',
-        description: 'Clear walking or portrait video'
-      }
-    ];
-  })();
+  // Derive required upload slots universally via central registry + templateReadiness resolver
+  const resolvedSlots = resolveTemplateInputSlots(tpl);
+  const requiredSlots: TemplateInputDef[] =
+    tpl.category === 'Couple' && resolvedSlots.length < 2
+      ? [
+          {
+            id: 'partner_1',
+            slotId: 'partner_1',
+            label: 'Upload Your Photo',
+            type: 'image',
+            isRequired: true,
+            description: 'आपकी Photo (Person A / Boy)'
+          },
+          {
+            id: 'partner_2',
+            slotId: 'partner_2',
+            label: 'Upload Partner Photo',
+            type: 'image',
+            isRequired: true,
+            description: 'Partner की Photo (Person B / Girl)'
+          }
+        ]
+      : resolvedSlots;
 
   const hasVideoSlots = requiredSlots.some((s) => s.type === 'video');
   const totalSlots = requiredSlots.length;

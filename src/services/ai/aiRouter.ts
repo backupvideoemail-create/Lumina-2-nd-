@@ -18,7 +18,13 @@ import { videoProviderAdapter } from './videoProviderAdapter.ts';
 import { faceSwapAdapter } from './faceSwapAdapter.ts';
 import { smartCanvasAdapter } from './smartCanvasAdapter.ts';
 import { isUnifiedPrompt } from '../../config/globalMasterPrompt.ts';
-import { MODEL_REGISTRY, calculateEstimatedProviderCostUsd, getRegisteredModelEntry, resolveCanonicalModelId } from '../pricing/pricingService.ts';
+import {
+  MODEL_REGISTRY,
+  calculateEstimatedProviderCostUsd,
+  getRegisteredModelEntry,
+  resolveCanonicalModelId,
+  resolveTemplateCapability
+} from '../pricing/pricingService.ts';
 
 export interface ModelEvaluationCandidate {
   modelId: string;
@@ -48,18 +54,39 @@ export function evaluateBestCompatibleModel(
   const candidates: ModelEvaluationCandidate[] = [];
 
   for (const entry of allEntries) {
-    // 1. Modality & Workflow Compatibility
-    let isCompatible = false;
-    if (modality === 'image') {
-      isCompatible = entry.workflow === 'PHOTO_GENERATION' || entry.workflow === 'PHOTO_EDIT';
-    } else if (modality === 'face_swap') {
-      isCompatible = entry.workflow === 'MOTION_TRANSFER' || entry.workflow === 'OBJECT_SWAP' || entry.workflow === 'VIDEO_FACE_REPLACEMENT';
-    } else if (modality === 'video') {
-      isCompatible = entry.workflow === 'VIDEO_EDIT' || entry.workflow === 'IMAGE_TO_VIDEO' || entry.workflow === 'MOTION_TRANSFER';
+    // Exclude deterministic local SmartCanvas engines from paid AI auto-selection
+    if (entry.engine !== 'AI_GENERATION') {
+      candidates.push({
+        modelId: entry.modelId,
+        provider: entry.provider,
+        workflow: entry.workflow,
+        isEvaluationOnly: false,
+        isCompatible: false,
+        isVerified: false,
+        estimatedCostUsd: null,
+        status: 'INCOMPATIBLE_WORKFLOW',
+        reason: `Engine ${entry.engine} is deterministic local rendering, excluded from AI model selection.`
+      });
+      continue;
     }
 
-    if (preferredWorkflow && isCompatible) {
-      if (entry.workflow !== preferredWorkflow && preferredWorkflow !== 'auto') {
+    const workflowNames = new Set(entry.supportedWorkflows.map((w) => w.workflow));
+    workflowNames.add(entry.workflow);
+
+    // 1. Modality & Workflow Compatibility derived from central registry supportedWorkflows
+    let isCompatible = false;
+    if (modality === 'image') {
+      isCompatible = entry.templateTypes.includes('photo') && (workflowNames.has('PHOTO_GENERATION') || workflowNames.has('PHOTO_EDIT'));
+    } else if (modality === 'face_swap') {
+      isCompatible = Boolean(entry.isFaceSwapCapable) && (workflowNames.has('MOTION_TRANSFER') || workflowNames.has('OBJECT_SWAP') || workflowNames.has('VIDEO_FACE_REPLACEMENT'));
+    } else if (modality === 'video') {
+      isCompatible = entry.templateTypes.includes('video') && (workflowNames.has('VIDEO_EDIT') || workflowNames.has('IMAGE_TO_VIDEO') || workflowNames.has('MOTION_TRANSFER'));
+    }
+
+    if (preferredWorkflow && isCompatible && preferredWorkflow !== 'auto') {
+      const hasExactWorkflow = workflowNames.has(preferredWorkflow) || workflowNames.has(preferredWorkflow.toUpperCase());
+      const isReservedVideoWf = ['MOTION_TRANSFER', 'OBJECT_SWAP', 'VIDEO_FACE_REPLACEMENT', 'VIDEO_EDIT', 'IMAGE_TO_VIDEO'].includes(preferredWorkflow.toUpperCase());
+      if (!hasExactWorkflow && !(modality === 'image' && entry.allowCustomStyleWorkflows && !isReservedVideoWf)) {
         isCompatible = false;
       }
     }
@@ -268,23 +295,30 @@ export class AIRouter {
     }
 
     const explicitProvider = (activeWorkflowConfig?.provider || params.provider || '').toString().trim().toLowerCase();
-    const resolvedAdapter = (activeWorkflowConfig?.adapter || params.adapter || '').toString().trim();
+    const explicitAdapter = (activeWorkflowConfig?.adapter || params.adapter || '').toString().trim();
     const workflowName = (activeWorkflowConfig?.workflow || params.workflow || '').toString().trim();
     const drivingVideoUrl = activeWorkflowConfig?.drivingVideoUrl || params.drivingVideoUrl || recipe?.drivingVideoUrl;
-    const isSmartTemplateRoute =
-      params.engine === 'SMART_TEMPLATE' ||
-      explicitProvider === 'smart_template' ||
-      resolvedAdapter === 'smartCanvas';
-
-    const rawProvider = isSmartTemplateRoute
-      ? 'smart_template'
-      : (
-          explicitProvider ||
-          (params.templateType === 'video' ? (drivingVideoUrl ? 'higgsfield' : '') : 'gemini')
-        );
-
     const rawModel = (activeWorkflowConfig?.model || params.model || '').toString().trim();
-    let selectedModel: string | undefined = rawModel ? resolveCanonicalModelId(rawModel) : undefined;
+
+    const resolvedCap = resolveTemplateCapability({
+      type: params.templateType,
+      engine: params.engine || activeWorkflowConfig?.engine,
+      provider: explicitProvider || (drivingVideoUrl && !rawModel ? 'higgsfield' : undefined),
+      adapter: explicitAdapter,
+      model: rawModel === 'auto' ? '' : rawModel,
+      workflow: workflowName,
+      recipe: activeWorkflowConfig
+    });
+
+    const isSmartTemplateRoute = resolvedCap.isSmartCanvas;
+    const rawProvider = resolvedCap.provider;
+    const resolvedAdapter = explicitAdapter || resolvedCap.adapter;
+
+    let selectedModel: string | undefined = rawModel
+      ? rawModel === 'auto'
+        ? 'auto'
+        : resolvedCap.canonicalModel || resolveCanonicalModelId(rawModel) || rawModel
+      : undefined;
 
     if (isSmartTemplateRoute) {
       if (!selectedModel || selectedModel === 'auto') {
@@ -306,7 +340,7 @@ export class AIRouter {
       throw new Error(`MODEL_EVALUATION_ONLY: Model '${selectedModel}' is configured for internal evaluation only and is guarded from production customer generation.`);
     }
 
-    // Strict Registry Provider & Workflow Parity Checks (never mix providers/models/adapters)
+    // Strict Registry Provider & Adapter Parity Checks (preserve unrecognized Legacy Custom Override models)
     if (regEntry) {
       const expectedProvider = regEntry.provider;
       const providerCompatible =
@@ -478,11 +512,12 @@ export class AIRouter {
       });
     }
 
-    // Video execution path: ONLY route to videoProviderAdapter when explicitly Omni/Veo compatible
+    // Video execution path: route via videoProviderAdapter when registry-compatible or explicit Omni/Veo Legacy Custom Override
     const isOmniCompatible =
-      ['google_omni', 'google_veo', 'gemini'].includes(rawProvider) &&
-      (!resolvedAdapter || resolvedAdapter === 'videoProviderAdapter') &&
-      (!selectedModel || selectedModel.includes('omni') || selectedModel.startsWith('veo'));
+      (regEntry?.adapterId === 'videoProviderAdapter' ||
+        (['google_omni', 'google_veo', 'gemini'].includes(rawProvider) &&
+          (!resolvedAdapter || resolvedAdapter === 'videoProviderAdapter') &&
+          (!selectedModel || selectedModel.includes('omni') || selectedModel.startsWith('veo'))));
 
     if (!isOmniCompatible) {
       throw new Error(

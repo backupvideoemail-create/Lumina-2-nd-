@@ -63,18 +63,21 @@ import {
   FACE_SWAP_COMPATIBLE_COMBINATIONS,
   getRegisteredModelEntry,
   calculateEstimatedProviderCostUsd,
-  resolveAuthoritativeTemplatePricing
+  resolveAuthoritativeTemplatePricing,
+  resolveTemplateCapability,
+  getRegistryProviderOptions,
+  getRegistryModelsForProvider,
+  getRegistryWorkflowsForModel
 } from '../services/pricing/pricingService';
 
-const SMART_CANVAS_WORKFLOW_OPTIONS: Array<{ value: string; label: string; type: 'photo' | 'video' }> = [
-  { value: 'retro-polaroid-warm', label: 'Retro Polaroid Warm (Photo)', type: 'photo' },
-  { value: 'story-clean-minimal', label: 'Story Clean Minimal (Photo)', type: 'photo' },
-  { value: 'dark-academia-mood', label: 'Dark Academia Mood (Photo)', type: 'photo' },
-  { value: 'bali-jungle-glow', label: 'Bali Jungle Glow (Photo)', type: 'photo' },
-  { value: 'film-strip-carousel', label: 'Film Strip Carousel (Photo)', type: 'photo' },
-  { value: 'good-morning-frame', label: 'Good Morning Frame (Photo)', type: 'photo' },
-  { value: 'synthwave-grid-animation', label: 'Synthwave Grid Animation (5s Video)', type: 'video' }
-];
+const SMART_CANVAS_WORKFLOW_OPTIONS: Array<{ value: string; label: string; type: 'photo' | 'video' }> =
+  getRegistryWorkflowsForModel('smart_canvas_ffmpeg')
+    .filter((w) => w.workflow !== 'VIDEO_EDIT' && w.workflow !== 'cyber-synthwave-horizon')
+    .map((w) => ({
+      value: w.workflow,
+      label: w.workflowLabel,
+      type: w.templateTypes.includes('video') ? 'video' : 'photo'
+    }));
 
 interface TemplateManagerModalProps {
   isOpen: boolean;
@@ -1125,7 +1128,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplDurationSeconds(
       tpl.durationSeconds || tpl.recipe?.duration || (tpl.type === 'video' ? (restoredEngine === 'SMART_TEMPLATE' ? 5 : 4) : undefined)
     );
-    if (restoredEngine === 'SMART_TEMPLATE' || restoredProvider === 'smart_template') {
+    const restoredCap = resolveTemplateCapability(tpl);
+    if (restoredCap.isLegacyCustomOverride) {
+      setRecipePreset('custom');
+    } else if (restoredEngine === 'SMART_TEMPLATE' || restoredProvider === 'smart_template') {
       setRecipePreset('smart_canvas');
     } else if (restoredModel === 'hf_mult_replace_object_flash') {
       setRecipePreset('higgsfield_object_swap');
@@ -1154,14 +1160,13 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       .map((t) => t.trim())
       .filter(Boolean);
 
-    const resolvedAdapter =
-      tplEngine === 'SMART_TEMPLATE' || recipeProvider === 'smart_template'
-        ? 'smartCanvas'
-        : recipeProvider === 'higgsfield'
-        ? 'faceSwapAdapter'
-        : recipeProvider === 'google_omni' || recipeProvider === 'google_veo' || recipeModel.includes('omni')
-        ? 'videoProviderAdapter'
-        : 'geminiAdapter';
+    const resolvedAdapter = resolveTemplateCapability({
+      type: tplDetectedType,
+      engine: tplEngine,
+      provider: recipeProvider,
+      model: recipeModel,
+      workflow: recipeWorkflow
+    }).adapter;
 
     const resolvedDuration =
       tplDetectedType === 'video'
@@ -4734,72 +4739,244 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     </button>
                   </div>
 
-                  {/* Provider, Engine & Model */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[11px] font-bold text-stone-300">AI / Render Provider</label>
-                      <select
-                        value={recipeProvider}
-                        onChange={(e) => {
-                          const nextProvider = e.target.value;
-                          setRecipeProvider(nextProvider);
-                          if (nextProvider === 'smart_template') {
-                            setTplEngine('SMART_TEMPLATE');
-                            setRecipeModel('smart_canvas_ffmpeg');
-                          } else {
-                            setTplEngine('AI_GENERATION');
-                          }
-                          setRecipePreset('custom');
-                        }}
-                        className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
-                      >
-                        <option value="gemini">Google Gemini (Photo)</option>
-                        <option value="higgsfield">Higgsfield Genjutsu Light (Video)</option>
-                        <option value="smart_template">Smart Canvas (Local Resvg/FFmpeg)</option>
-                        <option value="google_omni">Google Gemini Omni 1.2 (Evaluation-Only)</option>
-                      </select>
-                    </div>
+                  {/* Provider, Model & Workflow (Registry-Driven Cascading Selectors + Custom Override) */}
+                  {(() => {
+                    const providerOptions = getRegistryProviderOptions({ includeEvaluationOnly: true });
+                    const normalizedProvKey =
+                      recipeProvider === 'google_veo' || (recipeProvider === 'gemini' && recipeModel.includes('omni'))
+                        ? 'google_omni'
+                        : recipeProvider;
+                    const modelsForProvider = getRegistryModelsForProvider(normalizedProvKey, { includeEvaluationOnly: true });
+                    const activeModelEntry = getRegisteredModelEntry(recipeModel);
+                    const workflowsForModel = activeModelEntry ? getRegistryWorkflowsForModel(activeModelEntry.modelId) : [];
+                    const isKnownWorkflow = workflowsForModel.some(
+                      (w) => w.workflow.toLowerCase() === recipeWorkflow.toLowerCase()
+                    );
+                    const liveCap = resolveTemplateCapability({
+                      type: tplDetectedType,
+                      engine: tplEngine,
+                      provider: recipeProvider,
+                      model: recipeModel,
+                      workflow: recipeWorkflow,
+                      inputType: tplInputType,
+                      requiredInputs: tplRequiredInputs
+                    });
 
-                    <div>
-                      <label className="text-[11px] font-bold text-stone-300">Model Name</label>
-                      <input
-                        type="text"
-                        value={recipeModel}
-                        onChange={(e) => setRecipeModel(e.target.value)}
-                        placeholder="e.g. gemini-3.1-flash-lite-image"
-                        className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
-                      />
-                    </div>
-                  </div>
+                    const isCustomOverrideMode = recipePreset === 'custom' || liveCap.isLegacyCustomOverride;
+                    const editKindLabel =
+                      liveCap.iterativeEditKind === 'true_output_edit'
+                        ? 'True Output Photo Edit'
+                        : liveCap.iterativeEditKind === 'instruction_rerender'
+                        ? 'Video Instruction Re-Render'
+                        : liveCap.iterativeEditKind === 'caption_rerender'
+                        ? 'Caption Text Re-Render'
+                        : 'No Iterative Edit';
 
-                  {/* Smart Canvas 7-Workflow Selector */}
-                  {(tplEngine === 'SMART_TEMPLATE' || recipeProvider === 'smart_template') && (
-                    <div>
-                      <label className="text-[11px] font-bold text-sky-300 block mb-1">
-                        Smart Canvas Workflow (All 7 Native Workflows)
-                      </label>
-                      <select
-                        value={recipeWorkflow}
-                        onChange={(e) => {
-                          const wf = e.target.value;
-                          setRecipeWorkflow(wf);
-                          const matched = SMART_CANVAS_WORKFLOW_OPTIONS.find((w) => w.value === wf);
-                          if (matched) {
-                            setTplDetectedType(matched.type);
-                            setTplDurationSeconds(matched.type === 'video' ? 5 : undefined);
-                            setTplResolutionLabel(matched.type === 'video' ? '720p' : '1080p');
-                          }
-                        }}
-                        className="w-full px-3 py-2 rounded-xl bg-black border border-sky-500/40 text-white text-xs focus:border-sky-400 focus:outline-none"
-                      >
-                        {SMART_CANVAS_WORKFLOW_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                    return (
+                      <div className="space-y-2.5">
+                        {isCustomOverrideMode && (
+                          <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-[10.5px] text-cyan-200 flex items-center justify-between gap-2">
+                            <span>
+                              <strong>Custom Override Active:</strong> Legacy or custom provider/model/workflow fields are preserved intact without registry restrictions.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] font-bold text-stone-300">AI / Render Provider</label>
+                            {isCustomOverrideMode && !providerOptions.some((p) => p.provider === normalizedProvKey) ? (
+                              <input
+                                type="text"
+                                value={recipeProvider}
+                                onChange={(e) => setRecipeProvider(e.target.value)}
+                                placeholder="e.g. gemini or custom provider"
+                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-cyan-500/40 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                              />
+                            ) : (
+                              <select
+                                value={normalizedProvKey}
+                                onChange={(e) => {
+                                  const nextProvider = e.target.value;
+                                  setRecipeProvider(nextProvider);
+                                  if (nextProvider === 'smart_template') {
+                                    setTplEngine('SMART_TEMPLATE');
+                                  } else {
+                                    setTplEngine('AI_GENERATION');
+                                  }
+                                  if (recipePreset !== 'custom') {
+                                    const nextModels = getRegistryModelsForProvider(nextProvider, { includeEvaluationOnly: true });
+                                    const firstModel = nextModels[0];
+                                    if (firstModel) {
+                                      setRecipeModel(firstModel.modelId);
+                                      const firstWf = firstModel.supportedWorkflows[0];
+                                      if (firstWf) {
+                                        setRecipeWorkflow(firstWf.workflow);
+                                        const nextType = firstWf.templateTypes[0] || 'photo';
+                                        setTplDetectedType(nextType);
+                                        setTplResolutionLabel(firstModel.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
+                                        setTplDurationSeconds(nextType === 'video' ? (firstModel.appDefaultDurationSeconds || 4) : undefined);
+                                      }
+                                      setTplCostUsd(firstModel.publishedPerImageUsd ?? 0.25);
+                                    }
+                                  }
+                                }}
+                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                              >
+                                {providerOptions.map((p) => (
+                                  <option key={p.provider} value={p.provider}>
+                                    {p.providerLabel}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+
+                          <div>
+                            <label className="text-[11px] font-bold text-stone-300">Model Name</label>
+                            {isCustomOverrideMode || modelsForProvider.length === 0 ? (
+                              <input
+                                type="text"
+                                value={recipeModel}
+                                onChange={(e) => setRecipeModel(e.target.value)}
+                                placeholder="e.g. gemini-3.1-flash-lite-image"
+                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none font-mono"
+                              />
+                            ) : (
+                              <select
+                                value={activeModelEntry && modelsForProvider.some((m) => m.modelId === activeModelEntry.modelId) ? activeModelEntry.modelId : recipeModel}
+                                onChange={(e) => {
+                                  const nextModelId = e.target.value;
+                                  setRecipeModel(nextModelId);
+                                  const nextEntry = getRegisteredModelEntry(nextModelId);
+                                  if (nextEntry) {
+                                    const nextWf = nextEntry.supportedWorkflows[0];
+                                    if (nextWf && (!nextEntry.allowCustomStyleWorkflows || isKnownWorkflow || !recipeWorkflow)) {
+                                      setRecipeWorkflow(nextWf.workflow);
+                                    }
+                                    const nextType = nextEntry.templateTypes[0] || 'photo';
+                                    setTplDetectedType(nextType);
+                                    setTplResolutionLabel(nextEntry.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
+                                    setTplDurationSeconds(nextType === 'video' ? (nextEntry.appDefaultDurationSeconds || 4) : undefined);
+                                    if (nextEntry.publishedPerImageUsd !== undefined) {
+                                      setTplCostUsd(nextEntry.publishedPerImageUsd);
+                                    }
+                                  }
+                                }}
+                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none font-mono"
+                              >
+                                {modelsForProvider.map((m) => (
+                                  <option key={m.modelId} value={m.modelId}>
+                                    {m.modelLabel || m.modelId}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Registry-Driven Workflow Selector (keeps SmartCanvas 7 workflows + style-slug inputs) */}
+                        {(tplEngine === 'SMART_TEMPLATE' || recipeProvider === 'smart_template') ? (
+                          <div>
+                            <label className="text-[11px] font-bold text-sky-300 block mb-1">
+                              Smart Canvas Workflow (All Native Registry Workflows)
+                            </label>
+                            <select
+                              value={SMART_CANVAS_WORKFLOW_OPTIONS.some((w) => w.value === recipeWorkflow) ? recipeWorkflow : SMART_CANVAS_WORKFLOW_OPTIONS[0]?.value || recipeWorkflow}
+                              onChange={(e) => {
+                                const wf = e.target.value;
+                                setRecipeWorkflow(wf);
+                                const matched = SMART_CANVAS_WORKFLOW_OPTIONS.find((w) => w.value === wf);
+                                if (matched) {
+                                  setTplDetectedType(matched.type);
+                                  setTplDurationSeconds(matched.type === 'video' ? 5 : undefined);
+                                  setTplResolutionLabel(matched.type === 'video' ? '720p' : '1080p');
+                                }
+                              }}
+                              className="w-full px-3 py-2 rounded-xl bg-black border border-sky-500/40 text-white text-xs focus:border-sky-400 focus:outline-none"
+                            >
+                              {SMART_CANVAS_WORKFLOW_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                              {!SMART_CANVAS_WORKFLOW_OPTIONS.some((w) => w.value === recipeWorkflow) && recipeWorkflow && (
+                                <option value={recipeWorkflow}>{recipeWorkflow} (Custom)</option>
+                              )}
+                            </select>
+                          </div>
+                        ) : !isCustomOverrideMode && workflowsForModel.length > 0 ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                                Supported Workflow
+                              </label>
+                              <select
+                                value={isKnownWorkflow ? workflowsForModel.find((w) => w.workflow.toLowerCase() === recipeWorkflow.toLowerCase())?.workflow : '__custom_style__'}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (val === '__custom_style__') {
+                                    if (isKnownWorkflow) setRecipeWorkflow('custom-style-workflow');
+                                    return;
+                                  }
+                                  setRecipeWorkflow(val);
+                                  const wfSpec = workflowsForModel.find((w) => w.workflow === val);
+                                  if (wfSpec) {
+                                    const nextType = wfSpec.templateTypes[0] || tplDetectedType;
+                                    setTplDetectedType(nextType);
+                                    if (wfSpec.defaultInputType) setTplInputType(wfSpec.defaultInputType);
+                                  }
+                                }}
+                                className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                              >
+                                {workflowsForModel.map((wf) => (
+                                  <option key={wf.workflow} value={wf.workflow}>
+                                    {wf.workflowLabel}
+                                  </option>
+                                ))}
+                                {activeModelEntry?.allowCustomStyleWorkflows && (
+                                  <option value="__custom_style__">Custom Style Workflow Slug</option>
+                                )}
+                              </select>
+                            </div>
+                            {activeModelEntry?.allowCustomStyleWorkflows && !isKnownWorkflow && (
+                              <div>
+                                <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                                  Style Workflow Slug
+                                </label>
+                                <input
+                                  type="text"
+                                  value={recipeWorkflow}
+                                  onChange={(e) => setRecipeWorkflow(e.target.value)}
+                                  placeholder="e.g. neural-portrait-studio"
+                                  className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs font-mono focus:border-[#ff9f00] focus:outline-none"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                              Execution Workflow Identifier
+                            </label>
+                            <input
+                              type="text"
+                              value={recipeWorkflow}
+                              onChange={(e) => setRecipeWorkflow(e.target.value)}
+                              placeholder="e.g. PHOTO_GENERATION or MOTION_TRANSFER"
+                              className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs font-mono focus:border-[#ff9f00] focus:outline-none"
+                            />
+                          </div>
+                        )}
+
+                        <div className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/10 text-[10px] text-stone-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>Adapter: <strong className="text-amber-300">{liveCap.adapter}</strong></span>
+                          <span>Edit Mode: <strong className="text-sky-300">{editKindLabel}</strong></span>
+                          <span>Quote: <strong className="text-emerald-300">{liveCap.quoteVerificationMode}</strong></span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {recipeModel.includes('omni') && (
                     <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-200 flex items-start gap-1.5">

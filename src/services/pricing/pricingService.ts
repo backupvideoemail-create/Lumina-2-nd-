@@ -49,6 +49,45 @@ export type SupportStatus = 'SUPPORTED' | 'UNSUPPORTED' | 'UNKNOWN';
 export type VerificationStatus = 'VERIFIED' | 'PENDING_QUOTE' | 'NOT_TESTED';
 export type BillingUnit = 'per_image' | 'per_second';
 
+export type IterativeEditKind =
+  | 'true_output_edit'
+  | 'instruction_rerender'
+  | 'caption_rerender'
+  | 'none';
+
+export type IterativeEditMode =
+  | 'image_edit'
+  | 'smart_rerender'
+  | 'video_instruction_rerender'
+  | 'unsupported';
+
+export type CustomizationCapabilityMode =
+  | 'visual_edit'
+  | 'video_instruction'
+  | 'caption_only'
+  | 'none';
+
+export type QuoteVerificationMode =
+  | 'per_image_published'
+  | 'per_second_pending_account_quote'
+  | 'per_second_published_eval'
+  | 'local_fixed';
+
+export type RequiredAssetRoleSpec = 'TEMPLATE_AFTER_REFERENCE' | 'TEMPLATE_DRIVING_VIDEO';
+
+export interface WorkflowCapabilitySpec {
+  workflow: string;
+  workflowLabel: string;
+  templateTypes: Array<'photo' | 'video'>;
+  generationSupported: boolean;
+  iterativeEditKind: IterativeEditKind;
+  iterativeEditMode: IterativeEditMode;
+  customizationMode: CustomizationCapabilityMode;
+  requiredAssetRoles: RequiredAssetRoleSpec[];
+  defaultInputType: 'IMAGE_ONLY' | 'VIDEO_ONLY' | 'IMAGE_OR_VIDEO' | 'NONE';
+  supportedInputRoles: string[];
+}
+
 export interface ResolutionTariff {
   resolution: '480p' | '720p' | '1080p';
   publishedListPricePerSecondUsd: number;
@@ -62,8 +101,12 @@ export interface ResolutionTariff {
 
 export interface ModelRegistryEntry {
   modelId: string;
+  modelLabel?: string;
+  engine: 'AI_GENERATION' | 'SMART_TEMPLATE';
   provider: 'higgsfield' | 'gemini' | 'smart_template';
+  providerLabel?: string;
   adapterId: 'geminiAdapter' | 'faceSwapAdapter' | 'videoProviderAdapter' | 'smartCanvas';
+  adapterLabel?: string;
   workflow:
     | 'VIDEO_FACE_REPLACEMENT'
     | 'OBJECT_SWAP'
@@ -72,6 +115,10 @@ export interface ModelRegistryEntry {
     | 'IMAGE_TO_VIDEO'
     | 'PHOTO_EDIT'
     | 'PHOTO_GENERATION';
+  templateTypes: Array<'photo' | 'video'>;
+  supportedWorkflows: WorkflowCapabilitySpec[];
+  allowCustomStyleWorkflows?: boolean;
+  defaultCustomWorkflowBehavior?: Omit<WorkflowCapabilitySpec, 'workflow' | 'workflowLabel'>;
   billingUnit: BillingUnit;
   publishedPerImageUsd?: number;
   accountQuotePerImageUsd?: number;
@@ -83,7 +130,9 @@ export interface ModelRegistryEntry {
   billsSourceVideo: boolean | 'UNKNOWN';
   endpointVerificationStatus: VerificationStatus;
   generationTestStatus: VerificationStatus;
+  quoteVerificationMode: QuoteVerificationMode;
   isEvaluationOnly?: boolean;
+  isFaceSwapCapable?: boolean;
 }
 
 export interface FaceSwapProviderOption {
@@ -103,62 +152,6 @@ export interface FaceSwapProviderOption {
 }
 
 /**
- * Cascading FaceSwap / Character Video Provider -> Adapter -> Model -> Workflow Compatibility Matrix.
- */
-export const FACE_SWAP_COMPATIBLE_COMBINATIONS: FaceSwapProviderOption[] = [
-  {
-    provider: 'higgsfield',
-    providerLabel: 'Higgsfield AI (Genjutsu Light)',
-    adapters: [
-      {
-        adapter: 'faceSwapAdapter',
-        adapterLabel: 'Higgsfield Genjutsu Motion & Swap Adapter',
-        models: [
-          {
-            model: 'hf_mult_motion_control_flash',
-            modelLabel: 'Motion Control Flash (genjutsu-light/motion-transfer/v1.0)',
-            workflows: [
-              { workflow: 'MOTION_TRANSFER', workflowLabel: 'Motion Transfer & Face Swap (MOTION_TRANSFER)' }
-            ],
-            supportedResolutions: ['480p', '720p', '1080p']
-          },
-          {
-            model: 'hf_mult_replace_object_flash',
-            modelLabel: 'Object Swap Flash (genjutsu-light/object-swap/v1.0)',
-            workflows: [
-              { workflow: 'OBJECT_SWAP', workflowLabel: 'Character / Object Swap (OBJECT_SWAP)' }
-            ],
-            supportedResolutions: ['720p', '1080p']
-          }
-        ]
-      }
-    ]
-  },
-  {
-    provider: 'gemini',
-    providerLabel: 'Google Gemini Video (Omni 1.2 Flash)',
-    adapters: [
-      {
-        adapter: 'videoProviderAdapter',
-        adapterLabel: 'Gemini Interactions Omni Video Adapter',
-        models: [
-          {
-            model: 'gemini-omni-1.2-flash',
-            modelLabel: 'Gemini Omni 1.2 Flash',
-            workflows: [
-              { workflow: 'VIDEO_EDIT', workflowLabel: 'Omni Video Edit (VIDEO_EDIT)' },
-              { workflow: 'IMAGE_TO_VIDEO', workflowLabel: 'Image-to-Video (IMAGE_TO_VIDEO)' }
-            ],
-            supportedResolutions: ['720p', '1080p'],
-            isEvaluationOnly: true
-          }
-        ]
-      }
-    ]
-  }
-];
-
-/**
  * Legacy / Alias Model Normalization Map (preserves templates untouched while resolving registry specs cleanly).
  */
 export const MODEL_ALIAS_MAP: Record<string, string> = {
@@ -171,6 +164,17 @@ export const MODEL_ALIAS_MAP: Record<string, string> = {
   'higgsfield/genjutsu/motion-transfer/v1.0': 'hf_mult_motion_control_flash',
   'higgsfield/genjutsu-light/object-swap/v1.0': 'hf_mult_replace_object_flash'
 };
+
+export const LEGACY_SMART_CANVAS_MODEL_IDS = new Set<string>([
+  'smart_canvas',
+  'smart_canvas_ffmpeg',
+  'film-grain-engine',
+  'story-grid-v1',
+  'academia-v1',
+  'travel-v1',
+  'collage-v1',
+  'synthwave-v2'
+]);
 
 export function resolveCanonicalModelId(modelId?: string | null): string {
   const clean = (modelId || '').trim();
@@ -186,15 +190,175 @@ export function getRegisteredModelEntry(modelId?: string | null): ModelRegistryE
   return MODEL_REGISTRY[canonical];
 }
 
+const SMART_CANVAS_PHOTO_WORKFLOW_SPECS: WorkflowCapabilitySpec[] = [
+  {
+    workflow: 'retro-polaroid-warm',
+    workflowLabel: 'Retro Polaroid Warm (Photo)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'story-clean-minimal',
+    workflowLabel: 'Story Clean Minimal (Photo)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'dark-academia-mood',
+    workflowLabel: 'Dark Academia Mood (Photo)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'bali-jungle-glow',
+    workflowLabel: 'Bali Jungle Glow (Photo)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'film-strip-carousel',
+    workflowLabel: 'Film Strip Carousel (Photo)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'good-morning-frame',
+    workflowLabel: 'Good Morning Frame (Photo)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  }
+];
+
+const SMART_CANVAS_VIDEO_WORKFLOW_SPECS: WorkflowCapabilitySpec[] = [
+  {
+    workflow: 'synthwave-grid-animation',
+    workflowLabel: 'Synthwave Grid Animation (5s Video)',
+    templateTypes: ['video'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'cyber-synthwave-horizon',
+    workflowLabel: 'Cyber Synthwave Horizon (Video)',
+    templateTypes: ['video'],
+    generationSupported: true,
+    iterativeEditKind: 'caption_rerender',
+    iterativeEditMode: 'smart_rerender',
+    customizationMode: 'caption_only',
+    requiredAssetRoles: [],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  }
+];
+
+const GEMINI_PHOTO_WORKFLOW_SPECS: WorkflowCapabilitySpec[] = [
+  {
+    workflow: 'PHOTO_GENERATION',
+    workflowLabel: 'AI Photo Generation (Reference Fidelity)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'true_output_edit',
+    iterativeEditMode: 'image_edit',
+    customizationMode: 'visual_edit',
+    requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  },
+  {
+    workflow: 'PHOTO_EDIT',
+    workflowLabel: 'AI Photo Edit (Identity-Locked Inpaint)',
+    templateTypes: ['photo'],
+    generationSupported: true,
+    iterativeEditKind: 'true_output_edit',
+    iterativeEditMode: 'image_edit',
+    customizationMode: 'visual_edit',
+    requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+    defaultInputType: 'IMAGE_ONLY',
+    supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+  }
+];
+
 /**
- * Authoritative Model Registry.
+ * Authoritative Central Model & Template Capability Registry.
  */
 export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
   'hf_mult_motion_control_flash': {
     modelId: 'hf_mult_motion_control_flash',
+    modelLabel: 'Motion Control Flash (genjutsu-light/motion-transfer/v1.0)',
+    engine: 'AI_GENERATION',
     provider: 'higgsfield',
+    providerLabel: 'Higgsfield AI (Genjutsu Light)',
     adapterId: 'faceSwapAdapter',
+    adapterLabel: 'Higgsfield Genjutsu Motion & Swap Adapter',
     workflow: 'MOTION_TRANSFER',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'MOTION_TRANSFER',
+        workflowLabel: 'Motion Transfer & Face Swap (MOTION_TRANSFER)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'instruction_rerender',
+        iterativeEditMode: 'video_instruction_rerender',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: ['TEMPLATE_DRIVING_VIDEO'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+      },
+      {
+        workflow: 'VIDEO_FACE_REPLACEMENT',
+        workflowLabel: 'Video Face Replacement (VIDEO_FACE_REPLACEMENT)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'instruction_rerender',
+        iterativeEditMode: 'video_instruction_rerender',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: ['TEMPLATE_DRIVING_VIDEO'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+      }
+    ],
     billingUnit: 'per_second',
     resolutionTariffs: {
       '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.05, openApiDocPricePerSecondUsd: 0.0739, supportStatus: 'UNKNOWN', renderingTestStatus: 'NOT_TESTED' },
@@ -207,13 +371,34 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     appDefaultDurationSeconds: 4,
     billsSourceVideo: true,
     endpointVerificationStatus: 'PENDING_QUOTE',
-    generationTestStatus: 'NOT_TESTED'
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_second_pending_account_quote',
+    isFaceSwapCapable: true
   },
   'hf_mult_replace_object_flash': {
     modelId: 'hf_mult_replace_object_flash',
+    modelLabel: 'Object Swap Flash (genjutsu-light/object-swap/v1.0)',
+    engine: 'AI_GENERATION',
     provider: 'higgsfield',
+    providerLabel: 'Higgsfield AI (Genjutsu Light)',
     adapterId: 'faceSwapAdapter',
+    adapterLabel: 'Higgsfield Genjutsu Motion & Swap Adapter',
     workflow: 'OBJECT_SWAP',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'OBJECT_SWAP',
+        workflowLabel: 'Character / Object Swap (OBJECT_SWAP)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'none',
+        requiredAssetRoles: ['TEMPLATE_DRIVING_VIDEO'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO']
+      }
+    ],
     billingUnit: 'per_second',
     resolutionTariffs: {
       '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.05, openApiDocPricePerSecondUsd: 0.0739, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
@@ -226,13 +411,32 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     appDefaultDurationSeconds: 4,
     billsSourceVideo: true,
     endpointVerificationStatus: 'PENDING_QUOTE',
-    generationTestStatus: 'NOT_TESTED'
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_second_pending_account_quote',
+    isFaceSwapCapable: true
   },
   'gemini-2.5-flash-image': {
     modelId: 'gemini-2.5-flash-image',
+    modelLabel: 'Gemini 2.5 Flash Image ($0.039/img)',
+    engine: 'AI_GENERATION',
     provider: 'gemini',
+    providerLabel: 'Google Gemini (Photo AI)',
     adapterId: 'geminiAdapter',
+    adapterLabel: 'Google Gemini Photo & Edit Adapter',
     workflow: 'PHOTO_GENERATION',
+    templateTypes: ['photo'],
+    supportedWorkflows: GEMINI_PHOTO_WORKFLOW_SPECS,
+    allowCustomStyleWorkflows: true,
+    defaultCustomWorkflowBehavior: {
+      templateTypes: ['photo'],
+      generationSupported: true,
+      iterativeEditKind: 'true_output_edit',
+      iterativeEditMode: 'image_edit',
+      customizationMode: 'visual_edit',
+      requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+      defaultInputType: 'IMAGE_ONLY',
+      supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+    },
     billingUnit: 'per_image',
     publishedPerImageUsd: 0.039,
     resolutionTariffs: {
@@ -243,13 +447,31 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     appDefaultResolution: '1080p',
     billsSourceVideo: false,
     endpointVerificationStatus: 'VERIFIED',
-    generationTestStatus: 'NOT_TESTED'
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_image_published'
   },
   'gemini-3.1-flash-lite-image': {
     modelId: 'gemini-3.1-flash-lite-image',
+    modelLabel: 'Gemini 3.1 Flash Lite Image ($0.045/img)',
+    engine: 'AI_GENERATION',
     provider: 'gemini',
+    providerLabel: 'Google Gemini (Photo AI)',
     adapterId: 'geminiAdapter',
+    adapterLabel: 'Google Gemini Photo & Edit Adapter',
     workflow: 'PHOTO_GENERATION',
+    templateTypes: ['photo'],
+    supportedWorkflows: GEMINI_PHOTO_WORKFLOW_SPECS,
+    allowCustomStyleWorkflows: true,
+    defaultCustomWorkflowBehavior: {
+      templateTypes: ['photo'],
+      generationSupported: true,
+      iterativeEditKind: 'true_output_edit',
+      iterativeEditMode: 'image_edit',
+      customizationMode: 'visual_edit',
+      requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+      defaultInputType: 'IMAGE_ONLY',
+      supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+    },
     billingUnit: 'per_image',
     publishedPerImageUsd: 0.045,
     resolutionTariffs: {
@@ -260,13 +482,31 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     appDefaultResolution: '1080p',
     billsSourceVideo: false,
     endpointVerificationStatus: 'VERIFIED',
-    generationTestStatus: 'NOT_TESTED'
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_image_published'
   },
   'gemini-3.1-flash-image': {
     modelId: 'gemini-3.1-flash-image',
+    modelLabel: 'Gemini 3.1 Flash Image ($0.067/img)',
+    engine: 'AI_GENERATION',
     provider: 'gemini',
+    providerLabel: 'Google Gemini (Photo AI)',
     adapterId: 'geminiAdapter',
+    adapterLabel: 'Google Gemini Photo & Edit Adapter',
     workflow: 'PHOTO_GENERATION',
+    templateTypes: ['photo'],
+    supportedWorkflows: GEMINI_PHOTO_WORKFLOW_SPECS,
+    allowCustomStyleWorkflows: true,
+    defaultCustomWorkflowBehavior: {
+      templateTypes: ['photo'],
+      generationSupported: true,
+      iterativeEditKind: 'true_output_edit',
+      iterativeEditMode: 'image_edit',
+      customizationMode: 'visual_edit',
+      requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+      defaultInputType: 'IMAGE_ONLY',
+      supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+    },
     billingUnit: 'per_image',
     publishedPerImageUsd: 0.067,
     resolutionTariffs: {
@@ -277,13 +517,56 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     appDefaultResolution: '1080p',
     billsSourceVideo: false,
     endpointVerificationStatus: 'VERIFIED',
-    generationTestStatus: 'NOT_TESTED'
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_image_published'
   },
   'gemini-omni-1.2-flash': {
     modelId: 'gemini-omni-1.2-flash',
+    modelLabel: 'Gemini Omni 1.2 Flash (Evaluation-Only Video)',
+    engine: 'AI_GENERATION',
     provider: 'gemini',
+    providerLabel: 'Google Gemini Video (Omni 1.2 Flash)',
     adapterId: 'videoProviderAdapter',
+    adapterLabel: 'Gemini Interactions Omni Video Adapter',
     workflow: 'VIDEO_EDIT',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'VIDEO_EDIT',
+        workflowLabel: 'Omni Video Edit (VIDEO_EDIT)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'instruction_rerender',
+        iterativeEditMode: 'video_instruction_rerender',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: [],
+        defaultInputType: 'IMAGE_OR_VIDEO',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B', 'CUSTOMER_SOURCE_VIDEO']
+      },
+      {
+        workflow: 'IMAGE_TO_VIDEO',
+        workflowLabel: 'Image-to-Video (IMAGE_TO_VIDEO)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'instruction_rerender',
+        iterativeEditMode: 'video_instruction_rerender',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: [],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+      }
+    ],
+    allowCustomStyleWorkflows: true,
+    defaultCustomWorkflowBehavior: {
+      templateTypes: ['video'],
+      generationSupported: true,
+      iterativeEditKind: 'none',
+      iterativeEditMode: 'unsupported',
+      customizationMode: 'video_instruction',
+      requiredAssetRoles: [],
+      defaultInputType: 'IMAGE_ONLY',
+      supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B', 'CUSTOMER_SOURCE_VIDEO']
+    },
     billingUnit: 'per_second',
     resolutionTariffs: {
       '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
@@ -297,13 +580,82 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     billsSourceVideo: false,
     endpointVerificationStatus: 'VERIFIED',
     generationTestStatus: 'NOT_TESTED',
-    isEvaluationOnly: true
+    quoteVerificationMode: 'per_second_published_eval',
+    isEvaluationOnly: true,
+    isFaceSwapCapable: true
+  },
+  'smart_canvas': {
+    modelId: 'smart_canvas',
+    modelLabel: 'Smart Canvas Photo (Local Resvg Frame Engine)',
+    engine: 'SMART_TEMPLATE',
+    provider: 'smart_template',
+    providerLabel: 'Smart Canvas (Local Resvg/FFmpeg)',
+    adapterId: 'smartCanvas',
+    adapterLabel: 'Smart Canvas Deterministic Renderer',
+    workflow: 'PHOTO_GENERATION',
+    templateTypes: ['photo'],
+    supportedWorkflows: SMART_CANVAS_PHOTO_WORKFLOW_SPECS,
+    allowCustomStyleWorkflows: true,
+    defaultCustomWorkflowBehavior: {
+      templateTypes: ['photo'],
+      generationSupported: true,
+      iterativeEditKind: 'caption_rerender',
+      iterativeEditMode: 'smart_rerender',
+      customizationMode: 'caption_only',
+      requiredAssetRoles: [],
+      defaultInputType: 'IMAGE_ONLY',
+      supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+    },
+    billingUnit: 'per_image',
+    publishedPerImageUsd: 0,
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, publishedListPricePerImageUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0, publishedListPricePerImageUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, publishedListPricePerImageUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    appDefaultResolution: '1080p',
+    billsSourceVideo: false,
+    endpointVerificationStatus: 'VERIFIED',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'local_fixed'
   },
   'smart_canvas_ffmpeg': {
     modelId: 'smart_canvas_ffmpeg',
+    modelLabel: 'Smart Canvas Video & Motion (Local Resvg + FFmpeg)',
+    engine: 'SMART_TEMPLATE',
     provider: 'smart_template',
+    providerLabel: 'Smart Canvas (Local Resvg/FFmpeg)',
     adapterId: 'smartCanvas',
+    adapterLabel: 'Smart Canvas Deterministic Renderer',
     workflow: 'VIDEO_EDIT',
+    templateTypes: ['photo', 'video'],
+    supportedWorkflows: [
+      ...SMART_CANVAS_PHOTO_WORKFLOW_SPECS,
+      ...SMART_CANVAS_VIDEO_WORKFLOW_SPECS,
+      {
+        workflow: 'VIDEO_EDIT',
+        workflowLabel: 'Smart Canvas Video Frame (VIDEO_EDIT)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'caption_rerender',
+        iterativeEditMode: 'smart_rerender',
+        customizationMode: 'caption_only',
+        requiredAssetRoles: [],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+      }
+    ],
+    allowCustomStyleWorkflows: true,
+    defaultCustomWorkflowBehavior: {
+      templateTypes: ['photo', 'video'],
+      generationSupported: true,
+      iterativeEditKind: 'caption_rerender',
+      iterativeEditMode: 'smart_rerender',
+      customizationMode: 'caption_only',
+      requiredAssetRoles: [],
+      defaultInputType: 'IMAGE_ONLY',
+      supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+    },
     billingUnit: 'per_second',
     resolutionTariffs: {
       '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
@@ -311,11 +663,334 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
       '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' }
     },
     appDefaultResolution: '720p',
+    minDurationSeconds: 3,
+    maxDurationSeconds: 15,
+    appDefaultDurationSeconds: 5,
     billsSourceVideo: false,
     endpointVerificationStatus: 'VERIFIED',
-    generationTestStatus: 'NOT_TESTED'
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'local_fixed'
   }
 };
+
+/**
+ * Cascading FaceSwap / Character Video Provider -> Adapter -> Model -> Workflow Compatibility Matrix,
+ * dynamically derived from the single authoritative MODEL_REGISTRY.
+ */
+export function buildFaceSwapCompatibleCombinationsFromRegistry(): FaceSwapProviderOption[] {
+  const providerMap = new Map<string, FaceSwapProviderOption>();
+  for (const entry of Object.values(MODEL_REGISTRY)) {
+    if (!entry.isFaceSwapCapable) continue;
+    let provObj = providerMap.get(entry.provider);
+    if (!provObj) {
+      provObj = {
+        provider: entry.provider,
+        providerLabel: entry.providerLabel || entry.provider,
+        adapters: []
+      };
+      providerMap.set(entry.provider, provObj);
+    }
+    let adapterObj = provObj.adapters.find((a) => a.adapter === entry.adapterId);
+    if (!adapterObj) {
+      adapterObj = {
+        adapter: entry.adapterId,
+        adapterLabel: entry.adapterLabel || entry.adapterId,
+        models: []
+      };
+      provObj.adapters.push(adapterObj);
+    }
+    const supportedResolutions = (Object.entries(entry.resolutionTariffs) as Array<
+      ['480p' | '720p' | '1080p', ResolutionTariff]
+    >)
+      .filter(([, tariff]) => tariff.supportStatus !== 'UNSUPPORTED')
+      .map(([res]) => res);
+
+    adapterObj.models.push({
+      model: entry.modelId,
+      modelLabel: entry.modelLabel || entry.modelId,
+      workflows: entry.supportedWorkflows.map((w) => ({
+        workflow: w.workflow,
+        workflowLabel: w.workflowLabel
+      })),
+      supportedResolutions: supportedResolutions.length > 0 ? supportedResolutions : ['480p', '720p', '1080p'],
+      ...(entry.isEvaluationOnly ? { isEvaluationOnly: true } : {})
+    });
+  }
+  return Array.from(providerMap.values());
+}
+
+export const FACE_SWAP_COMPATIBLE_COMBINATIONS: FaceSwapProviderOption[] =
+  buildFaceSwapCompatibleCombinationsFromRegistry();
+
+export interface ResolvedTemplateCapability {
+  isRegistryMatched: boolean;
+  isLegacyCustomOverride: boolean;
+  isSmartCanvas: boolean;
+  engine: 'AI_GENERATION' | 'SMART_TEMPLATE';
+  provider: string;
+  adapter: string;
+  canonicalModel: string;
+  workflow: string;
+  modelEntry?: ModelRegistryEntry;
+  workflowCapability?: WorkflowCapabilitySpec;
+  generationSupported: boolean;
+  iterativeEditKind: IterativeEditKind;
+  iterativeEditMode: IterativeEditMode;
+  customizationMode: CustomizationCapabilityMode;
+  requiredAssetRoles: RequiredAssetRoleSpec[];
+  supportedResolutions: Array<'480p' | '720p' | '1080p'>;
+  quoteVerificationMode: QuoteVerificationMode | 'custom_override';
+  isEvaluationOnly: boolean;
+}
+
+/**
+ * Resolves a template or partial recipe configuration against the single authoritative MODEL_REGISTRY,
+ * while strictly preserving legacy/unrecognized Custom Override configurations without hiding or breaking them.
+ */
+export function resolveTemplateCapability(
+  tpl: Partial<Template> | {
+    type?: 'photo' | 'video';
+    engine?: string;
+    provider?: string;
+    adapter?: string;
+    model?: string;
+    workflow?: string;
+    inputType?: string;
+    requiredInputs?: any[];
+    recipe?: any;
+    isSmartTemplate?: boolean;
+    smartMode?: boolean;
+    source?: string;
+    requiresCustomerIdentity?: boolean;
+  } | null | undefined
+): ResolvedTemplateCapability {
+  const recipe = (tpl as any)?.recipe || {};
+  const rawEngine = String(tpl?.engine || recipe.engine || '').trim().toUpperCase();
+  const rawProvider = String((tpl as any)?.provider || recipe.provider || '').trim().toLowerCase();
+  const rawAdapter = String((tpl as any)?.adapter || recipe.adapter || '').trim();
+  const rawModel = String(tpl?.model || recipe.model || '').trim();
+  const rawWorkflow = String(tpl?.workflow || recipe.workflow || '').trim();
+  const isSmartFlag = Boolean(
+    rawEngine === 'SMART_TEMPLATE' ||
+      rawProvider === 'smart_template' ||
+      rawAdapter === 'smartCanvas' ||
+      rawModel === 'smart_canvas' ||
+      rawModel === 'smart_canvas_ffmpeg' ||
+      (tpl as any)?.isSmartTemplate === true ||
+      (tpl as any)?.smartMode === true ||
+      (tpl as any)?.source === 'smart'
+  );
+
+  // Resolve SmartCanvas legacy model names safely without colliding with AI aliases
+  let regEntry = getRegisteredModelEntry(rawModel);
+  if (isSmartFlag) {
+    if (!regEntry || regEntry.provider !== 'smart_template') {
+      if (LEGACY_SMART_CANVAS_MODEL_IDS.has(rawModel) || !rawModel) {
+        const smartKey =
+          rawModel === 'smart_canvas_ffmpeg' ||
+          rawModel === 'synthwave-v2' ||
+          tpl?.type === 'video'
+            ? 'smart_canvas_ffmpeg'
+            : 'smart_canvas';
+        regEntry = MODEL_REGISTRY[smartKey];
+      }
+    }
+  }
+
+  const RESERVED_NON_PHOTO_WORKFLOWS = new Set<string>([
+    'MOTION_TRANSFER',
+    'OBJECT_SWAP',
+    'VIDEO_FACE_REPLACEMENT',
+    'VIDEO_EDIT',
+    'IMAGE_TO_VIDEO',
+    'STATIC_UNEDITABLE',
+    'NONE'
+  ]);
+
+  const resolvedEngine: 'AI_GENERATION' | 'SMART_TEMPLATE' =
+    isSmartFlag ? 'SMART_TEMPLATE' : 'AI_GENERATION';
+  const resolvedProvider =
+    rawProvider ||
+    regEntry?.provider ||
+    (isSmartFlag ? 'smart_template' : rawAdapter === 'faceSwapAdapter' ? 'higgsfield' : rawAdapter === 'geminiAdapter' ? 'gemini' : '');
+  const resolvedAdapter =
+    rawAdapter ||
+    regEntry?.adapterId ||
+    (isSmartFlag
+      ? 'smartCanvas'
+      : resolvedProvider === 'higgsfield'
+      ? 'faceSwapAdapter'
+      : resolvedProvider === 'google_omni' || resolvedProvider === 'google_veo' || rawModel.includes('omni')
+      ? 'videoProviderAdapter'
+      : resolvedProvider === 'gemini'
+      ? 'geminiAdapter'
+      : '');
+
+  const canonicalModel = regEntry?.modelId || resolveCanonicalModelId(rawModel) || rawModel;
+  const wfUpper = rawWorkflow.toUpperCase();
+  const wfLower = rawWorkflow.toLowerCase();
+  const matchedWorkflow = regEntry?.supportedWorkflows.find(
+    (w) => w.workflow.toUpperCase() === wfUpper || w.workflow.toLowerCase() === wfLower
+  );
+
+  const isNonPersonalizedSmart =
+    isSmartFlag &&
+    ((tpl as any)?.inputType === 'NONE' ||
+      recipe.inputType === 'NONE' ||
+      (tpl as any)?.requiresCustomerIdentity === false);
+
+  const isReservedDisallowedForPhoto =
+    tpl?.type === 'photo' && !isSmartFlag && Boolean(wfUpper) && RESERVED_NON_PHOTO_WORKFLOWS.has(wfUpper);
+
+  const defaultCustomSpec =
+    !matchedWorkflow && regEntry?.allowCustomStyleWorkflows && !isReservedDisallowedForPhoto
+      ? regEntry.defaultCustomWorkflowBehavior
+      : undefined;
+
+  const effectiveSpec = matchedWorkflow || defaultCustomSpec;
+  const isRegistryMatched = Boolean(regEntry && (matchedWorkflow || defaultCustomSpec || isSmartFlag));
+
+  const supportedResolutions: Array<'480p' | '720p' | '1080p'> = isSmartFlag
+    ? ['720p', '1080p']
+    : regEntry
+    ? (Object.entries(regEntry.resolutionTariffs) as Array<['480p' | '720p' | '1080p', ResolutionTariff]>)
+        .filter(([, t]) => t.supportStatus === 'SUPPORTED')
+        .map(([res]) => res)
+    : ['720p', '1080p'];
+
+  let iterativeEditKind: IterativeEditKind = effectiveSpec?.iterativeEditKind || 'none';
+  let iterativeEditMode: IterativeEditMode = effectiveSpec?.iterativeEditMode || 'unsupported';
+  let customizationMode: CustomizationCapabilityMode = effectiveSpec?.customizationMode || 'none';
+
+  // Enforce non-personalized SmartCanvas & provider/adapter/modality parity guards
+  if (isNonPersonalizedSmart) {
+    iterativeEditKind = 'none';
+    iterativeEditMode = 'unsupported';
+  }
+  if (
+    regEntry &&
+    rawProvider &&
+    rawProvider !== regEntry.provider &&
+    !(regEntry.provider === 'gemini' && ['google_omni', 'google_veo', 'gemini'].includes(rawProvider))
+  ) {
+    iterativeEditKind = 'none';
+    iterativeEditMode = 'unsupported';
+  }
+  if (regEntry && rawAdapter && rawAdapter !== regEntry.adapterId) {
+    iterativeEditKind = 'none';
+    iterativeEditMode = 'unsupported';
+  }
+  if (tpl?.type && regEntry && !regEntry.templateTypes.includes(tpl.type)) {
+    iterativeEditKind = 'none';
+    iterativeEditMode = 'unsupported';
+  }
+  if (isSmartFlag && !effectiveSpec) {
+    iterativeEditKind = isNonPersonalizedSmart ? 'none' : 'caption_rerender';
+    iterativeEditMode = isNonPersonalizedSmart ? 'unsupported' : 'smart_rerender';
+    customizationMode = 'caption_only';
+  }
+
+  // Legacy/unregistered configuration resolution (preserves Custom Override & explicit adapter workflows)
+  const isLegacyCustomOverride = Boolean(!regEntry && !isSmartFlag && rawModel);
+  if (!regEntry && !isSmartFlag) {
+    if (resolvedAdapter === 'geminiAdapter' && resolvedProvider === 'gemini' && tpl?.type !== 'video') {
+      if (!isReservedDisallowedForPhoto) {
+        iterativeEditKind = 'true_output_edit';
+        iterativeEditMode = 'image_edit';
+        customizationMode = 'visual_edit';
+      }
+    } else if (resolvedAdapter === 'faceSwapAdapter' && resolvedProvider === 'higgsfield') {
+      const effectiveWf = wfUpper || (rawProvider === 'higgsfield' && rawAdapter === 'faceSwapAdapter' ? 'MOTION_TRANSFER' : '');
+      if (effectiveWf === 'MOTION_TRANSFER' || effectiveWf === 'VIDEO_FACE_REPLACEMENT') {
+        iterativeEditKind = 'instruction_rerender';
+        iterativeEditMode = 'video_instruction_rerender';
+        customizationMode = 'video_instruction';
+      }
+    } else if (
+      resolvedAdapter === 'videoProviderAdapter' &&
+      ['google_omni', 'google_veo', 'gemini'].includes(resolvedProvider)
+    ) {
+      const effectiveWf =
+        wfUpper || ((rawProvider === 'google_omni' || rawProvider === 'google_veo') && rawAdapter === 'videoProviderAdapter' ? 'IMAGE_TO_VIDEO' : '');
+      if (effectiveWf === 'VIDEO_EDIT' || effectiveWf === 'IMAGE_TO_VIDEO') {
+        iterativeEditKind = 'instruction_rerender';
+        iterativeEditMode = 'video_instruction_rerender';
+        customizationMode = 'video_instruction';
+      }
+    }
+  }
+
+  return {
+    isRegistryMatched,
+    isLegacyCustomOverride,
+    isSmartCanvas: isSmartFlag,
+    engine: resolvedEngine,
+    provider: resolvedProvider || (tpl?.type === 'video' ? 'higgsfield' : 'gemini'),
+    adapter: resolvedAdapter || (tpl?.type === 'video' ? 'faceSwapAdapter' : 'geminiAdapter'),
+    canonicalModel,
+    workflow: rawWorkflow || regEntry?.workflow || '',
+    modelEntry: regEntry,
+    workflowCapability: matchedWorkflow,
+    generationSupported: effectiveSpec ? effectiveSpec.generationSupported : true,
+    iterativeEditKind,
+    iterativeEditMode,
+    customizationMode,
+    requiredAssetRoles: effectiveSpec?.requiredAssetRoles || [],
+    supportedResolutions: supportedResolutions.length > 0 ? supportedResolutions : ['480p', '720p', '1080p'],
+    quoteVerificationMode: regEntry?.quoteVerificationMode || (isSmartFlag ? 'local_fixed' : 'custom_override'),
+    isEvaluationOnly: Boolean(regEntry?.isEvaluationOnly)
+  };
+}
+
+export interface RegistryProviderOption {
+  provider: string;
+  providerLabel: string;
+  engine: 'AI_GENERATION' | 'SMART_TEMPLATE';
+  hasCustomerEligibleModels: boolean;
+}
+
+export function getRegistryProviderOptions(options: { includeEvaluationOnly?: boolean } = {}): RegistryProviderOption[] {
+  const map = new Map<string, RegistryProviderOption>();
+  for (const entry of Object.values(MODEL_REGISTRY)) {
+    if (!options.includeEvaluationOnly && entry.isEvaluationOnly) continue;
+    const key = entry.provider === 'gemini' && entry.adapterId === 'videoProviderAdapter'
+      ? 'google_omni'
+      : entry.provider;
+    if (!map.has(key)) {
+      map.set(key, {
+        provider: key,
+        providerLabel: entry.providerLabel || key,
+        engine: entry.engine,
+        hasCustomerEligibleModels: !entry.isEvaluationOnly
+      });
+    } else if (!entry.isEvaluationOnly) {
+      map.get(key)!.hasCustomerEligibleModels = true;
+    }
+  }
+  return Array.from(map.values());
+}
+
+export function getRegistryModelsForProvider(
+  provider: string,
+  options: { includeEvaluationOnly?: boolean } = {}
+): ModelRegistryEntry[] {
+  const clean = (provider || '').trim().toLowerCase();
+  return Object.values(MODEL_REGISTRY).filter((entry) => {
+    if (!options.includeEvaluationOnly && entry.isEvaluationOnly) return false;
+    if (clean === 'google_omni' || clean === 'google_veo') {
+      return entry.provider === 'gemini' && entry.adapterId === 'videoProviderAdapter';
+    }
+    if (clean === 'gemini') {
+      return entry.provider === 'gemini' && entry.adapterId === 'geminiAdapter';
+    }
+    return entry.provider === clean;
+  });
+}
+
+export function getRegistryWorkflowsForModel(modelId: string): WorkflowCapabilitySpec[] {
+  const entry = getRegisteredModelEntry(modelId);
+  return entry ? [...entry.supportedWorkflows] : [];
+}
 
 // =========================================================================
 // LIVE USD/INR FX ENGINE WITH FRESHNESS TTL (NEVER HARDCODES 94.26 OR 96.3)

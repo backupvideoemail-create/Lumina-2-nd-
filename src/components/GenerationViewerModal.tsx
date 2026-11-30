@@ -595,6 +595,40 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
 
             {iterativeCapability.supported && (() => {
               const isSmartCanvasCustom = isSmartCanvasCustomization(currentTemplate);
+              const editKind = iterativeCapability.editKind;
+              const isCaptionRerender = editKind === 'caption_rerender' || isSmartCanvasCustom;
+              const isInstructionRerender = editKind === 'instruction_rerender' && !isCaptionRerender;
+
+              const buttonLabel = isCaptionRerender
+                ? 'Make More Changes · Edit Caption'
+                : isInstructionRerender
+                ? 'Make More Changes · Re-Render Video'
+                : 'Make More Changes · Edit Photo';
+
+              const drawerHeading = isCaptionRerender
+                ? 'Edit Frame Caption & Text'
+                : isInstructionRerender
+                ? 'Re-Render With Updated Instructions'
+                : 'Edit Generated Photo';
+
+              const drawerHelperText = isCaptionRerender
+                ? 'Updates the frame caption text only; your uploaded photo stays unchanged.'
+                : isInstructionRerender
+                ? 'Re-renders a fresh video from your original photo and updated instructions (not frame-level pixel editing).'
+                : 'Edits your generated photo directly while keeping your original face identity locked.';
+
+              const inputLabel = isCaptionRerender
+                ? 'Enter new frame caption'
+                : isInstructionRerender
+                ? 'Describe updated video instructions'
+                : 'Describe your photo changes';
+
+              const inputPlaceholder = isCaptionRerender
+                ? 'E.g., Happy Anniversary · Sunset memories · Wishing you joy...'
+                : isInstructionRerender
+                ? 'E.g., Smoother slow-motion feel, richer golden lighting, crisp facial clarity...'
+                : 'E.g., Remove sunglasses, change shirt colour to navy blue, keep pose unchanged...';
+
               return (
                 <div className="space-y-3">
                   <button
@@ -610,9 +644,7 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                     }`}
                   >
                     <Edit3 className="w-4 h-4 text-[#d4af37]" />
-                    <span>
-                      {isSmartCanvasCustom ? 'Make More Changes · Edit Caption' : 'Make More Changes'}
-                    </span>
+                    <span>{buttonLabel}</span>
                   </button>
 
                   {showMakeChanges && (
@@ -621,14 +653,10 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                         <div>
                           <h5 className="text-sm font-bold text-white flex items-center gap-1.5">
                             <Sparkles className="w-4 h-4 text-amber-400" />
-                            <span>
-                              {isSmartCanvasCustom ? 'Edit Frame Caption & Text' : 'Make More Changes'}
-                            </span>
+                            <span>{drawerHeading}</span>
                           </h5>
                           <p className="text-[11px] text-stone-400 mt-0.5">
-                            {isSmartCanvasCustom
-                              ? 'Updates the frame caption text only; your uploaded photo stays unchanged.'
-                              : 'Original face identity stays locked; only your selected changes apply.'}
+                            {drawerHelperText}
                           </p>
                         </div>
                         <span className="px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/30 text-[11px] font-mono tabular-nums font-bold text-amber-200 shrink-0">
@@ -650,7 +678,7 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                                   if (cleanPrev.toLowerCase().includes(chip.promptDirective.toLowerCase())) {
                                     return prev;
                                   }
-                                  const separator = isSmartCanvasCustom ? ' · ' : '; ';
+                                  const separator = isCaptionRerender ? ' · ' : '; ';
                                   const next = cleanPrev ? `${cleanPrev}${separator}${chip.promptDirective}` : chip.promptDirective;
                                   return next.slice(0, 300);
                                 });
@@ -671,7 +699,7 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] text-stone-400">
                           <label htmlFor="make-more-changes-input" className="font-semibold text-stone-300">
-                            {isSmartCanvasCustom ? 'Enter new frame caption' : 'Describe your changes'}
+                            {inputLabel}
                           </label>
                           <span className="font-mono tabular-nums">
                             {editInstructions.length}/300
@@ -686,11 +714,7 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                           }}
                           maxLength={300}
                           rows={2}
-                          placeholder={
-                            isSmartCanvasCustom
-                              ? 'E.g., Happy Anniversary · Sunset memories · Wishing you joy...'
-                              : 'E.g., Remove sunglasses, change shirt colour to navy blue, keep pose unchanged...'
-                          }
+                          placeholder={inputPlaceholder}
                           className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 transition-colors resize-none"
                         />
                       </div>

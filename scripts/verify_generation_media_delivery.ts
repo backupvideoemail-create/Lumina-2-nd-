@@ -2031,6 +2031,274 @@ async function runVerification() {
         !viewerModalSrc.includes('replace(new RegExp(`(?:^|[.;,]'),
       'I.12 SmartCanvas workflow-matched caption chips, unknown-workflow safe fallback, append-only chips, caption-only modal copy & Gemini/Video preservation verified'
     );
+
+    // I.13 Central Template Capability Registry:
+    // Covers 38 seeded templates, 7 FaceSwap scenes, persisted DB records, dynamic FACE_SWAP_COMPATIBLE_COMBINATIONS,
+    // honest editKind distinction, zero-code new template support, mock new model registration, and Legacy Custom Override preservation.
+    const {
+      MODEL_REGISTRY: centralRegistry,
+      FACE_SWAP_COMPATIBLE_COMBINATIONS: dynamicFaceSwapCombos,
+      buildFaceSwapCompatibleCombinationsFromRegistry,
+      resolveTemplateCapability,
+      getRegistryProviderOptions,
+      getRegistryModelsForProvider,
+      getRegistryWorkflowsForModel
+    } = await import('../src/services/pricing/pricingService.ts');
+    const {
+      validateTemplateReadiness: validateReadinessI13,
+      validateFaceSwapSceneReadiness: validateSceneI13,
+      resolveTemplateInputSlots: resolveSlotsI13
+    } = await import('../src/services/validation/templateReadiness.ts');
+    const { evaluateBestCompatibleModel } = await import('../src/services/ai/aiRouter.ts');
+    const { SEED_TEMPLATES } = await import('../src/data/templatesData.ts');
+    const { SEED_FACE_SWAP_SCENES } = await import('../src/data/faceSwapData.ts');
+
+    const invalid424Ids = new Set(['tpl_milan_vogue', 'tpl_old_money_quiet_luxury', 'tpl_paris_monochrome']);
+    let validSeedsPass = 0;
+    let invalidSeedsBlocked = 0;
+    for (const seedTpl of SEED_TEMPLATES) {
+      const cap = resolveTemplateCapability(seedTpl);
+      const check = validateReadinessI13(seedTpl, { strictPublish: false });
+      const slots = resolveSlotsI13(seedTpl);
+      if (invalid424Ids.has(seedTpl.id)) {
+        if (!check.ready) invalidSeedsBlocked++;
+      } else {
+        if (check.ready && cap.isRegistryMatched && slots.length >= 1) {
+          validSeedsPass++;
+        }
+      }
+    }
+
+    const rebuiltCombos = buildFaceSwapCompatibleCombinationsFromRegistry();
+    const combosMatchRegistry =
+      JSON.stringify(dynamicFaceSwapCombos) === JSON.stringify(rebuiltCombos) &&
+      dynamicFaceSwapCombos.some((p) => p.provider === 'higgsfield') &&
+      dynamicFaceSwapCombos.some((p) => p.provider === 'gemini');
+    const all7ScenesReady = SEED_FACE_SWAP_SCENES.every((sc) => validateSceneI13(sc).ready);
+
+    // Check actual persisted .data/db.json records (read-only) if present on disk
+    let persistedTemplatesChecked = 0;
+    let persistedTemplatesPreserved = 0;
+    let persistedScenesChecked = 0;
+    const realDbPath = path.resolve(process.cwd(), '.data', 'db.json');
+    if (fs.existsSync(realDbPath)) {
+      const realDbRaw = JSON.parse(fs.readFileSync(realDbPath, 'utf8'));
+      const persistedTemplates: any[] = Array.isArray(realDbRaw.templates) ? realDbRaw.templates : [];
+      const persistedScenes: any[] = Array.isArray(realDbRaw.faceSwapScenes) ? realDbRaw.faceSwapScenes : [];
+      for (const pTpl of persistedTemplates) {
+        persistedTemplatesChecked++;
+        const pCap = resolveTemplateCapability(pTpl);
+        const pCheck = validateReadinessI13(pTpl, { strictPublish: false });
+        if ((pCap.isRegistryMatched || pCap.isLegacyCustomOverride) && pCheck.ready) {
+          persistedTemplatesPreserved++;
+        }
+      }
+      persistedScenesChecked = persistedScenes.length;
+    }
+
+    // Honest editKind distinction
+    const geminiEditCap = supportsIterativeChanges(geminiPhotoTpl);
+    const higgsEditCap = supportsIterativeChanges(higgsMotionTpl);
+    const omniEditCap = supportsIterativeChanges(googleOmniTpl);
+    const smartEditCap = supportsIterativeChanges({
+      id: 'tpl_smart_edit',
+      type: 'photo',
+      engine: 'SMART_TEMPLATE',
+      provider: 'smart_template',
+      adapter: 'smartCanvas',
+      model: 'smart_canvas',
+      workflow: 'retro-polaroid-warm',
+      inputType: 'IMAGE_ONLY'
+    });
+    const objSwapCap = supportsIterativeChanges({
+      id: 'tpl_obj_swap_i13',
+      type: 'video',
+      engine: 'AI_GENERATION',
+      provider: 'higgsfield',
+      adapter: 'faceSwapAdapter',
+      model: 'hf_mult_replace_object_flash',
+      workflow: 'OBJECT_SWAP',
+      inputType: 'IMAGE_ONLY'
+    });
+
+    // Zero-code brand-new template on existing registered model
+    const brandNewTemplateOnExistingModel: Partial<Template> = {
+      id: 'tpl_future_editorial_registered',
+      title: 'Future Editorial Look',
+      type: 'photo',
+      category: 'Fashion',
+      engine: 'AI_GENERATION',
+      provider: 'gemini',
+      adapter: 'geminiAdapter',
+      model: 'gemini-3.1-flash-lite-image',
+      workflow: 'editorial-future-2027',
+      aspectRatio: '9:16',
+      cover: AFTER_PNG,
+      preview: AFTER_PNG,
+      sampleResult: AFTER_PNG,
+      requiredInputs: [{ id: 'user_photo', slotId: 'user_photo', role: 'CUSTOMER_SOURCE_PHOTO', label: 'Photo', type: 'image' }],
+      recipe: {
+        version: '1.0',
+        inputType: 'IMAGE_ONLY',
+        provider: 'gemini',
+        adapter: 'geminiAdapter',
+        model: 'gemini-3.1-flash-lite-image',
+        engine: 'AI_GENERATION',
+        workflow: 'editorial-future-2027',
+        prompt: 'High fashion editorial lighting with warm cinematic tones.',
+        aspectRatio: '9:16',
+        sampleResult: AFTER_PNG
+      }
+    };
+    const newTplCap = resolveTemplateCapability(brandNewTemplateOnExistingModel);
+    const newTplReady = validateReadinessI13(brandNewTemplateOnExistingModel, { strictPublish: true });
+    const newTplSlots = resolveSlotsI13(brandNewTemplateOnExistingModel);
+
+    // Legacy unrecognized model Custom Override preservation
+    const legacyCustomOverrideTpl: Partial<Template> = {
+      id: 'tpl_legacy_custom_override_i13',
+      title: 'Legacy Custom Model Look',
+      type: 'photo',
+      category: 'Fashion',
+      engine: 'AI_GENERATION',
+      provider: 'gemini',
+      adapter: 'geminiAdapter',
+      model: 'legacy-portrait-diffusion-v0',
+      workflow: 'legacy-golden-look',
+      aspectRatio: '9:16',
+      isActive: true,
+      cover: AFTER_PNG,
+      preview: AFTER_PNG,
+      sampleResult: AFTER_PNG,
+      requiredInputs: [{ id: 'user_photo', slotId: 'user_photo', role: 'CUSTOMER_SOURCE_PHOTO', label: 'Photo', type: 'image' }],
+      recipe: {
+        version: '1.0',
+        inputType: 'IMAGE_ONLY',
+        provider: 'gemini',
+        adapter: 'geminiAdapter',
+        model: 'legacy-portrait-diffusion-v0',
+        engine: 'AI_GENERATION',
+        workflow: 'legacy-golden-look',
+        prompt: 'Preserve legacy custom portrait diffusion workflow cleanly.',
+        aspectRatio: '9:16',
+        sampleResult: AFTER_PNG
+      }
+    };
+    const legacyCap = resolveTemplateCapability(legacyCustomOverrideTpl);
+    const legacyReadiness = validateReadinessI13(legacyCustomOverrideTpl, { strictPublish: false });
+
+    // One-time mock model registration test (verified cleanly then removed)
+    const mockModelId = 'mock-gemini-pro-image-v99';
+    let mockModelPropagated = false;
+    try {
+      centralRegistry[mockModelId] = {
+        modelId: mockModelId,
+        modelLabel: 'Mock Gemini Pro Image v99',
+        engine: 'AI_GENERATION',
+        provider: 'gemini',
+        providerLabel: 'Google Gemini (Photo AI)',
+        adapterId: 'geminiAdapter',
+        adapterLabel: 'Google Gemini Photo & Edit Adapter',
+        workflow: 'PHOTO_GENERATION',
+        templateTypes: ['photo'],
+        supportedWorkflows: [
+          {
+            workflow: 'PHOTO_GENERATION',
+            workflowLabel: 'Mock Photo Gen',
+            templateTypes: ['photo'],
+            generationSupported: true,
+            iterativeEditKind: 'true_output_edit',
+            iterativeEditMode: 'image_edit',
+            customizationMode: 'visual_edit',
+            requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+            defaultInputType: 'IMAGE_ONLY',
+            supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO']
+          }
+        ],
+        allowCustomStyleWorkflows: true,
+        defaultCustomWorkflowBehavior: {
+          templateTypes: ['photo'],
+          generationSupported: true,
+          iterativeEditKind: 'true_output_edit',
+          iterativeEditMode: 'image_edit',
+          customizationMode: 'visual_edit',
+          requiredAssetRoles: ['TEMPLATE_AFTER_REFERENCE'],
+          defaultInputType: 'IMAGE_ONLY',
+          supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO']
+        },
+        billingUnit: 'per_image',
+        publishedPerImageUsd: 0.01,
+        resolutionTariffs: {
+          '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, publishedListPricePerImageUsd: 0.01, supportStatus: 'SUPPORTED', renderingTestStatus: 'VERIFIED' },
+          '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0, publishedListPricePerImageUsd: 0.01, supportStatus: 'SUPPORTED', renderingTestStatus: 'VERIFIED' },
+          '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, publishedListPricePerImageUsd: 0.01, supportStatus: 'SUPPORTED', renderingTestStatus: 'VERIFIED' }
+        },
+        appDefaultResolution: '1080p',
+        billsSourceVideo: false,
+        endpointVerificationStatus: 'VERIFIED',
+        generationTestStatus: 'VERIFIED',
+        quoteVerificationMode: 'per_image_published'
+      };
+      const mockModelsListed = getRegistryModelsForProvider('gemini').some((m) => m.modelId === mockModelId);
+      const mockWorkflowsListed = getRegistryWorkflowsForModel(mockModelId).some((w) => w.workflow === 'PHOTO_GENERATION');
+      const mockEval = evaluateBestCompatibleModel('image', 'PHOTO_GENERATION', '1080p', 1);
+      const mockTplReady = validateReadinessI13({
+        ...brandNewTemplateOnExistingModel,
+        model: mockModelId,
+        recipe: { ...brandNewTemplateOnExistingModel.recipe!, model: mockModelId, workflow: 'PHOTO_GENERATION' },
+        workflow: 'PHOTO_GENERATION'
+      });
+      const mockIter = supportsIterativeChanges({
+        type: 'photo',
+        engine: 'AI_GENERATION',
+        provider: 'gemini',
+        adapter: 'geminiAdapter',
+        model: mockModelId,
+        workflow: 'PHOTO_GENERATION'
+      });
+      mockModelPropagated =
+        mockModelsListed &&
+        mockWorkflowsListed &&
+        mockEval.candidates.some((c) => c.modelId === mockModelId && c.isCompatible) &&
+        mockTplReady.ready &&
+        mockIter.supported &&
+        mockIter.editKind === 'true_output_edit';
+    } finally {
+      delete centralRegistry[mockModelId];
+    }
+
+    const tplMgrSrcI13 = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TemplateManagerModal.tsx'), 'utf8');
+    const serverSrcI13 = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+
+    assert(
+      validSeedsPass === SEED_TEMPLATES.length - 3 &&
+        invalidSeedsBlocked === 3 &&
+        combosMatchRegistry &&
+        all7ScenesReady &&
+        (persistedTemplatesChecked === 0 || persistedTemplatesPreserved === persistedTemplatesChecked) &&
+        geminiEditCap.editKind === 'true_output_edit' &&
+        higgsEditCap.editKind === 'instruction_rerender' &&
+        omniEditCap.editKind === 'instruction_rerender' &&
+        smartEditCap.editKind === 'caption_rerender' &&
+        objSwapCap.editKind === 'none' &&
+        !objSwapCap.supported &&
+        viewerModalSrc.includes('Make More Changes · Edit Photo') &&
+        viewerModalSrc.includes('Make More Changes · Re-Render Video') &&
+        viewerModalSrc.includes('Re-Render With Updated Instructions') &&
+        newTplCap.isRegistryMatched &&
+        newTplReady.ready &&
+        newTplSlots.length === 1 &&
+        legacyCap.isLegacyCustomOverride &&
+        legacyReadiness.ready &&
+        mockModelPropagated &&
+        getRegistryProviderOptions().length >= 3 &&
+        tplMgrSrcI13.includes('getRegistryProviderOptions') &&
+        tplMgrSrcI13.includes('getRegistryModelsForProvider') &&
+        tplMgrSrcI13.includes('getRegistryWorkflowsForModel') &&
+        tplMgrSrcI13.includes('resolveTemplateCapability') &&
+        serverSrcI13.includes('allowLegacyCustomOverride'),
+      `I.13 Central Registry verified (${validSeedsPass}/35 valid seeds + 3 invalid 42.4 blocked, 7/7 scenes, persisted=${persistedTemplatesPreserved}/${persistedTemplatesChecked} + ${persistedScenesChecked} scenes, dynamic combos, editKind labels, zero-code new template, mock model propagation & Legacy Custom Override)`
+    );
   } finally {
     __setServerTestDeps();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -35,6 +35,7 @@ import {
   resolveCanonicalModelId,
   resolveAuthoritativeTemplatePricing,
   getRegisteredModelEntry,
+  resolveTemplateCapability,
   MODEL_REGISTRY
 } from './src/services/pricing/pricingService.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
@@ -2229,6 +2230,7 @@ app.get('/api/admin/adapters/status', requireAdmin, (_req, res) => {
     adapters,
     fxStatus: getLiveFxStatus(),
     faceSwapCompatibleCombinations: FACE_SWAP_COMPATIBLE_COMBINATIONS,
+    modelRegistryCapabilities: Object.values(MODEL_REGISTRY),
     timestamp: new Date().toISOString()
   });
 });
@@ -6296,9 +6298,15 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     ? requestedModel
     : (template.model || (template.type === 'photo' ? 'gemini-3.1-flash-lite-image' : 'hf_mult_motion_control_flash'));
   const effectiveModel = resolveCanonicalModelId(rawEffectiveModel) || rawEffectiveModel;
+  const templateCap = resolveTemplateCapability(template);
 
   const modelEntry = getRegisteredModelEntry(rawEffectiveModel);
-  if (!modelEntry && template.engine !== 'SMART_TEMPLATE') {
+  const allowLegacyCustomOverride = Boolean(
+    !requestedModel &&
+      templateCap.isLegacyCustomOverride &&
+      (template.provider || template.recipe?.provider)
+  );
+  if (!modelEntry && !templateCap.isSmartCanvas && !allowLegacyCustomOverride) {
     return res.status(400).json({
       error: `Model '${rawEffectiveModel}' is not registered in server model registry.`,
       code: 'INVALID_MODEL',
@@ -6309,14 +6317,14 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   const templateConfiguredProvider = (
     template.provider ||
     template.recipe?.provider ||
-    (template.engine === 'SMART_TEMPLATE' ? 'smart_template' : modelEntry?.provider || (template.type === 'photo' ? 'gemini' : 'higgsfield'))
+    (templateCap.isSmartCanvas ? 'smart_template' : modelEntry?.provider || (template.type === 'photo' ? 'gemini' : 'higgsfield'))
   )
     .toString()
     .trim()
     .toLowerCase();
-  const templateConfiguredAdapter = (template.adapter || template.recipe?.adapter || modelEntry?.adapterId || '').toString().trim();
+  const templateConfiguredAdapter = (template.adapter || template.recipe?.adapter || modelEntry?.adapterId || templateCap.adapter || '').toString().trim();
 
-  if (modelEntry && template.engine !== 'SMART_TEMPLATE') {
+  if (modelEntry && !templateCap.isSmartCanvas) {
     const providerOk =
       templateConfiguredProvider === modelEntry.provider ||
       (modelEntry.provider === 'gemini' && ['gemini', 'google_omni', 'google_veo'].includes(templateConfiguredProvider));
@@ -6369,30 +6377,23 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   }
 
   // Model & Workflow Compatibility Guard
-  if (modelEntry && template.engine !== 'SMART_TEMPLATE') {
-    // Validate workflow and output type compatibility
-    if (template.type === 'photo' && modelEntry.workflow !== 'PHOTO_GENERATION' && modelEntry.workflow !== 'PHOTO_EDIT') {
+  if (modelEntry && !templateCap.isSmartCanvas) {
+    // Validate workflow and output type compatibility via central registry supportedWorkflows
+    if (!modelEntry.templateTypes.includes(template.type)) {
       return res.status(400).json({
-        error: `Model '${effectiveModel}' workflow '${modelEntry.workflow}' is incompatible with photo template.`,
+        error: `Model '${effectiveModel}' workflow '${modelEntry.workflow}' is incompatible with ${template.type} template.`,
         code: 'MODEL_WORKFLOW_MISMATCH',
         stage: 'validation'
       });
     }
-    if (template.type === 'video' && (modelEntry.workflow === 'PHOTO_GENERATION' || modelEntry.workflow === 'PHOTO_EDIT')) {
-      return res.status(400).json({
-        error: `Model '${effectiveModel}' is a photo model and is incompatible with video template.`,
-        code: 'MODEL_WORKFLOW_MISMATCH',
-        stage: 'validation'
-      });
-    }
-    if (template.workflow === 'MOTION_TRANSFER' && modelEntry.workflow !== 'MOTION_TRANSFER') {
+    if (template.workflow === 'MOTION_TRANSFER' && !modelEntry.supportedWorkflows.some((w) => w.workflow === 'MOTION_TRANSFER')) {
       return res.status(400).json({
         error: `Model '${effectiveModel}' workflow '${modelEntry.workflow}' is incompatible with template workflow 'MOTION_TRANSFER'.`,
         code: 'MODEL_WORKFLOW_MISMATCH',
         stage: 'validation'
       });
     }
-    if (template.workflow === 'OBJECT_SWAP' && modelEntry.workflow !== 'OBJECT_SWAP') {
+    if (template.workflow === 'OBJECT_SWAP' && !modelEntry.supportedWorkflows.some((w) => w.workflow === 'OBJECT_SWAP')) {
       return res.status(400).json({
         error: `Model '${effectiveModel}' workflow '${modelEntry.workflow}' is incompatible with template workflow 'OBJECT_SWAP'.`,
         code: 'MODEL_WORKFLOW_MISMATCH',

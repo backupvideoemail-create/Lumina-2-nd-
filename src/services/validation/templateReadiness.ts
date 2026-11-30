@@ -1,9 +1,15 @@
 import type { FaceSwapScene, FxRateStatus, Generation, SemanticInputRole, Template, TemplateInputDef } from '../../types';
 import {
   FACE_SWAP_COMPATIBLE_COMBINATIONS,
+  LEGACY_SMART_CANVAS_MODEL_IDS,
+  MODEL_REGISTRY,
   calculateCustomerTemplateQuote,
   getRegisteredModelEntry,
-  resolveCanonicalModelId
+  resolveCanonicalModelId,
+  resolveTemplateCapability,
+  type CustomizationCapabilityMode,
+  type IterativeEditKind,
+  type IterativeEditMode
 } from '../pricing/pricingService';
 
 export interface ResolvedTemplateSlot {
@@ -131,21 +137,96 @@ export function resolveTemplateInputSlots(tpl: Partial<Template> | null | undefi
       });
   }
 
-  // Fallback synthesis only when a legacy template lacks explicit requiredInputs
-  if (tpl.engine === 'SMART_TEMPLATE' && (tpl.inputType === 'NONE' || (tpl as any).requiresCustomerIdentity === false)) {
+  const cap = resolveTemplateCapability(tpl);
+  const configuredType = tpl.inputType || tpl.recipe?.inputType;
+
+  // Fallback synthesis only when a template lacks explicit requiredInputs
+  if (cap.isSmartCanvas && (configuredType === 'NONE' || (tpl as any).requiresCustomerIdentity === false)) {
     return [];
   }
   if (isCouple) {
     return [
-      { id: 'partner_1', slotId: 'partner_1', label: 'Person A Photo', type: 'image', role: 'CUSTOMER_SOURCE_PHOTO_PERSON_A', isRequired: true },
-      { id: 'partner_2', slotId: 'partner_2', label: 'Person B Photo', type: 'image', role: 'CUSTOMER_SOURCE_PHOTO_PERSON_B', isRequired: true }
+      {
+        id: 'partner_1',
+        slotId: 'partner_1',
+        label: 'Upload Your Photo',
+        type: 'image',
+        role: 'CUSTOMER_SOURCE_PHOTO_PERSON_A',
+        isRequired: true,
+        description: 'आपकी Photo (Person A / Boy)'
+      },
+      {
+        id: 'partner_2',
+        slotId: 'partner_2',
+        label: 'Upload Partner Photo',
+        type: 'image',
+        role: 'CUSTOMER_SOURCE_PHOTO_PERSON_B',
+        isRequired: true,
+        description: 'Partner की Photo (Person B / Girl)'
+      }
     ];
   }
-  const inputType = tpl.inputType || tpl.recipe?.inputType;
-  if (tpl.type === 'video' && inputType === 'VIDEO_ONLY') {
-    return [{ id: 'user_video', slotId: 'user_video', label: 'Source Video', type: 'video', role: 'CUSTOMER_SOURCE_VIDEO', isRequired: true }];
+
+  const effectiveInputType = configuredType || cap.workflowCapability?.defaultInputType;
+  if (effectiveInputType === 'NONE') {
+    return [];
   }
-  return [{ id: 'user_photo', slotId: 'user_photo', label: 'Customer Photo', type: 'image', role: 'CUSTOMER_SOURCE_PHOTO', isRequired: true }];
+  if (effectiveInputType === 'VIDEO_ONLY') {
+    return [
+      {
+        id: 'slot_1',
+        slotId: 'slot_1',
+        label: 'Upload Driving Video',
+        type: 'video',
+        role: 'CUSTOMER_SOURCE_VIDEO',
+        isRequired: true,
+        description: 'Clear portrait driving video'
+      }
+    ];
+  }
+  if (effectiveInputType === 'IMAGE_OR_VIDEO') {
+    return [
+      {
+        id: 'slot_1',
+        slotId: 'slot_1',
+        label: 'Upload Face Photo or Video',
+        type: 'image',
+        role: 'CUSTOMER_SOURCE_PHOTO',
+        isRequired: true,
+        description: 'Clear front-facing portrait photo'
+      }
+    ];
+  }
+  if (
+    effectiveInputType === 'IMAGE_ONLY' ||
+    tpl.isFaceSwap ||
+    tpl.drivingVideoUrl ||
+    tpl.recipe?.drivingVideoUrl ||
+    tpl.type === 'photo'
+  ) {
+    return [
+      {
+        id: 'user_photo',
+        slotId: 'user_photo',
+        label: 'Upload User Face Photo',
+        type: 'image',
+        role: 'CUSTOMER_SOURCE_PHOTO',
+        isRequired: true,
+        description: 'Clear front-facing User Face photo'
+      }
+    ];
+  }
+  return [
+    {
+      id: 'slot_1',
+      slotId: 'slot_1',
+      label: 'Upload Video',
+      type: 'video',
+      role: 'CUSTOMER_SOURCE_VIDEO',
+      isRequired: true,
+      description: 'Clear walking or portrait video'
+    }
+  ];
 }
 
 /**
@@ -229,31 +310,26 @@ export interface TemplateReadinessResult {
   };
 }
 
-const KNOWN_PHOTO_MODELS = new Set<string>([
-  'gemini-3.1-flash-lite-image',
-  'gemini-3.1-flash-image',
-  'gemini-2.5-flash-image',
-  'gemini-2.5-flash-preview-image'
-]);
+function isRegistryVideoOnlyWorkflow(workflow: string): boolean {
+  const wfUpper = workflow.trim().toUpperCase();
+  if (!wfUpper) return false;
+  for (const entry of Object.values(MODEL_REGISTRY)) {
+    for (const wf of entry.supportedWorkflows) {
+      if (wf.workflow.toUpperCase() === wfUpper && !wf.templateTypes.includes('photo')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
-const KNOWN_VIDEO_MODELS = new Set<string>([
-  'hf_mult_motion_control_flash',
-  'hf_mult_replace_object_flash',
-  'gemini-omni-1.1-flash',
-  'gemini-omni-1.2-flash'
-]);
-
-const KNOWN_SMART_MODELS = new Set<string>(['smart_canvas_ffmpeg']);
-
-const VIDEO_WORKFLOWS = new Set<string>([
-  'VIDEO_FACE_REPLACEMENT',
-  'OBJECT_SWAP',
-  'MOTION_TRANSFER',
-  'VIDEO_EDIT',
-  'IMAGE_TO_VIDEO'
-]);
-
-const PHOTO_WORKFLOWS = new Set<string>(['PHOTO_GENERATION', 'PHOTO_EDIT']);
+function isRegistryKnownExclusiveWorkflow(workflow: string): boolean {
+  const wfUpper = workflow.trim().toUpperCase();
+  if (!wfUpper) return false;
+  return Object.values(MODEL_REGISTRY).some((entry) =>
+    entry.supportedWorkflows.some((wf) => wf.workflow.toUpperCase() === wfUpper)
+  );
+}
 
 function isNonEmptyMediaRef(val: unknown): val is string {
   if (typeof val !== 'string') return false;
@@ -330,10 +406,14 @@ export function validateTemplateReadiness(
   // 3. Engine & Provider Compatibility
   const engine = tpl.engine;
   const hasValidEngine = engine === 'AI_GENERATION' || engine === 'SMART_TEMPLATE';
+  const rawModelForProv = (tpl.recipe?.model || tpl.model || '').toString().trim();
+  const modelEntryForProv = rawModelForProv ? getRegisteredModelEntry(rawModelForProv) : undefined;
   const resolvedProvider = (
     tpl.recipe?.provider ||
     (tpl as any).provider ||
-    (engine === 'SMART_TEMPLATE' ? 'smart_template' : tpl.type === 'video' ? 'higgsfield' : 'gemini')
+    (engine === 'SMART_TEMPLATE'
+      ? 'smart_template'
+      : modelEntryForProv?.provider || (tpl.type === 'video' ? 'higgsfield' : 'gemini'))
   )
     .toString()
     .trim()
@@ -365,11 +445,13 @@ export function validateTemplateReadiness(
   }
   const engineAndProvider = hasValidEngine && Boolean(resolvedProvider) && providerCompatible;
 
-  // 4. Model & Registry Compatibility
+  // 4. Model & Registry Capability Compatibility
   const resolvedModel = (tpl.recipe?.model || tpl.model || '').toString().trim();
-  const canonicalModel = resolveCanonicalModelId(resolvedModel);
+  const resolvedWorkflow = (tpl.recipe?.workflow || tpl.workflow || '').toString().trim();
   const explicitAdapter = (tpl.adapter || tpl.recipe?.adapter || '').toString().trim();
+  const resolvedCap = resolveTemplateCapability(tpl);
   let modelValid = Boolean(resolvedModel);
+
   if (!resolvedModel) {
     missingFields.push('model');
     errors.push('Execution model is required.');
@@ -379,28 +461,41 @@ export function validateTemplateReadiness(
       if (registryEntry && registryEntry.provider !== 'smart_template') {
         errors.push(`SMART_TEMPLATE engine cannot use AI model '${resolvedModel}'.`);
         modelValid = false;
-      } else if (!KNOWN_SMART_MODELS.has(resolvedModel)) {
+      } else if (!MODEL_REGISTRY[resolvedModel] && !LEGACY_SMART_CANVAS_MODEL_IDS.has(resolvedModel)) {
         warnings.push(`SMART_TEMPLATE uses legacy canvas model '${resolvedModel}'.`);
       }
     } else if (registryEntry) {
-      if (tpl.type === 'photo' && !PHOTO_WORKFLOWS.has(registryEntry.workflow)) {
-        errors.push(`Model '${resolvedModel}' (${registryEntry.workflow}) is incompatible with photo templates.`);
+      if (tpl.type && !registryEntry.templateTypes.includes(tpl.type)) {
+        errors.push(`Model '${resolvedModel}' (${registryEntry.workflow}) is incompatible with ${tpl.type} templates.`);
         modelValid = false;
       }
-      if (tpl.type === 'video' && PHOTO_WORKFLOWS.has(registryEntry.workflow)) {
-        errors.push(`Model '${resolvedModel}' (${registryEntry.workflow}) is photo-only and incompatible with video templates.`);
-        modelValid = false;
-      }
-      if (tpl.workflow === 'MOTION_TRANSFER' && registryEntry.workflow !== 'MOTION_TRANSFER') {
-        errors.push(`Model '${resolvedModel}' (${registryEntry.workflow}) is incompatible with workflow 'MOTION_TRANSFER'.`);
-        modelValid = false;
-      }
-      if (tpl.workflow === 'OBJECT_SWAP' && registryEntry.workflow !== 'OBJECT_SWAP') {
-        errors.push(`Model '${resolvedModel}' (${registryEntry.workflow}) is incompatible with workflow 'OBJECT_SWAP'.`);
-        modelValid = false;
+      const wfUpper = resolvedWorkflow.toUpperCase();
+      const matchedWf = registryEntry.supportedWorkflows.find(
+        (w) => w.workflow.toUpperCase() === wfUpper || w.workflow.toLowerCase() === resolvedWorkflow.toLowerCase()
+      );
+      if (resolvedWorkflow) {
+        if (matchedWf) {
+          if (tpl.type && !matchedWf.templateTypes.includes(tpl.type)) {
+            errors.push(`Workflow '${resolvedWorkflow}' on model '${resolvedModel}' is incompatible with ${tpl.type} templates.`);
+            modelValid = false;
+          }
+        } else if (
+          !registryEntry.allowCustomStyleWorkflows ||
+          isRegistryKnownExclusiveWorkflow(resolvedWorkflow)
+        ) {
+          errors.push(`Model '${resolvedModel}' (${registryEntry.workflow}) is incompatible with workflow '${resolvedWorkflow}'.`);
+          modelValid = false;
+        }
       }
       if (explicitAdapter && registryEntry.adapterId && explicitAdapter !== registryEntry.adapterId) {
         errors.push(`Adapter '${explicitAdapter}' is incompatible with model '${resolvedModel}' (expected '${registryEntry.adapterId}').`);
+        modelValid = false;
+      }
+      const providerMismatch =
+        resolvedProvider !== registryEntry.provider &&
+        !(registryEntry.provider === 'gemini' && ['gemini', 'google_omni', 'google_veo'].includes(resolvedProvider));
+      if (providerMismatch) {
+        errors.push(`Model '${resolvedModel}' (${registryEntry.provider}) is incompatible with provider '${resolvedProvider}'.`);
         modelValid = false;
       }
       if (registryEntry.isEvaluationOnly) {
@@ -409,16 +504,13 @@ export function validateTemplateReadiness(
       if (registryEntry.endpointVerificationStatus === 'PENDING_QUOTE') {
         warnings.push(`Model '${resolvedModel}' pricing quote status is PENDING_QUOTE.`);
       }
-    } else if (tpl.type === 'photo' && (KNOWN_PHOTO_MODELS.has(resolvedModel) || KNOWN_PHOTO_MODELS.has(canonicalModel))) {
-      if (resolvedProvider !== 'gemini') {
-        errors.push(`Gemini photo model '${resolvedModel}' is incompatible with provider '${resolvedProvider}'.`);
-        modelValid = false;
-      }
-    } else if (tpl.type === 'video' && (KNOWN_VIDEO_MODELS.has(resolvedModel) || KNOWN_VIDEO_MODELS.has(canonicalModel))) {
-      if (resolvedModel.startsWith('hf_') && resolvedProvider !== 'higgsfield') {
-        errors.push(`Higgsfield model '${resolvedModel}' is incompatible with provider '${resolvedProvider}'.`);
-        modelValid = false;
-      }
+    } else if (
+      !strictPublish &&
+      resolvedProvider &&
+      (tpl.type === 'video' || !['higgsfield', 'google_omni', 'google_veo'].includes(resolvedProvider))
+    ) {
+      // Preserve legacy/unrecognized Custom Override templates in production without hiding/breaking them
+      warnings.push(`Legacy Custom Override model '${resolvedModel}' is not registered in MODEL_REGISTRY; preserving existing execution route.`);
     } else {
       missingFields.push('model');
       errors.push(`Model '${resolvedModel}' is unrecognized or incompatible with template type '${tpl.type}'.`);
@@ -427,7 +519,6 @@ export function validateTemplateReadiness(
   }
 
   // 5. Recipe Prompt & Workflow
-  const resolvedWorkflow = (tpl.recipe?.workflow || tpl.workflow || '').toString().trim();
   const resolvedPrompt = (tpl.recipe?.prompt || '').toString().trim();
   const fallbackDescriptionPrompt = (tpl.description || '').toString().trim();
   let promptAndWorkflow = true;
@@ -435,7 +526,7 @@ export function validateTemplateReadiness(
     missingFields.push('workflow');
     errors.push('Execution workflow identifier is required.');
     promptAndWorkflow = false;
-  } else if (tpl.type === 'photo' && VIDEO_WORKFLOWS.has(resolvedWorkflow)) {
+  } else if (tpl.type === 'photo' && isRegistryVideoOnlyWorkflow(resolvedWorkflow)) {
     errors.push(`Photo template cannot use video workflow '${resolvedWorkflow}'.`);
     promptAndWorkflow = false;
   }
@@ -513,9 +604,12 @@ export function validateTemplateReadiness(
     errors.push('Preview media URL is required.');
   }
 
-  // 8. Required Generation Assets
+  // 8. Required Generation Assets (driven by central capability requiredAssetRoles + legacy safeguards)
   let requiredGenerationAssets = true;
-  if (tpl.type === 'photo' && engine !== 'SMART_TEMPLATE') {
+  if (
+    (tpl.type === 'photo' && engine !== 'SMART_TEMPLATE') ||
+    resolvedCap.requiredAssetRoles.includes('TEMPLATE_AFTER_REFERENCE')
+  ) {
     const explicitAfterRef =
       tpl.sampleResult ||
       tpl.sampleAfter ||
@@ -536,8 +630,9 @@ export function validateTemplateReadiness(
       errors.push('Photo template requires a dedicated AFTER sample result or reference image asset (cannot substitute cover/face-thumbnail/before asset).');
       requiredGenerationAssets = false;
     }
-  } else if (tpl.type === 'video') {
+  } else if (tpl.type === 'video' || resolvedCap.requiredAssetRoles.includes('TEMPLATE_DRIVING_VIDEO')) {
     const needsDrivingVideo =
+      resolvedCap.requiredAssetRoles.includes('TEMPLATE_DRIVING_VIDEO') ||
       resolvedWorkflow === 'MOTION_TRANSFER' ||
       resolvedWorkflow === 'OBJECT_SWAP' ||
       Boolean(tpl.isFaceSwap) ||
@@ -939,211 +1034,64 @@ export function didTemplateExecutionRecipeChange(
 
 export interface IterativeChangeCapability {
   supported: boolean;
-  mode: 'image_edit' | 'smart_rerender' | 'video_instruction_rerender' | 'unsupported';
+  mode: IterativeEditMode;
+  editKind: IterativeEditKind;
   reason?: string;
 }
 
-const HIGGSFIELD_SUPPORTED_EDIT_WORKFLOWS = new Set<string>([
-  'MOTION_TRANSFER',
-  'VIDEO_FACE_REPLACEMENT'
-]);
-
-const GOOGLE_VIDEO_SUPPORTED_EDIT_WORKFLOWS = new Set<string>([
-  'VIDEO_EDIT',
-  'IMAGE_TO_VIDEO'
-]);
-
-const UNSUPPORTED_PHOTO_WORKFLOWS = new Set<string>([
-  'MOTION_TRANSFER',
-  'OBJECT_SWAP',
-  'VIDEO_FACE_REPLACEMENT',
-  'VIDEO_EDIT',
-  'IMAGE_TO_VIDEO',
-  'STATIC_UNEDITABLE',
-  'NONE'
-]);
-
 /**
  * Determines universally across SmartCanvas, Photo AI, Google Omni/Veo, and Higgsfield Motion Transfer
- * whether the template's explicit configured provider + adapter + workflow genuinely supports
- * iterative "Make More Changes". Never returns supported solely from `tpl.type === 'video'`.
+ * via the central MODEL_REGISTRY capability resolver whether iterative "Make More Changes" is supported.
+ * Never returns supported solely from `tpl.type === 'video'`.
  */
 export function supportsIterativeChanges(
   tpl: Partial<Template> | null | undefined
 ): IterativeChangeCapability {
   if (!tpl) {
-    return { supported: false, mode: 'unsupported', reason: 'Template metadata unavailable.' };
-  }
-
-  const engine = String(tpl.engine || tpl.recipe?.engine || 'AI_GENERATION').trim().toUpperCase();
-  const provider = String(tpl.provider || tpl.recipe?.provider || '').trim().toLowerCase();
-  const adapter = String(tpl.adapter || tpl.recipe?.adapter || '').trim();
-  const workflow = String(tpl.workflow || tpl.recipe?.workflow || '').trim().toUpperCase();
-  const rawModel = String(tpl.model || tpl.recipe?.model || '').trim();
-  const canonicalModel = rawModel ? resolveCanonicalModelId(rawModel) : '';
-  const regEntry = canonicalModel ? getRegisteredModelEntry(canonicalModel) : undefined;
-
-  const inputType = tpl.inputType || tpl.recipe?.inputType;
-  const isNonPersonalized =
-    inputType === 'NONE' || (tpl as any).requiresCustomerIdentity === false;
-  const hasInputs = Boolean(!isNonPersonalized && ((tpl.requiredInputs && tpl.requiredInputs.length > 0) || inputType));
-
-  // 1. SmartCanvas Templates (Personalized Photo or Video only; static NONE frames excluded)
-  if (engine === 'SMART_TEMPLATE' || provider === 'smart_template' || adapter === 'smartCanvas') {
-    if (provider && provider !== 'smart_template') {
-      return {
-        supported: false,
-        mode: 'unsupported',
-        reason: `Mismatched SmartCanvas provider '${provider}'.`
-      };
-    }
-    if (adapter && adapter !== 'smartCanvas') {
-      return {
-        supported: false,
-        mode: 'unsupported',
-        reason: `Mismatched SmartCanvas adapter '${adapter}'.`
-      };
-    }
-    if (isNonPersonalized || !hasInputs) {
-      return {
-        supported: false,
-        mode: 'unsupported',
-        reason: 'Non-personalized static SmartCanvas frames do not support custom iterative edits.'
-      };
-    }
-    return { supported: true, mode: 'smart_rerender' };
-  }
-
-  // 2. Video AI Templates: require explicit supported provider + adapter + workflow
-  if (
-    tpl.type === 'video' ||
-    provider === 'higgsfield' ||
-    provider === 'google_omni' ||
-    provider === 'google_veo' ||
-    adapter === 'faceSwapAdapter' ||
-    adapter === 'videoProviderAdapter'
-  ) {
-    // 2a. Higgsfield Motion Transfer (faceSwapAdapter)
-    const isHiggsfieldCandidate =
-      provider === 'higgsfield' ||
-      (!provider && (adapter === 'faceSwapAdapter' || regEntry?.provider === 'higgsfield'));
-
-    if (isHiggsfieldCandidate) {
-      if (adapter && adapter !== 'faceSwapAdapter') {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Higgsfield template uses unsupported adapter '${adapter}'.`
-        };
-      }
-      if (regEntry && (regEntry.provider !== 'higgsfield' || regEntry.adapterId !== 'faceSwapAdapter')) {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Model '${canonicalModel}' is incompatible with Higgsfield Motion Transfer editing.`
-        };
-      }
-      const effectiveWf = workflow || regEntry?.workflow || (provider === 'higgsfield' && adapter === 'faceSwapAdapter' ? 'MOTION_TRANSFER' : '');
-      if (!effectiveWf || !HIGGSFIELD_SUPPORTED_EDIT_WORKFLOWS.has(effectiveWf)) {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Higgsfield workflow '${effectiveWf || 'UNSET'}' does not support Make More Changes.`
-        };
-      }
-      return { supported: true, mode: 'video_instruction_rerender' };
-    }
-
-    // 2b. Google Omni / Veo Video (videoProviderAdapter)
-    const isGoogleVideoCandidate =
-      provider === 'google_omni' ||
-      provider === 'google_veo' ||
-      (provider === 'gemini' &&
-        (adapter === 'videoProviderAdapter' ||
-          regEntry?.adapterId === 'videoProviderAdapter' ||
-          canonicalModel.includes('omni') ||
-          canonicalModel.startsWith('veo'))) ||
-      (!provider &&
-        (adapter === 'videoProviderAdapter' || regEntry?.adapterId === 'videoProviderAdapter'));
-
-    if (isGoogleVideoCandidate) {
-      if (adapter && adapter !== 'videoProviderAdapter') {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Google video template uses unsupported adapter '${adapter}'.`
-        };
-      }
-      if (regEntry && regEntry.adapterId !== 'videoProviderAdapter') {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Model '${canonicalModel}' is incompatible with videoProviderAdapter editing.`
-        };
-      }
-      if (canonicalModel && !canonicalModel.includes('omni') && !canonicalModel.startsWith('veo')) {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Model '${canonicalModel}' is not a supported Omni/Veo video model.`
-        };
-      }
-      const effectiveWf =
-        workflow ||
-        regEntry?.workflow ||
-        ((provider === 'google_omni' || provider === 'google_veo') && adapter === 'videoProviderAdapter'
-          ? 'IMAGE_TO_VIDEO'
-          : '');
-      if (!effectiveWf || !GOOGLE_VIDEO_SUPPORTED_EDIT_WORKFLOWS.has(effectiveWf)) {
-        return {
-          supported: false,
-          mode: 'unsupported',
-          reason: `Google video workflow '${effectiveWf || 'UNSET'}' does not support Make More Changes.`
-        };
-      }
-      return { supported: true, mode: 'video_instruction_rerender' };
-    }
-
     return {
       supported: false,
       mode: 'unsupported',
-      reason: 'Video template lacks an explicitly supported provider, adapter, and workflow for Make More Changes.'
+      editKind: 'none',
+      reason: 'Template metadata unavailable.'
     };
   }
 
-  // 3. Photo AI Templates (Gemini Image Editing via geminiAdapter)
-  if (tpl.type === 'photo') {
-    const resolvedProvider = provider || regEntry?.provider || (adapter === 'geminiAdapter' ? 'gemini' : '');
-    const resolvedAdapter = adapter || regEntry?.adapterId || (resolvedProvider === 'gemini' ? 'geminiAdapter' : '');
+  const cap = resolveTemplateCapability(tpl);
+  const inputType = tpl.inputType || tpl.recipe?.inputType;
+  const isNonPersonalized =
+    inputType === 'NONE' || (tpl as any).requiresCustomerIdentity === false;
+  const hasExplicitEmptySmartInputs =
+    cap.isSmartCanvas &&
+    Array.isArray(tpl.requiredInputs) &&
+    tpl.requiredInputs.length === 0 &&
+    !inputType;
 
-    if (resolvedProvider !== 'gemini' || resolvedAdapter !== 'geminiAdapter') {
-      return {
-        supported: false,
-        mode: 'unsupported',
-        reason: `Photo template provider '${resolvedProvider || 'unset'}' / adapter '${resolvedAdapter || 'unset'}' does not support Make More Changes.`
-      };
-    }
-    if (regEntry && (regEntry.provider !== 'gemini' || regEntry.adapterId !== 'geminiAdapter')) {
-      return {
-        supported: false,
-        mode: 'unsupported',
-        reason: `Model '${canonicalModel}' is incompatible with Gemini photo editing.`
-      };
-    }
-    if (workflow && UNSUPPORTED_PHOTO_WORKFLOWS.has(workflow)) {
-      return {
-        supported: false,
-        mode: 'unsupported',
-        reason: `Workflow '${workflow}' does not support Gemini photo editing.`
-      };
-    }
-    return { supported: true, mode: 'image_edit' };
+  if (cap.isSmartCanvas && (isNonPersonalized || hasExplicitEmptySmartInputs)) {
+    return {
+      supported: false,
+      mode: 'unsupported',
+      editKind: 'none',
+      reason: 'Non-personalized static SmartCanvas frames do not support custom iterative edits.'
+    };
+  }
+
+  if (cap.iterativeEditMode === 'unsupported' || cap.iterativeEditKind === 'none') {
+    return {
+      supported: false,
+      mode: 'unsupported',
+      editKind: 'none',
+      reason: cap.isSmartCanvas
+        ? `SmartCanvas provider '${cap.provider}' / adapter '${cap.adapter}' does not support iterative edits.`
+        : tpl.type === 'video'
+        ? `Video workflow '${cap.workflow || 'UNSET'}' under provider '${cap.provider}' / adapter '${cap.adapter}' does not support Make More Changes.`
+        : `Configured adapter '${cap.adapter}' and workflow '${cap.workflow || 'UNSET'}' do not support iterative post-result changes.`
+    };
   }
 
   return {
-    supported: false,
-    mode: 'unsupported',
-    reason: 'Configured adapter does not support iterative post-result changes.'
+    supported: true,
+    mode: cap.iterativeEditMode,
+    editKind: cap.iterativeEditKind
   };
 }
 
@@ -1256,25 +1204,12 @@ export interface BilingualCustomizationChip {
 }
 
 /**
- * Identifies whether a template routes through SmartCanvas SVG/FFmpeg frame rendering
- * (where customPrompt is rendered as frame caption/text rather than AI visual inpainting).
+ * Identifies via central capability resolution whether a template routes through SmartCanvas
+ * SVG/FFmpeg frame rendering (where customPrompt is rendered as frame caption/text).
  */
 export function isSmartCanvasCustomization(tpl: Partial<Template> | null | undefined): boolean {
   if (!tpl) return false;
-  const engine = String(tpl.engine || tpl.recipe?.engine || '').trim().toUpperCase();
-  const provider = String(tpl.provider || tpl.recipe?.provider || '').trim().toLowerCase();
-  const adapter = String(tpl.adapter || tpl.recipe?.adapter || '').trim();
-  const model = String(tpl.model || tpl.recipe?.model || '').trim().toLowerCase();
-  return Boolean(
-    engine === 'SMART_TEMPLATE' ||
-      provider === 'smart_template' ||
-      adapter === 'smartCanvas' ||
-      model === 'smart_canvas' ||
-      model === 'smart_canvas_ffmpeg' ||
-      (tpl as any).isSmartTemplate === true ||
-      (tpl as any).smartMode === true ||
-      (tpl as any).source === 'smart'
-  );
+  return resolveTemplateCapability(tpl).isSmartCanvas;
 }
 
 const SMART_CANVAS_CAPTION_CHIPS_BY_WORKFLOW: Record<string, BilingualCustomizationChip[]> = {
@@ -1504,10 +1439,17 @@ export function getBilingualCustomizationChips(
   tpl: Partial<Template> | null | undefined,
   context: 'pre_gen' | 'post_edit' = 'pre_gen'
 ): BilingualCustomizationChip[] {
-  if (isSmartCanvasCustomization(tpl)) {
+  const cap = resolveTemplateCapability(tpl);
+  const custMode: CustomizationCapabilityMode = cap.customizationMode;
+
+  if (cap.isSmartCanvas || custMode === 'caption_only') {
     const smartWf = String(tpl?.workflow || tpl?.recipe?.workflow || '').trim().toLowerCase();
     const matched = SMART_CANVAS_CAPTION_CHIPS_BY_WORKFLOW[smartWf];
     return matched ? [...matched] : [...SMART_CANVAS_CAPTION_FALLBACK_CHIPS];
+  }
+
+  if (custMode === 'none' && cap.workflowCapability?.customizationMode === 'none') {
+    return [];
   }
 
   const category = String(tpl?.category || '').toLowerCase();
