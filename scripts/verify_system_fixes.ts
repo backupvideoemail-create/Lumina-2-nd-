@@ -3408,11 +3408,14 @@ async function runSystemVerification() {
       gatedDiag43.estimatedSingleRun.sourceDurationSeconds === 15 &&
       gatedDiag43.estimatedSingleRun.outputDurationSeconds === 4 &&
       gatedDiag43.estimatedSingleRun.billableDurationSeconds === 19 &&
-      gatedDiag43.estimatedSingleRun.estimatedCostUsd === 0.95 &&
-      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['480p'] === 0.95 &&
-      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['720p'] === 1.9 &&
-      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['1080p'] === 3.8,
-    '43.4 Higgsfield adapter uses single complete Authorization: Key <api-key>, reports honest UNVERIFIED, scopes $0.95 strictly to 19s at 480p, and keeps Genjutsu SAFELY_GATED'
+      gatedDiag43.estimatedSingleRun.ratePerSecondUsd === 0.0739 &&
+      gatedDiag43.estimatedSingleRun.estimatedCostUsd === 1.4041 &&
+      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['480p'] === 1.4041 &&
+      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['720p'] === 2.7949 &&
+      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['1080p'] === 5.5784 &&
+      gatedDiag43.endpointReconciliation.playgroundRatesUsd['480p'] === 0.05 &&
+      gatedDiag43.endpointReconciliation.openApiDocRatesUsd['480p'] === 0.0739,
+    '43.4 Higgsfield adapter uses single complete Authorization: Key <api-key>, reports honest UNVERIFIED, scopes conservative OpenAPI $1.4041 strictly to 19s at 480p, and keeps Genjutsu SAFELY_GATED'
   );
 
   // 43.5 Gemini zero-cost non-network key suffix diagnostic check (...CqZA vs legacy ...U4sw)

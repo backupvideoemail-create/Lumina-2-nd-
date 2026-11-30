@@ -367,8 +367,18 @@ async function runVerification() {
     });
     assert(resumeGateRes.status === 200, 'C.3 Admin lifted customer generation pause gate');
 
-    // Attempt customer generation while template is TEST_REQUIRED -> blocked 400 TEMPLATE_NOT_READY, 0 credits spent
-    const unverifiedCustRes = await fetch(`${baseUrl}/api/generations/create`, {
+    // Attempt customer generation on incomplete NEEDS_SETUP template -> blocked 400 TEMPLATE_NOT_READY, 0 credits spent;
+    // Newly created valid active template (smartTplId) MUST stay generatable immediately (never blocked on per-template paid test)
+    const incompleteCustRes = await fetch(`${baseUrl}/api/generations/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessA.token}` },
+      body: JSON.stringify({
+        templateId: incompleteTplJson.template.id,
+        inputMediaUrl: TINY_PNG_BASE64
+      })
+    });
+    const incompleteCustJson = await incompleteCustRes.json();
+    const validActivePreTestRes = await fetch(`${baseUrl}/api/generations/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessA.token}` },
       body: JSON.stringify({
@@ -376,12 +386,14 @@ async function runVerification() {
         inputMediaUrl: TINY_PNG_BASE64
       })
     });
-    const unverifiedCustJson = await unverifiedCustRes.json();
+    const validActivePreTestJson = await validActivePreTestRes.json();
     assert(
-      unverifiedCustRes.status === 400 &&
-        unverifiedCustJson.code === 'TEMPLATE_NOT_READY' &&
-        (await testDb.getWalletAuthoritative(sessA.user.id)).balance === walletBeforePaused,
-      `C.4 Customer blocked from TEST_REQUIRED template (${unverifiedCustRes.status} ${unverifiedCustJson.code}) with 0 credits charged`
+      ((incompleteCustRes.status === 400 && incompleteCustJson.code === 'TEMPLATE_NOT_READY') ||
+        (incompleteCustRes.status === 404 && incompleteCustJson.code === 'TEMPLATE_NOT_FOUND')) &&
+        validActivePreTestRes.status === 200 &&
+        validActivePreTestJson.generation?.status === 'completed' &&
+        validActivePreTestJson.generation?.chargeStatus === 'finalized',
+      `C.4 Incomplete template blocked (${incompleteCustRes.status} ${incompleteCustJson.code}); valid active template immediately customer-generatable without per-template test gate (${validActivePreTestRes.status})`
     );
 
     // Run Admin Smoke Test first on personalized SmartCanvas -> must stay TEST_REQUIRED (SMOKE_PASSED), NOT promote to READY!
@@ -2074,7 +2086,14 @@ async function runVerification() {
       JSON.stringify(dynamicFaceSwapCombos) === JSON.stringify(rebuiltCombos) &&
       dynamicFaceSwapCombos.some((p) => p.provider === 'higgsfield') &&
       dynamicFaceSwapCombos.some((p) => p.provider === 'gemini');
-    const all7ScenesReady = SEED_FACE_SWAP_SCENES.every((sc) => validateSceneI13(sc).ready);
+    const all7ScenesFlagUnsplashAndPassWithMp4 = SEED_FACE_SWAP_SCENES.every((sc) => {
+      const rawCheck = validateSceneI13(sc);
+      const mp4Check = validateSceneI13({
+        ...sc,
+        sourceVideoPreview: `/api/media/${sc.id}_driving.mp4`
+      });
+      return !rawCheck.ready && rawCheck.missingFields.includes('sourceVideoPreview(real_video)') && mp4Check.ready;
+    });
 
     // Check actual persisted .data/db.json records (read-only) if present on disk
     let persistedTemplatesChecked = 0;
@@ -2274,7 +2293,7 @@ async function runVerification() {
       validSeedsPass === SEED_TEMPLATES.length - 3 &&
         invalidSeedsBlocked === 3 &&
         combosMatchRegistry &&
-        all7ScenesReady &&
+        all7ScenesFlagUnsplashAndPassWithMp4 &&
         (persistedTemplatesChecked === 0 || persistedTemplatesPreserved === persistedTemplatesChecked) &&
         geminiEditCap.editKind === 'true_output_edit' &&
         higgsEditCap.editKind === 'instruction_rerender' &&

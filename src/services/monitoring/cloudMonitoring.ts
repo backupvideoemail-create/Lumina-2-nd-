@@ -257,6 +257,13 @@ export function getHiggsfieldDiagnosticStatus(): {
   customerGateStatus: 'SAFELY_GATED' | 'ENABLED';
   tariffVerificationStatus: 'VERIFIED_OVERRIDE' | 'PENDING_ACCOUNT_BILLING_CHECK';
   billingFormula: string;
+  endpointReconciliation: {
+    genjutsuLightMotionTransfer: string;
+    genjutsuLightObjectSwap: string;
+    standardGenjutsuLegacy: string;
+    playgroundRatesUsd: Record<'480p' | '720p' | '1080p', number>;
+    openApiDocRatesUsd: Record<'480p' | '720p' | '1080p', number>;
+  };
   estimatedSingleRun: {
     model: string;
     workflow: string;
@@ -282,14 +289,15 @@ export function getHiggsfieldDiagnosticStatus(): {
   const customerGenerationEnabled = Boolean(rawKey) && billingVerified && gateFlagEnabled;
   const objectSwapCustomerGenerationEnabled = customerGenerationEnabled && objectSwapFlagEnabled;
 
-  const parseVerifiedRate = (envName: string, publishedRate: number): number => {
-    if (!billingVerified || typeof process === 'undefined') return publishedRate;
+  // Conservative OpenAPI Doc rates apply whenever billing override has not been verified
+  const parseVerifiedOrConservativeRate = (envName: string, conservativeOpenApiRate: number): number => {
+    if (!billingVerified || typeof process === 'undefined') return conservativeOpenApiRate;
     const val = Number(process.env?.[envName]);
-    return Number.isFinite(val) && val > 0 ? val : publishedRate;
+    return Number.isFinite(val) && val > 0 ? val : conservativeOpenApiRate;
   };
-  const rate480p = parseVerifiedRate('HIGGSFIELD_VERIFIED_RATE_480P_USD', 0.05);
-  const rate720p = parseVerifiedRate('HIGGSFIELD_VERIFIED_RATE_720P_USD', 0.1);
-  const rate1080p = parseVerifiedRate('HIGGSFIELD_VERIFIED_RATE_1080P_USD', 0.2);
+  const rate480p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_480P_USD', 0.0739);
+  const rate720p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_720P_USD', 0.1471);
+  const rate1080p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_1080P_USD', 0.2936);
 
   const sourceDurationSeconds = 15;
   const outputDurationSeconds = 4;
@@ -306,6 +314,13 @@ export function getHiggsfieldDiagnosticStatus(): {
     customerGateStatus: customerGenerationEnabled ? 'ENABLED' : 'SAFELY_GATED',
     tariffVerificationStatus: billingVerified ? 'VERIFIED_OVERRIDE' : 'PENDING_ACCOUNT_BILLING_CHECK',
     billingFormula: 'Math.min(sourceDurationSeconds, 15) + Math.ceil(outputDurationSeconds)',
+    endpointReconciliation: {
+      genjutsuLightMotionTransfer: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0',
+      genjutsuLightObjectSwap: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0',
+      standardGenjutsuLegacy: 'https://api.higgsfield.ai/workflows/genjutsu (not used for customer routes)',
+      playgroundRatesUsd: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
+      openApiDocRatesUsd: { '480p': 0.0739, '720p': 0.1471, '1080p': 0.2936 }
+    },
     estimatedSingleRun: {
       model: 'hf_mult_motion_control_flash',
       workflow: 'MOTION_TRANSFER',
@@ -322,7 +337,7 @@ export function getHiggsfieldDiagnosticStatus(): {
         '1080p': Number((billableDurationSeconds * rate1080p).toFixed(4))
       },
       costScopeNote:
-        'Applies strictly to 19 billable seconds (15s max source + 4s output) at 480p; shorter sources and 720p/1080p scale by exact measured seconds and resolution rate.'
+        'Applies strictly to 19 billable seconds (15s max source + 4s output) using conservative OpenAPI Docs tariff ($0.0739/s @ 480p) until account billing override is verified; shorter clips scale proportionally.'
     }
   };
 }
@@ -890,6 +905,160 @@ export function getLiveAlerts(): { active: MonitoringAlert[]; resolved: Monitori
     active: Array.from(activeAlertsMap.values()).map((a) => normalizeAlertTo12Fields(a)),
     resolved: resolvedAlertsHistory.slice(0, 20).map((a) => normalizeAlertTo12Fields(a))
   };
+}
+
+export const SERVER_BOOT_TIMESTAMP_MS = Date.now();
+
+export type MonitoringAlertClassification =
+  | 'CURRENTLY_ACTIVE'
+  | 'RECOVERED'
+  | 'OBSOLETE_HISTORICAL'
+  | 'REQUIRES_FIX';
+
+export interface ClassifiedMonitoringAlert extends MonitoringAlert {
+  classification: MonitoringAlertClassification;
+  classificationReason: string;
+}
+
+export interface MonitoringWindowCoverage {
+  windowMinutes: 15;
+  bootTimestampIso: string;
+  observedMinutesSinceBoot: number;
+  coverageStatus: 'FULL_15M_WINDOW' | 'PARTIAL_SINCE_STARTUP';
+  summary: string;
+}
+
+export function getMonitoringWindowCoverage(nowMs = Date.now()): MonitoringWindowCoverage {
+  const observedMinutesSinceBoot = Number(
+    Math.max(0, (nowMs - SERVER_BOOT_TIMESTAMP_MS) / 60000).toFixed(2)
+  );
+  const fullWindow = observedMinutesSinceBoot >= 15;
+  return {
+    windowMinutes: 15,
+    bootTimestampIso: new Date(SERVER_BOOT_TIMESTAMP_MS).toISOString(),
+    observedMinutesSinceBoot,
+    coverageStatus: fullWindow ? 'FULL_15M_WINDOW' : 'PARTIAL_SINCE_STARTUP',
+    summary: fullWindow
+      ? 'Full 15-minute observation window completed in current runtime process.'
+      : `Partial observation window (${observedMinutesSinceBoot}m / 15m elapsed since container startup).`
+  };
+}
+
+/**
+ * Classifies monitoring alerts truthfully into:
+ * - RECOVERED: explicitly resolved alerts
+ * - OBSOLETE_HISTORICAL: old alerts whose underlying condition is no longer true (e.g. legacy ...U4sw key replaced, old DB lock fixed, old revision)
+ * - REQUIRES_FIX: active unresolved configuration/data/account-deletion/payment/routing bugs requiring action
+ * - CURRENTLY_ACTIVE: recent/live runtime incidents within active observation window
+ */
+export function classifyMonitoringAlert(
+  alert: MonitoringAlert,
+  context: {
+    currentRevision?: string;
+    fxFresh?: boolean;
+    databaseBlocked?: boolean;
+    geminiKeyIsLegacyU4sw?: boolean;
+    hasHiggsfieldKey?: boolean;
+  } = {}
+): ClassifiedMonitoringAlert {
+  if (alert.resolved) {
+    return {
+      ...alert,
+      classification: 'RECOVERED',
+      classificationReason: alert.resolutionNote || 'Alert was resolved or self-recovered.'
+    };
+  }
+
+  const msgLower = `${alert.message || ''} ${alert.rootCause || ''}`.toLowerCase();
+
+  if (alert.vector === 'PRICING_FX_EXPIRED' && context.fxFresh) {
+    return {
+      ...alert,
+      classification: 'RECOVERED',
+      classificationReason: 'Live USD/INR FX cache is currently fresh and valid.'
+    };
+  }
+
+  if (alert.vector === 'DATABASE_LOCK_FAILURE' && context.databaseBlocked === false) {
+    return {
+      ...alert,
+      classification: 'OBSOLETE_HISTORICAL',
+      classificationReason: 'Database guard is currently locked cleanly to canonical ai-prime-studio/(default).'
+    };
+  }
+
+  if (msgLower.includes('u4sw') && context.geminiKeyIsLegacyU4sw === false) {
+    return {
+      ...alert,
+      classification: 'OBSOLETE_HISTORICAL',
+      classificationReason: 'Legacy Android key (...U4sw) alert from earlier config; current runtime no longer uses ...U4sw.'
+    };
+  }
+
+  if (
+    alert.vector === 'FACESWAP_PIPELINE_FAILURE' &&
+    msgLower.includes('higgsfield_api_key') &&
+    context.hasHiggsfieldKey
+  ) {
+    return {
+      ...alert,
+      classification: 'OBSOLETE_HISTORICAL',
+      classificationReason: 'HIGGSFIELD_API_KEY is now configured in current runtime environment.'
+    };
+  }
+
+  const ageMs = Date.now() - new Date(alert.lastOccurrence || alert.timestamp).getTime();
+  const isOlderThan24h = Number.isFinite(ageMs) && ageMs > 24 * 60 * 60 * 1000;
+  if (isOlderThan24h && alert.source !== 'user_report') {
+    return {
+      ...alert,
+      classification: 'OBSOLETE_HISTORICAL',
+      classificationReason: 'Alert is older than 24h with no recent occurrences in the active 15m runtime window.'
+    };
+  }
+
+  if (
+    alert.vector === 'TEMPLATE_MISMATCH' ||
+    alert.vector === 'PROVIDER_ROUTING_MISMATCH' ||
+    alert.vector === 'ACCOUNT_DELETION_CASCADE' ||
+    alert.vector === 'PAYMENT_FAILURE' ||
+    alert.vector === 'LEDGER_MISMATCH' ||
+    alert.vector === 'R2_STORAGE_ERROR' ||
+    alert.vector === 'DATABASE_LOCK_FAILURE' ||
+    alert.severity === 'CRITICAL'
+  ) {
+    return {
+      ...alert,
+      classification: 'REQUIRES_FIX',
+      classificationReason: alert.recommendedAction || 'Unresolved fault requiring technical or credential remediation.'
+    };
+  }
+
+  return {
+    ...alert,
+    classification: 'CURRENTLY_ACTIVE',
+    classificationReason: 'Unresolved runtime alert observed in active telemetry.'
+  };
+}
+
+export function classifyMonitoringAlerts(
+  alerts: MonitoringAlert[],
+  context: Parameters<typeof classifyMonitoringAlert>[1] = {}
+): {
+  items: ClassifiedMonitoringAlert[];
+  counts: Record<MonitoringAlertClassification, number>;
+} {
+  const items = alerts.map((a) => classifyMonitoringAlert(a, context));
+  const counts: Record<MonitoringAlertClassification, number> = {
+    CURRENTLY_ACTIVE: 0,
+    RECOVERED: 0,
+    OBSOLETE_HISTORICAL: 0,
+    REQUIRES_FIX: 0
+  };
+  for (const item of items) {
+    counts[item.classification]++;
+  }
+  return { items, counts };
 }
 
 /**

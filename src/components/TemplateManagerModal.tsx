@@ -44,6 +44,7 @@ import { useApp } from '../context/AppContext';
 import { Template, TemplateEngine, TemplateInputType, TemplateInputDef, TemplateExecutionRecipe, FaceSwapScene } from '../types';
 import {
   normalizeTemplateReadinessStatus,
+  normalizeFaceSwapSceneAdminStatus,
   CanonicalTemplateReadinessStatus,
   resolveTemplateInputSlots,
   requiresCustomerPhotoPersonalization
@@ -260,8 +261,18 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
   const [adminTemplates, setAdminTemplates] = useState<Template[]>([]);
   const [loadingAdminTemplates, setLoadingAdminTemplates] = useState<boolean>(false);
-  const [readinessFilter, setReadinessFilter] = useState<'ALL' | CanonicalTemplateReadinessStatus>('ALL');
+  const [readinessFilter, setReadinessFilter] = useState<'ALL' | 'READY' | 'NOT READY'>('ALL');
   const [testingTemplateId, setTestingTemplateId] = useState<string | null>(null);
+  const [testingSceneId, setTestingSceneId] = useState<string | null>(null);
+  const [sceneTestPanelId, setSceneTestPanelId] = useState<string | null>(null);
+  const [sceneTestFacePayload, setSceneTestFacePayload] = useState<Record<string, { dataUrl: string; fileName: string }>>({});
+  const [sceneTestResults, setSceneTestResults] = useState<Record<string, {
+    status: 'processing' | 'completed' | 'failed';
+    message: string;
+    generationId?: string;
+    signedVideoUrl?: string;
+    preflight?: any;
+  }>>({});
   const [testInputPanelTemplateId, setTestInputPanelTemplateId] = useState<string | null>(null);
   const [testSlotPayloads, setTestSlotPayloads] = useState<
     Record<string, Record<string, { dataUrl: string; fileName: string; mimeType: string; sizeBytes: number }>>
@@ -1846,6 +1857,143 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       showNotification(err?.message || 'Network error saving visual review', 'error');
     } finally {
       setIsApprovingVisual(false);
+    }
+  };
+
+  const handleSceneTestFaceSelect = (sceneId: string, file: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (dataUrl) {
+        setSceneTestFacePayload((prev) => ({
+          ...prev,
+          [sceneId]: { dataUrl, fileName: file.name }
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRunFaceSwapSceneTest = async (scene: FaceSwapScene) => {
+    if (testingSceneId) return;
+    setTestingSceneId(scene.id);
+    const customFace = sceneTestFacePayload[scene.id]?.dataUrl;
+    try {
+      const res = await fetch(`/api/admin/faceswap/scenes/${encodeURIComponent(scene.id)}/verify-test`, {
+        method: 'POST',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({
+          durationSeconds: 4,
+          ...(customFace ? { faceImageBase64: customFace } : {})
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setSceneTestResults((prev) => ({
+          ...prev,
+          [scene.id]: {
+            status: 'failed',
+            message: data?.error || 'Admin 480p 4s test blocked or failed.',
+            preflight: data?.preflight
+          }
+        }));
+        showNotification(data?.error || `Scene "${scene.title}" test failed`, 'error');
+        return;
+      }
+
+      const genId = data.generationId || data.generation?.id;
+      const preflight = data.preflight;
+
+      if (data.deliverable?.signedUrl || data.generation?.status === 'completed') {
+        let signedUrl = data.deliverable?.signedUrl || '';
+        if (!signedUrl && data.generation?.resultMediaUrl?.startsWith('/api/media/')) {
+          const sRes = await fetch(`${data.generation.resultMediaUrl}/signed-url`, {
+            headers: getAdminHeaders()
+          }).then((r) => r.json()).catch(() => null);
+          signedUrl = sRes?.url || '';
+        }
+        setSceneTestResults((prev) => ({
+          ...prev,
+          [scene.id]: {
+            status: 'completed',
+            message: `Verified 480p 4s MP4 completed (est. $${preflight?.estimatedCostUsd?.toFixed(4) || '0.50'} <= $0.50).`,
+            generationId: genId,
+            signedVideoUrl: signedUrl || undefined,
+            preflight
+          }
+        }));
+        showNotification(`Scene "${scene.title}" 480p 4s test passed!`, 'success');
+        await Promise.all([fetchAdminFaceSwapScenes(true), refreshFaceSwapScenes?.()]);
+        return;
+      }
+
+      // Queued async on Higgsfield -> poll status cleanly up to ~90s
+      setSceneTestResults((prev) => ({
+        ...prev,
+        [scene.id]: {
+          status: 'processing',
+          message: data.message || `Queued on Higgsfield (${genId}). Polling status...`,
+          generationId: genId,
+          preflight
+        }
+      }));
+      showNotification(`Scene "${scene.title}" queued on Higgsfield — polling status...`, 'success');
+
+      for (let attempt = 0; attempt < 18; attempt++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const stRes = await fetch(`/api/generations/${encodeURIComponent(genId)}/status`, {
+          headers: getAdminHeaders()
+        });
+        const stData = await stRes.json().catch(() => null);
+        const stGen = stData?.generation;
+        if (stGen?.status === 'completed') {
+          let signedUrl = '';
+          if (stGen.resultMediaUrl?.startsWith('/api/media/')) {
+            const sRes = await fetch(`${stGen.resultMediaUrl}/signed-url`, {
+              headers: getAdminHeaders()
+            }).then((r) => r.json()).catch(() => null);
+            signedUrl = sRes?.url || '';
+          }
+          setSceneTestResults((prev) => ({
+            ...prev,
+            [scene.id]: {
+              status: 'completed',
+              message: `Completed 480p 4s MP4 (${stGen.actualOutputDurationSeconds ?? 4}s output · est. $${preflight?.estimatedCostUsd?.toFixed(4) || '0.50'}).`,
+              generationId: genId,
+              signedVideoUrl: signedUrl || undefined,
+              preflight
+            }
+          }));
+          showNotification(`Scene "${scene.title}" video test completed!`, 'success');
+          await Promise.all([fetchAdminFaceSwapScenes(true), refreshFaceSwapScenes?.()]);
+          return;
+        }
+        if (stGen?.status === 'failed') {
+          setSceneTestResults((prev) => ({
+            ...prev,
+            [scene.id]: {
+              status: 'failed',
+              message: stGen.error || 'Higgsfield generation failed.',
+              generationId: genId,
+              preflight
+            }
+          }));
+          showNotification(stGen.error || `Scene "${scene.title}" test failed`, 'error');
+          return;
+        }
+      }
+    } catch (err: any) {
+      setSceneTestResults((prev) => ({
+        ...prev,
+        [scene.id]: {
+          status: 'failed',
+          message: err?.message || 'Network error starting FaceSwap test'
+        }
+      }));
+      showNotification(err?.message || 'Scene test failed', 'error');
+    } finally {
+      setTestingSceneId(null);
     }
   };
 
@@ -3545,27 +3693,19 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </div>
                 )}
 
-                {/* 5-State Readiness Filter Chips */}
+                {/* Two-State Admin Readiness Filter Chips (READY vs NOT READY) */}
                 {(() => {
-                  const counts: Record<'ALL' | CanonicalTemplateReadinessStatus, number> = {
-                    ALL: displayTemplates.length,
-                    READY: 0,
-                    TEST_REQUIRED: 0,
-                    NEEDS_SETUP: 0,
-                    FAILED: 0,
-                    PAUSED: 0
-                  };
+                  let readyCount = 0;
+                  let notReadyCount = 0;
                   displayTemplates.forEach((t) => {
                     const norm = normalizeTemplateReadinessStatus(t);
-                    counts[norm.status] = (counts[norm.status] || 0) + 1;
+                    if (norm.adminDisplayStatus === 'READY') readyCount += 1;
+                    else notReadyCount += 1;
                   });
-                  const chips: Array<{ key: 'ALL' | CanonicalTemplateReadinessStatus; label: string; activeCls: string }> = [
-                    { key: 'ALL', label: `All (${counts.ALL})`, activeCls: 'bg-amber-400 text-stone-950' },
-                    { key: 'READY', label: `Ready (${counts.READY})`, activeCls: 'bg-emerald-500 text-stone-950' },
-                    { key: 'TEST_REQUIRED', label: `Test Required (${counts.TEST_REQUIRED})`, activeCls: 'bg-sky-400 text-stone-950' },
-                    { key: 'NEEDS_SETUP', label: `Needs Setup (${counts.NEEDS_SETUP})`, activeCls: 'bg-amber-500 text-stone-950' },
-                    { key: 'FAILED', label: `Failed (${counts.FAILED})`, activeCls: 'bg-rose-500 text-white' },
-                    { key: 'PAUSED', label: `Paused (${counts.PAUSED})`, activeCls: 'bg-stone-500 text-white' }
+                  const chips: Array<{ key: 'ALL' | 'READY' | 'NOT READY'; label: string; activeCls: string }> = [
+                    { key: 'ALL', label: `All (${displayTemplates.length})`, activeCls: 'bg-amber-400 text-stone-950' },
+                    { key: 'READY', label: `Ready (${readyCount})`, activeCls: 'bg-emerald-500 text-stone-950' },
+                    { key: 'NOT READY', label: `Not Ready (${notReadyCount})`, activeCls: 'bg-rose-500 text-white' }
                   ];
                   return (
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
@@ -3627,7 +3767,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   {(() => {
                     const filtered = displayTemplates.filter((t) => {
                       if (listCategoryFilter !== 'all' && t.category !== listCategoryFilter) return false;
-                      if (readinessFilter !== 'ALL' && normalizeTemplateReadinessStatus(t).status !== readinessFilter) {
+                      if (readinessFilter !== 'ALL' && normalizeTemplateReadinessStatus(t).adminDisplayStatus !== readinessFilter) {
                         return false;
                       }
                       return true;
@@ -3635,10 +3775,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     return filtered.map((tpl, index) => {
                       const norm = normalizeTemplateReadinessStatus(tpl);
                       const statusBadgeCls =
-                        norm.status === 'READY'
+                        norm.adminDisplayStatus === 'READY'
                           ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                          : norm.status === 'TEST_REQUIRED'
-                          ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
                           : norm.status === 'NEEDS_SETUP'
                           ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                           : norm.status === 'FAILED'
@@ -3709,17 +3847,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <h4 className="text-xs font-bold text-white truncate">{tpl.title}</h4>
                                 <span className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${statusBadgeCls}`}>
-                                  {norm.label}
+                                  {norm.adminDisplayLabel}
                                 </span>
-                                {norm.status === 'TEST_REQUIRED' && (
-                                  <span
-                                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
-                                      norm.legacyOperational
-                                        ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                                        : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                                    }`}
-                                  >
-                                    {norm.legacyOperational ? 'Legacy Operational · Verification Pending' : 'New/Edited · Blocked Until Tested'}
+                                {norm.adminDisplayStatus === 'READY' && norm.lastTestResult === 'PASSED' && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-300 border-emerald-500/30">
+                                    Representative Tested
                                   </span>
                                 )}
                                 {tpl.badge && (
@@ -3744,14 +3876,18 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                 <span className="text-stone-400 font-mono text-[10px]">• ID: {tpl.id}</span>
                               </div>
                               <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-stone-400 font-mono tabular-nums">
-                                <span>Last test: <strong className="text-stone-200">{norm.lastTestResult}</strong></span>
-                                <span>•</span>
-                                <span>Verified: <strong className="text-stone-200">{lastVerifiedDisplay}</strong></span>
+                                <span>{norm.adminSubNote}</span>
+                                {tpl.lastVerifiedAt && (
+                                  <>
+                                    <span>•</span>
+                                    <span>Last check: <strong className="text-stone-200">{lastVerifiedDisplay}</strong></span>
+                                  </>
+                                )}
                               </div>
-                              {norm.status !== 'READY' && (
-                                <div className="mt-1.5 p-2 rounded-lg bg-black/40 border border-white/10 space-y-0.5 text-[10.5px] leading-snug">
-                                  <div className="text-amber-200">
-                                    <span className="font-bold text-amber-400">Reason:</span> {norm.reason}
+                              {norm.adminDisplayStatus === 'NOT READY' && (
+                                <div className="mt-1.5 p-2 rounded-lg bg-rose-950/30 border border-rose-500/30 space-y-0.5 text-[10.5px] leading-snug">
+                                  <div className="text-rose-200">
+                                    <span className="font-bold text-rose-400">Issue:</span> {norm.reason}
                                   </div>
                                   {norm.recommendedFix && (
                                     <div className="text-sky-200">
@@ -4969,10 +5105,30 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                           </div>
                         )}
 
-                        <div className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/10 text-[10px] text-stone-300 flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <span>Adapter: <strong className="text-amber-300">{liveCap.adapter}</strong></span>
-                          <span>Edit Mode: <strong className="text-sky-300">{editKindLabel}</strong></span>
-                          <span>Quote: <strong className="text-emerald-300">{liveCap.quoteVerificationMode}</strong></span>
+                        <div className="px-2.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-[10px] text-stone-300 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span>Adapter: <strong className="text-amber-300">{liveCap.adapter}</strong></span>
+                            <span>Input Modality: <strong className="text-cyan-300">{tplInputType}</strong></span>
+                            <span>Output Modality: <strong className={tplDetectedType === 'video' ? 'text-pink-300' : 'text-emerald-300'}>{tplDetectedType.toUpperCase()}</strong></span>
+                            <span>Edit Mode: <strong className="text-sky-300">{editKindLabel}</strong></span>
+                            <span>Quote: <strong className="text-emerald-300">{liveCap.quoteVerificationMode}</strong></span>
+                          </div>
+                          {isCustomOverrideMode && (
+                            <div className="flex items-center gap-1">
+                              {(['photo', 'video'] as const).map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => setTplDetectedType(m)}
+                                  className={`px-2 py-0.5 rounded font-bold uppercase text-[9.5px] cursor-pointer ${
+                                    tplDetectedType === m ? 'bg-amber-400 text-stone-950' : 'bg-white/5 text-stone-400 hover:text-white'
+                                  }`}
+                                >
+                                  Out: {m}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -6480,19 +6636,27 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     <div className="space-y-2.5">
                       {(() => {
                         const sceneList = adminFaceSwapScenes.length > 0 ? adminFaceSwapScenes : faceSwapScenes;
-                        return sceneList.map((scene, index) => (
+                        return sceneList.map((scene, index) => {
+                        const sceneNorm = normalizeFaceSwapSceneAdminStatus(scene);
+                        const isTestOpen = sceneTestPanelId === scene.id;
+                        const testRes = sceneTestResults[scene.id];
+                        const uploadedFace = sceneTestFacePayload[scene.id];
+                        return (
                         <div
                           key={scene.id}
                           draggable
                           onDragStart={() => setDraggedSceneId(scene.id)}
                           onDragOver={(e) => e.preventDefault()}
                           onDrop={() => handleDropScene(scene.id)}
-                          className={`p-3 rounded-2xl bg-stone-900/70 border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          className={`p-3 rounded-2xl bg-stone-900/70 border transition-all space-y-2.5 ${
                             draggedSceneId === scene.id
                               ? 'opacity-40 border-amber-400/60 shadow-lg'
+                              : sceneNorm.adminDisplayStatus === 'NOT READY'
+                              ? 'border-rose-500/35 hover:border-rose-500/50'
                               : 'border-white/10 hover:border-white/20'
                           }`}
                         >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           {/* Reorder controls + 3 Asset Thumbnails */}
                           <div className="flex items-center gap-2 shrink-0">
                             {/* Drag handle & Mobile buttons */}
@@ -6585,6 +6749,15 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               <h4 className="text-xs font-bold text-white truncate max-w-[220px]">
                                 {scene.title}
                               </h4>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[9px] font-black ${
+                                  sceneNorm.adminDisplayStatus === 'READY'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                    : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                }`}
+                              >
+                                {sceneNorm.adminDisplayStatus}
+                              </span>
                               <span className="px-2 py-0.5 rounded-full bg-white/10 text-[9.5px] font-semibold text-stone-300">
                                 {scene.category || 'General'}
                               </span>
@@ -6597,7 +6770,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               {scene.description || 'No description provided'}
                             </p>
 
-                            <div className="flex items-center gap-2 pt-0.5 text-[10px]">
+                            <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[10px]">
                               <span
                                 className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wider ${
                                   scene.status === 'draft'
@@ -6618,14 +6791,38 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                 {scene.isActive !== false ? 'Active ON' : 'Active OFF'}
                               </span>
 
-                              <span className="text-stone-500 font-mono text-[9px]">
-                                {scene.durationSeconds || 8}s · {scene.aspectRatio || '9:16'}
+                              <span className="text-stone-400 font-mono text-[9.5px]">
+                                {scene.provider || 'higgsfield'} / {scene.model || 'hf_mult_motion_control_flash'} · {scene.durationSeconds || 4}s · {scene.resolution || '480p'}
                               </span>
                             </div>
+
+                            {sceneNorm.adminDisplayStatus === 'NOT READY' && (
+                              <div className="mt-1 p-2 rounded-lg bg-rose-950/35 border border-rose-500/30 text-[10px] space-y-0.5">
+                                <div className="text-rose-200">
+                                  <strong className="text-rose-400">Issue:</strong> {sceneNorm.subReason}
+                                </div>
+                                {sceneNorm.recommendedFix && (
+                                  <div className="text-sky-200">
+                                    <strong className="text-sky-400">Fix:</strong> {sceneNorm.recommendedFix}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           {/* Quick Mobile Actions */}
                           <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                            <button
+                              type="button"
+                              disabled={sceneNorm.adminDisplayStatus === 'NOT READY'}
+                              onClick={() => setSceneTestPanelId(isTestOpen ? null : scene.id)}
+                              title={sceneNorm.adminDisplayStatus === 'NOT READY' ? 'Fix NOT READY issue first' : 'Run single 0-credit 480p 4s Admin test (<= $0.50 cap)'}
+                              className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/35 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                            >
+                              <FlaskConical className="w-3.5 h-3.5" />
+                              <span>Test 480p</span>
+                            </button>
+
                             {/* Active ON/OFF Toggle */}
                             <button
                               type="button"
@@ -6675,7 +6872,67 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             </button>
                           </div>
                         </div>
-                      ));
+
+                        {isTestOpen && (
+                          <div className="p-3 rounded-xl bg-black/50 border border-sky-500/30 space-y-2 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-sky-200">
+                                Single Representative 480p 4s Admin Video Test (0 Customer Credits · Strict &le; $0.50 Budget Guard)
+                              </span>
+                              <span className="text-[10px] font-mono text-stone-400">
+                                {scene.lastVerifiedAt ? `Last verified: ${new Date(scene.lastVerifiedAt).toLocaleString()}` : 'Not tested yet'}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-stone-200 text-[11px] font-semibold cursor-pointer border border-white/10 flex items-center gap-1.5">
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>{uploadedFace ? `Face: ${uploadedFace.fileName}` : 'Optional: Upload Face Photo (else smoke face)'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    handleSceneTestFaceSelect(scene.id, e.target.files?.[0] || null);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                disabled={testingSceneId === scene.id}
+                                onClick={() => handleRunFaceSwapSceneTest(scene)}
+                                className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-600 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                {testingSceneId === scene.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                                <span>{testingSceneId === scene.id ? 'Running 480p 4s Test...' : 'Run 480p 4s Test (<= $0.50)'}</span>
+                              </button>
+                            </div>
+
+                            {testRes && (
+                              <div className={`p-2.5 rounded-lg border text-[11px] space-y-2 ${
+                                testRes.status === 'completed'
+                                  ? 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+                                  : testRes.status === 'failed'
+                                  ? 'bg-rose-950/35 border-rose-500/35 text-rose-200'
+                                  : 'bg-sky-950/30 border-sky-500/35 text-sky-200'
+                              }`}>
+                                <div className="font-semibold">{testRes.message}</div>
+                                {testRes.preflight && (
+                                  <div className="text-[10px] font-mono text-stone-300">
+                                    Preflight: {testRes.preflight.billableSeconds ?? '?'}s ({testRes.preflight.clampedSourceSeconds ?? '?'}s src + {testRes.preflight.outputSeconds}s out) @ ${testRes.preflight.rateUsd ?? '?'}/s ({testRes.preflight.rateBasis}) = ${testRes.preflight.estimatedCostUsd ?? '?'} (Cap: ${testRes.preflight.maxCapUsd})
+                                  </div>
+                                )}
+                                {testRes.signedVideoUrl && (
+                                  <video src={testRes.signedVideoUrl} controls playsInline className="w-full max-h-60 rounded-lg bg-black" />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        </div>
+                        );
+                      });
                     })()}
                     </div>
                   </div>

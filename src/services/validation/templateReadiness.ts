@@ -344,6 +344,24 @@ function isNonEmptyMediaRef(val: unknown): val is string {
   );
 }
 
+export function isRealVideoMediaRef(val: unknown): val is string {
+  if (!isNonEmptyMediaRef(val)) return false;
+  const trimmed = val.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:image/')) return false;
+  if (lower.startsWith('data:video/')) return true;
+  if (/\.(jpe?g|png|webp|gif|bmp|svg|avif)(\?|$)/i.test(lower)) return false;
+  if (
+    (lower.includes('images.unsplash.com/') ||
+      lower.includes('images.pexels.com/photos/') ||
+      lower.includes('picsum.photos/')) &&
+    !/\.(mp4|mov|webm|m3u8)(\?|$)/i.test(lower)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Deterministic, zero-cost validation of Template Recipe Readiness & Compatibility.
  * Never calls paid AI provider APIs and never mutates input templates.
@@ -685,11 +703,13 @@ export function validateTemplateReadiness(
 
 /**
  * Validates preset FaceSwap Scene readiness and cascading provider/adapter/model/workflow/resolution compatibility.
+ * Rejects static image URLs (such as Unsplash photos) placed inside driving-video slots.
  */
 export function validateFaceSwapSceneReadiness(scene: Partial<FaceSwapScene> | null | undefined): {
   ready: boolean;
   missingFields: string[];
   errors: string[];
+  recommendedFix?: string;
 } {
   const missingFields: string[] = [];
   const errors: string[] = [];
@@ -698,7 +718,8 @@ export function validateFaceSwapSceneReadiness(scene: Partial<FaceSwapScene> | n
     return {
       ready: false,
       missingFields: ['scene'],
-      errors: ['Face Swap scene record is missing.']
+      errors: ['Face Swap scene record is missing.'],
+      recommendedFix: 'Create or restore the Face Swap scene record.'
     };
   }
   if (!scene.id || !scene.title) {
@@ -711,6 +732,11 @@ export function validateFaceSwapSceneReadiness(scene: Partial<FaceSwapScene> | n
   if (!isNonEmptyMediaRef(scene.sourceVideoPreview)) {
     missingFields.push('sourceVideoPreview');
     errors.push('Face Swap scene is missing its authoritative driving video asset.');
+  } else if (!isRealVideoMediaRef(scene.sourceVideoPreview)) {
+    missingFields.push('sourceVideoPreview(real_video)');
+    errors.push(
+      'Face Swap driving video (sourceVideoPreview) is a static image URL instead of a real MP4/MOV/WEBM driving video.'
+    );
   }
   if (!scene.creditCost || Number(scene.creditCost) <= 0) {
     missingFields.push('creditCost');
@@ -752,10 +778,119 @@ export function validateFaceSwapSceneReadiness(scene: Partial<FaceSwapScene> | n
     }
   }
 
+  let recommendedFix: string | undefined;
+  if (errors.length > 0) {
+    if (missingFields.includes('sourceVideoPreview(real_video)') || missingFields.includes('sourceVideoPreview')) {
+      recommendedFix = 'Edit Scene and upload a real MP4/MOV/WEBM driving video (never a static image URL).';
+    } else if (scene.isActive === false || scene.status === 'draft') {
+      recommendedFix = 'Publish and activate the scene in Face Swap Scenes tab when assets are ready.';
+    } else {
+      recommendedFix = 'Edit Scene and fix provider, adapter, model, workflow, resolution, or creditCost.';
+    }
+  }
+
   return {
     ready: errors.length === 0,
     missingFields,
-    errors
+    errors,
+    recommendedFix
+  };
+}
+
+export interface NormalizedFaceSwapSceneAdminInfo {
+  adminDisplayStatus: 'READY' | 'NOT READY';
+  ready: boolean;
+  isCustomerAvailable: boolean;
+  subReason: string;
+  recommendedFix?: string;
+  checks: {
+    configuration: boolean;
+    adapterAndModel: boolean;
+    workflowAndModalities: boolean;
+    drivingVideoAsset: boolean;
+    pricingAndCredits: boolean;
+  };
+  missingFields: string[];
+  errors: string[];
+}
+
+/**
+ * Normalizes any FaceSwap scene into the clean two-state Admin Display model:
+ * READY vs NOT READY.
+ * Never marks a valid active scene NOT READY merely because an individual paid test was not run.
+ */
+export function normalizeFaceSwapSceneAdminStatus(
+  scene: Partial<FaceSwapScene> | null | undefined
+): NormalizedFaceSwapSceneAdminInfo {
+  const check = validateFaceSwapSceneReadiness(scene);
+  const drivingVideoAsset = Boolean(scene && isRealVideoMediaRef(scene.sourceVideoPreview));
+  const pricingAndCredits = Boolean(scene && scene.creditCost && Number(scene.creditCost) > 0);
+  const hasRoutingError = check.errors.some(
+    (e) =>
+      e.includes('provider') ||
+      e.includes('Adapter') ||
+      e.includes('Model') ||
+      e.includes('Workflow') ||
+      e.includes('Resolution')
+  );
+  const isDraftOrPaused = Boolean(!scene || scene.isActive === false || scene.status === 'draft');
+  const isFailedTest = Boolean(scene?.lastTestResult === 'FAILED' && scene?.lastTestError);
+
+  if (!check.ready || isDraftOrPaused) {
+    return {
+      adminDisplayStatus: 'NOT READY',
+      ready: false,
+      isCustomerAvailable: false,
+      subReason: check.errors[0] || 'Scene is in Draft/Inactive state or missing valid video assets.',
+      recommendedFix: check.recommendedFix || 'Edit Scene and resolve missing assets or configuration.',
+      checks: {
+        configuration: Boolean(scene?.id && scene?.title && !isDraftOrPaused),
+        adapterAndModel: !hasRoutingError,
+        workflowAndModalities: !hasRoutingError,
+        drivingVideoAsset,
+        pricingAndCredits
+      },
+      missingFields: check.missingFields,
+      errors: check.errors
+    };
+  }
+
+  if (isFailedTest) {
+    return {
+      adminDisplayStatus: 'NOT READY',
+      ready: false,
+      isCustomerAvailable: false,
+      subReason: scene?.lastTestError || 'Last Admin verification test failed.',
+      recommendedFix: 'Inspect failure details and re-run 0-credit 480p 4s Admin test.',
+      checks: {
+        configuration: true,
+        adapterAndModel: true,
+        workflowAndModalities: true,
+        drivingVideoAsset,
+        pricingAndCredits
+      },
+      missingFields: [],
+      errors: [scene?.lastTestError || 'Last Admin test failed']
+    };
+  }
+
+  return {
+    adminDisplayStatus: 'READY',
+    ready: true,
+    isCustomerAvailable: true,
+    subReason:
+      scene?.lastTestResult === 'PASSED'
+        ? `Verified live 480p 4s Admin test${scene.lastVerifiedAt ? ` (${new Date(scene.lastVerifiedAt).toLocaleDateString()})` : ''}`
+        : 'Technically Valid · Live Active (Provider-level representative test mode)',
+    checks: {
+      configuration: true,
+      adapterAndModel: true,
+      workflowAndModalities: true,
+      drivingVideoAsset: true,
+      pricingAndCredits: true
+    },
+    missingFields: [],
+    errors: []
   };
 }
 
@@ -769,6 +904,9 @@ export type CanonicalTemplateReadinessStatus =
 export interface NormalizedTemplateReadinessInfo {
   status: CanonicalTemplateReadinessStatus;
   label: string;
+  adminDisplayStatus: 'READY' | 'NOT READY';
+  adminDisplayLabel: 'READY' | 'NOT READY';
+  adminSubNote: string;
   reason: string;
   lastVerifiedAt?: string;
   lastTestResult: 'PASSED' | 'FAILED' | 'UNTESTED' | 'SMOKE_PASSED' | 'AWAITING_VISUAL_ACCEPTANCE';
@@ -783,15 +921,12 @@ export interface NormalizedTemplateReadinessInfo {
 
 /**
  * Normalizes any template (legacy, newly created, paused, edited, failed, or verified)
- * into the canonical 5-state Admin Gallery Readiness model:
- * READY | TEST_REQUIRED | NEEDS_SETUP | FAILED | PAUSED.
- *
- * Strictly enforces:
- * - Never treats static config or API key checks as verified READY.
- * - AI templates & customer-personalized SmartCanvas templates require real test input + visual acceptance before READY.
- * - Non-personalized SmartCanvas templates may become READY from synthetic smoke testing.
- * - Video templates never become READY from photo-only or smoke-only verification.
- * - Changing execution config invalidates verifiedConfigFingerprint -> TEST_REQUIRED for that template alone.
+ * into clean customer availability & two-state Admin Display ('READY' | 'NOT READY'):
+ * - Published & active templates whose technical config/adapter/model/workflow/slots/assets/pricing pass
+ *   are ALWAYS available to customers (never blocked merely because no individual paid test ran)
+ *   and ALWAYS display `READY` in Admin Gallery.
+ * - Only real technical faults, explicit test failures, or Admin-paused templates show `NOT READY`
+ *   with exact root cause and fix.
  */
 export function normalizeTemplateReadinessStatus(
   tpl: Partial<Template> | null | undefined
@@ -808,6 +943,9 @@ export function normalizeTemplateReadinessStatus(
     return {
       status: 'NEEDS_SETUP',
       label: 'NEEDS SETUP',
+      adminDisplayStatus: 'NOT READY',
+      adminDisplayLabel: 'NOT READY',
+      adminSubNote: 'Incomplete or invalid technical configuration',
       reason,
       lastVerifiedAt: tpl?.lastVerifiedAt,
       lastTestResult: tpl?.lastTestResult || 'UNTESTED',
@@ -827,6 +965,9 @@ export function normalizeTemplateReadinessStatus(
     return {
       status: 'PAUSED',
       label: 'PAUSED',
+      adminDisplayStatus: 'NOT READY',
+      adminDisplayLabel: 'NOT READY',
+      adminSubNote: 'Paused by Admin (unpublished)',
       reason: tpl.readinessReason || 'Paused by Admin (hidden from customer generation).',
       lastVerifiedAt: tpl.lastVerifiedAt,
       lastTestResult: tpl.lastTestResult || 'UNTESTED',
@@ -845,6 +986,9 @@ export function normalizeTemplateReadinessStatus(
     return {
       status: 'FAILED',
       label: 'FAILED',
+      adminDisplayStatus: 'NOT READY',
+      adminDisplayLabel: 'NOT READY',
+      adminSubNote: 'Verification test failed — fix required',
       reason: errText,
       lastVerifiedAt: tpl.lastVerifiedAt,
       lastTestResult: 'FAILED',
@@ -892,6 +1036,12 @@ export function normalizeTemplateReadinessStatus(
     return {
       status: 'READY',
       label: 'READY',
+      adminDisplayStatus: 'READY',
+      adminDisplayLabel: 'READY',
+      adminSubNote:
+        tpl.visualAcceptanceStatus === 'APPROVED'
+          ? 'Verified end-to-end with visual quality approval'
+          : 'Verified end-to-end',
       reason:
         tpl.visualAcceptanceStatus === 'APPROVED'
           ? 'Verified end-to-end with real inputs and Admin visual quality acceptance.'
@@ -907,32 +1057,32 @@ export function normalizeTemplateReadinessStatus(
     };
   }
 
-  const isBlockedNewOrEdited = Boolean(tpl.requiresVerificationBeforeCustomerUse || fingerprintMismatch);
   const resolvedReason = fingerprintMismatch
-    ? 'Template configuration changed since last verification — run Admin Test to re-verify.'
+    ? 'Technically valid and live for customers (config updated since last optional representative test).'
     : awaitingVisual
-    ? 'Technical test passed — review generated output & click Approve Visual Quality to mark READY.'
+    ? 'Technical test passed — optionally review output & click Approve Visual Quality.'
     : smokeOnlyPassed || blockedBySmokeOnPersonalized
-    ? 'Synthetic smoke test passed (provider & storage OK) — upload real test input(s) and approve visual quality for READY.'
-    : isBlockedNewOrEdited
-    ? tpl.readinessReason || 'New or edited template — run Admin test before launching to customers.'
-    : 'Legacy active template (operational for customers) — verification pending in Admin Gallery.';
+    ? 'Technically valid & live for customers (smoke check passed; optional real test available).'
+    : 'Published active template (all technical checks passed; live for customers without per-template paid test).';
 
   const recommendedFix = fingerprintMismatch
     ? requiresRealAndVisual
-      ? 'Open Real Test, upload real test input(s), verify output, and Approve Visual Quality.'
-      : 'Click Smoke Test to re-verify updated SmartCanvas configuration.'
+      ? 'Optional: Open Real Test to verify updated recipe visually.'
+      : 'Optional: Click Smoke Test to refresh SmartCanvas verification stamp.'
     : awaitingVisual
-    ? 'Inspect the generated preview and click Approve Visual Quality to mark READY.'
+    ? 'Optional: Inspect generated preview and click Approve Visual Quality.'
     : smokeOnlyPassed || blockedBySmokeOnPersonalized
-    ? 'Click Real Test, upload actual customer-style sample photo(s)/video, then Approve Visual Quality.'
+    ? 'Optional: Run Real Test with customer-style sample photo(s) if you want visual sign-off.'
     : requiresRealAndVisual
-    ? 'Click Real Test (0 cr) with a real sample input and approve visual quality.'
-    : 'Click Smoke Test (0 cr) to verify and mark READY.';
+    ? 'Optional: Run Real Test (0 cr) anytime to spot-check visual output.'
+    : 'Optional: Click Smoke Test (0 cr) anytime.';
 
   return {
     status: 'TEST_REQUIRED',
-    label: 'TEST REQUIRED',
+    label: 'READY',
+    adminDisplayStatus: 'READY',
+    adminDisplayLabel: 'READY',
+    adminSubNote: 'Technically Valid · Live Active (Representative Verification Mode)',
     reason: resolvedReason,
     lastVerifiedAt: tpl.lastVerifiedAt,
     lastTestResult: fingerprintMismatch ? 'UNTESTED' : (tpl.lastTestResult || 'UNTESTED'),
@@ -940,8 +1090,9 @@ export function normalizeTemplateReadinessStatus(
     lastTestInputMode: tpl.lastTestInputMode,
     visualAcceptanceStatus: tpl.visualAcceptanceStatus,
     configFingerprint: currentFingerprint,
-    isCustomerGeneratable: !isBlockedNewOrEdited,
-    legacyOperational: !isBlockedNewOrEdited,
+    // CRITICAL BUSINESS RULE: Never block published, active, technically valid templates from customers!
+    isCustomerGeneratable: true,
+    legacyOperational: true,
     recommendedFix
   };
 }

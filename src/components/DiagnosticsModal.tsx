@@ -33,6 +33,13 @@ import { AUTH_POLICY } from '../config/authConfig';
 import { FxRateStatus, OwnerOmniTestRecord, PerTemplateReadinessItem } from '../types';
 import { getStoredSessionToken } from '../utils/authSession';
 
+import type { CustomerFinancialAuditReport } from '../services/audit/financialAuditService';
+import type {
+  MonitoringAlertClassification,
+  ClassifiedMonitoringAlert,
+  MonitoringWindowCoverage
+} from '../services/monitoring/cloudMonitoring';
+
 export interface DiagnosticTestDetail {
   id: string;
   name: string;
@@ -83,7 +90,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ isOpen, onCl
   const [running, setRunning] = useState(false);
   const [runSummary, setRunSummary] = useState<DiagnosticRunSummary | null>(null);
   const [expandedTestIds, setExpandedTestIds] = useState<Record<string, boolean>>({});
-  const [activeTab, setActiveTab] = useState<'audit' | 'readiness' | 'omni_test' | 'history' | 'alerts'>('audit');
+  const [activeTab, setActiveTab] = useState<'audit' | 'readiness' | 'financials' | 'omni_test' | 'history' | 'alerts'>('audit');
   const [historyRuns, setHistoryRuns] = useState<DiagnosticRunSummary[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historySource, setHistorySource] = useState<'firestore_persistent' | 'in_memory_ring_buffer'>('in_memory_ring_buffer');
@@ -91,6 +98,12 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ isOpen, onCl
   const [alerts, setAlerts] = useState<any[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
   const [alertsSource, setAlertsSource] = useState<string>('');
+  const [alertsClassified, setAlertsClassified] = useState<{
+    counts: Record<MonitoringAlertClassification, number>;
+    items: ClassifiedMonitoringAlert[];
+  } | null>(null);
+  const [telemetryWindow, setTelemetryWindow] = useState<MonitoringWindowCoverage | null>(null);
+  const [higgsfieldDiag, setHiggsfieldDiag] = useState<any>(null);
   const [activeFilter, setActiveFilter] = useState<'all' | 'critical' | 'issues'>('all');
   const [cacheStats, setCacheStats] = useState<MediaCacheTelemetry | null>(null);
   const [queueStats, setQueueStats] = useState<QueueStats | null>(null);
@@ -106,6 +119,13 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ isOpen, onCl
   const [loadingReadiness, setLoadingReadiness] = useState(false);
   const [readinessDbGuard, setReadinessDbGuard] = useState<any>(null);
   const [readinessFilter, setReadinessFilter] = useState<'all' | 'ready' | 'blocked'>('all');
+
+  // Read-Only Financial & 40% Markup Audit State (0 DB writes)
+  const [financialReport, setFinancialReport] = useState<CustomerFinancialAuditReport | null>(null);
+  const [financialMarkdown, setFinancialMarkdown] = useState<string>('');
+  const [loadingFinancials, setLoadingFinancials] = useState(false);
+  const [financialError, setFinancialError] = useState<string | null>(null);
+  const [financialCopyState, setFinancialCopyState] = useState<'idle' | 'md' | 'json'>('idle');
 
   // Owner-Only Gemini Omni 1.2 Manual Paid Test State
   const [omniTests, setOmniTests] = useState<OwnerOmniTestRecord[]>([]);
@@ -150,6 +170,31 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ isOpen, onCl
       console.error('[Diagnostics Readiness Matrix Error]:', err);
     } finally {
       setLoadingReadiness(false);
+    }
+  };
+
+  const fetchFinancialAudit = async () => {
+    setLoadingFinancials(true);
+    setFinancialError(null);
+    try {
+      const token = getStoredSessionToken() || '';
+      const res = await fetch('/api/admin/audit/customer-financials', {
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.report) {
+        setFinancialReport(data.report);
+        setFinancialMarkdown(typeof data.markdownReport === 'string' ? data.markdownReport : '');
+      } else {
+        setFinancialError(data?.error || 'Failed to load read-only financial audit');
+      }
+    } catch (err: any) {
+      setFinancialError(err?.message || 'Network error loading financial audit');
+    } finally {
+      setLoadingFinancials(false);
     }
   };
 
@@ -345,8 +390,13 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ isOpen, onCl
       if (data && Array.isArray(data.alerts)) {
         setAlerts(data.alerts);
         setAlertsSource(data.source || '');
+        setAlertsClassified(data.classifiedAlerts || null);
+        setTelemetryWindow(data.telemetryWindow || null);
+        setHiggsfieldDiag(data.higgsfieldDiag || null);
       } else {
         setAlerts([]);
+        setAlertsClassified(null);
+        setTelemetryWindow(null);
       }
     } catch (e) {
       console.error('[Alerts Fetch Error]:', e);
@@ -580,6 +630,25 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
             </button>
             <button
               onClick={() => {
+                setActiveTab('financials');
+                if (!financialReport && !loadingFinancials) fetchFinancialAudit();
+              }}
+              className={`px-3 py-1.5 rounded-xl font-sans text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === 'financials'
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30 shadow-sm'
+                  : 'bg-white/5 text-stone-400 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Financial Audit</span>
+              {financialReport && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-white/10 text-stone-200 tabular-nums">
+                  {financialReport.generationCostSummary.totalGenerations}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => {
                 setActiveTab('omni_test');
                 if (!omniQuote) handleQuoteOmniTest();
               }}
@@ -677,13 +746,60 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
               </button>
             </div>
 
+            {telemetryWindow && (
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                  telemetryWindow.coverageStatus === 'FULL_15M_WINDOW'
+                    ? 'bg-emerald-950/20 border-emerald-500/30 text-emerald-200'
+                    : 'bg-amber-950/20 border-amber-500/30 text-amber-200'
+                }`}
+              >
+                <div>
+                  <strong>Telemetry Window:</strong> {telemetryWindow.coverageStatus} ({telemetryWindow.observedMinutesSinceBoot}m / {telemetryWindow.windowMinutes}m) · Booted {new Date(telemetryWindow.bootTimestampIso).toLocaleString()}
+                </div>
+                {higgsfieldDiag && (
+                  <span className="font-mono text-[10px] text-sky-300">
+                    HF Pricing: 480p ${higgsfieldDiag.estimatedSingleRun?.ratePerSecondUsd ?? 0.0739}/s ({higgsfieldDiag.tariffVerificationStatus})
+                  </span>
+                )}
+              </div>
+            )}
+
+            {alertsClassified?.counts && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums">
+                <span className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                  Currently Active: {alertsClassified.counts.CURRENTLY_ACTIVE ?? 0}
+                </span>
+                <span className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  Requires Fix: {alertsClassified.counts.REQUIRES_FIX ?? 0}
+                </span>
+                <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  Recovered: {alertsClassified.counts.RECOVERED ?? 0}
+                </span>
+                <span className="px-2 py-1 rounded-lg bg-white/5 text-stone-300 border border-white/15">
+                  Obsolete / Historical: {alertsClassified.counts.OBSOLETE_HISTORICAL ?? 0}
+                </span>
+              </div>
+            )}
+
             {alertsList.length === 0 ? (
               <div className="text-center py-12 text-stone-500 text-xs flex flex-col items-center gap-2">
                 <CheckCircle2 className="w-8 h-8 text-emerald-400/60" />
                 <span>No active production incidents or alerts detected.</span>
               </div>
             ) : (
-              alertsList.map((alert, idx) => (
+              alertsList.map((alert, idx) => {
+                const classifiedItem = alertsClassified?.items?.find((c) => c.id === alert.id);
+                const clsGroup = classifiedItem?.classification;
+                const clsColor =
+                  clsGroup === 'CURRENTLY_ACTIVE'
+                    ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+                    : clsGroup === 'REQUIRES_FIX'
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                    : clsGroup === 'RECOVERED'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                    : 'bg-white/10 text-stone-300 border-white/15';
+                return (
                 <div
                   key={alert.id || idx}
                   className={`p-3.5 rounded-2xl border space-y-2 ${
@@ -705,6 +821,11 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
                       >
                         {alert.severity || 'HIGH'}
                       </span>
+                      {clsGroup && (
+                        <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded border ${clsColor}`}>
+                          {clsGroup.replace(/_/g, ' ')}
+                        </span>
+                      )}
                       {alert.source && (
                         <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
                           {alert.source}
@@ -786,7 +907,8 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
                     )}
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -824,37 +946,41 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
               </button>
             </div>
 
-            {/* Readiness Summary & Filter */}
+            {/* Readiness Summary & Filter (Two-State Admin Display: READY vs NOT READY) */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums">
                 <span className="px-2 py-1 rounded-lg bg-white/5 text-stone-200 border border-white/10">
-                  Total Active: {readinessSummary?.totalActive ?? readinessItems.length}
+                  Total Items: {readinessSummary?.totalActive ?? readinessItems.length}
                 </span>
-                <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  Ready Config: {readinessSummary?.readyConfigCount ?? 0}
+                <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                  READY: {readinessItems.filter((i) => (i.adminDisplayStatus || (i.finalStatus === 'READY_CONFIG' ? 'READY' : 'NOT READY')) === 'READY').length}
+                </span>
+                <span className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold">
+                  NOT READY: {readinessItems.filter((i) => (i.adminDisplayStatus || (i.finalStatus === 'READY_CONFIG' ? 'READY' : 'NOT READY')) === 'NOT READY').length}
                 </span>
                 <span className="px-2 py-1 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30">
                   Eval Guarded: {readinessSummary?.guardedEvalCount ?? 0}
                 </span>
-                <span className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                  Missing Secret: {readinessSummary?.blockedSecretCount ?? 0}
-                </span>
                 <span className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                  Config Blocked: {readinessSummary?.blockedConfigCount ?? 0}
+                  Missing Secret: {readinessSummary?.blockedSecretCount ?? 0}
                 </span>
               </div>
 
               <div className="flex items-center gap-1.5">
-                {(['all', 'ready', 'blocked'] as const).map((f) => (
+                {([
+                  { key: 'all', label: 'ALL' },
+                  { key: 'ready', label: 'READY' },
+                  { key: 'blocked', label: 'NOT READY' }
+                ] as const).map((f) => (
                   <button
-                    key={f}
+                    key={f.key}
                     type="button"
-                    onClick={() => setReadinessFilter(f)}
+                    onClick={() => setReadinessFilter(f.key)}
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase cursor-pointer ${
-                      readinessFilter === f ? 'bg-white/15 text-white' : 'text-stone-400 hover:text-white'
+                      readinessFilter === f.key ? 'bg-white/15 text-white' : 'text-stone-400 hover:text-white'
                     }`}
                   >
-                    {f}
+                    {f.label}
                   </button>
                 ))}
                 <button
@@ -890,17 +1016,20 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
                     <th className="p-2">Quota/Bal</th>
                     <th className="p-2">Res/Dur</th>
                     <th className="p-2">Quote</th>
-                    <th className="p-2">Live Test / Status</th>
+                    <th className="p-2">Admin Status / Technical Detail</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5 font-mono">
                   {readinessItems
                     .filter((item) => {
-                      if (readinessFilter === 'ready') return item.finalStatus === 'READY_CONFIG';
-                      if (readinessFilter === 'blocked') return item.finalStatus !== 'READY_CONFIG';
+                      const disp = item.adminDisplayStatus || (item.finalStatus === 'READY_CONFIG' ? 'READY' : 'NOT READY');
+                      if (readinessFilter === 'ready') return disp === 'READY';
+                      if (readinessFilter === 'blocked') return disp === 'NOT READY';
                       return true;
                     })
-                    .map((item) => (
+                    .map((item) => {
+                      const dispStatus = item.adminDisplayStatus || (item.finalStatus === 'READY_CONFIG' ? 'READY' : 'NOT READY');
+                      return (
                       <React.Fragment key={`${item.itemKind}_${item.id}`}>
                         <tr className="hover:bg-white/[0.02]">
                           <td className="p-2 font-sans">
@@ -926,17 +1055,15 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
                           </td>
                           <td className="p-2">
                             <div
-                              className={`font-bold ${
-                                item.finalStatus === 'READY_CONFIG'
+                              className={`font-black ${
+                                dispStatus === 'READY'
                                   ? 'text-emerald-400'
-                                  : item.finalStatus === 'GUARDED_EVALUATION_ONLY'
-                                  ? 'text-purple-300'
                                   : 'text-rose-400'
                               }`}
                             >
-                              {item.finalStatus}
+                              {dispStatus}
                             </div>
-                            <div className="text-[9px] text-stone-400">{item.realTestStatus}</div>
+                            <div className="text-[9px] text-stone-400">{item.finalStatus} · {item.realTestStatus}</div>
                           </td>
                         </tr>
                         {(item.rootCause || item.recommendedSolution) && (
@@ -948,10 +1075,239 @@ Note: Sanitized diagnostic report — no API keys, private keys, tokens, or PII 
                           </tr>
                         )}
                       </React.Fragment>
-                    ))}
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* View Switch: Read-Only Customer Financial & 40% Markup Audit */}
+        {activeTab === 'financials' && (
+          <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 no-scrollbar bg-[#09080d]">
+            <div className="p-3.5 rounded-2xl bg-sky-950/20 border border-sky-500/30 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-sky-200">
+                    Read-Only Customer Financial & 40% Markup Audit
+                  </h4>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
+                    0 DB WRITES · MASKED PII
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-300">
+                  Source: <span className="font-mono text-white">{financialReport?.dataSource || 'firestore_default_readonly'}</span> · Historical runs without stored provider receipts are explicitly marked <span className="text-amber-300 font-mono">ACTUAL COST NOT RECORDED</span>.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {financialReport && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyTextSafe(financialMarkdown || JSON.stringify(financialReport, null, 2));
+                        if (ok) {
+                          setFinancialCopyState('md');
+                          setTimeout(() => setFinancialCopyState('idle'), 2000);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      {financialCopyState === 'md' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{financialCopyState === 'md' ? 'Copied MD' : 'Copy MD'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyTextSafe(JSON.stringify(financialReport, null, 2));
+                        if (ok) {
+                          setFinancialCopyState('json');
+                          setTimeout(() => setFinancialCopyState('idle'), 2000);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      {financialCopyState === 'json' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{financialCopyState === 'json' ? 'Copied JSON' : 'Copy JSON'}</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={fetchFinancialAudit}
+                  disabled={loadingFinancials}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer border border-white/15 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingFinancials ? 'animate-spin' : ''}`} />
+                  <span>{loadingFinancials ? 'Auditing...' : 'Run Read-Only Scan'}</span>
+                </button>
+              </div>
+            </div>
+
+            {financialError && (
+              <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs">
+                {financialError}
+              </div>
+            )}
+
+            {financialReport && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono tabular-nums">
+                  <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1">
+                    <div className="text-[10px] font-sans font-bold uppercase text-stone-400">Razorpay Revenue Separation</div>
+                    <div className="text-emerald-300 font-bold text-sm">Gross: ₹{financialReport.razorpaySummary.grossCollectedInr.toFixed(2)}</div>
+                    <div className="text-amber-300 text-[11px]">Refunds: ₹{financialReport.razorpaySummary.refundsInr.toFixed(2)} ({financialReport.razorpaySummary.refundedPaymentsCount})</div>
+                    <div className="text-white font-bold text-[11px]">Net: ₹{financialReport.razorpaySummary.netCollectedInr.toFixed(2)} · Active Sub: {financialReport.razorpaySummary.activeSubscriptionsCount}</div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1">
+                    <div className="text-[10px] font-sans font-bold uppercase text-stone-400">Wallet & Active Grants Parity</div>
+                    <div className="text-white font-bold text-sm">{financialReport.ledgerSummary.totalWalletBalanceCredits}✦ Wallet vs {financialReport.ledgerSummary.totalActiveGrantCredits}✦ Grants</div>
+                    <div className={financialReport.ledgerSummary.walletGrantMismatchesCount > 0 ? 'text-rose-300 text-[11px] font-bold' : 'text-emerald-300 text-[11px]'}>
+                      Parity Mismatches: {financialReport.ledgerSummary.walletGrantMismatchesCount}
+                    </div>
+                    <div className={financialReport.ledgerSummary.duplicateTransactionRefsCount > 0 ? 'text-rose-300 text-[11px]' : 'text-stone-300 text-[11px]'}>
+                      Duplicate TX Refs: {financialReport.ledgerSummary.duplicateTransactionRefsCount} · Neg: {financialReport.ledgerSummary.negativeWalletCount}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1">
+                    <div className="text-[10px] font-sans font-bold uppercase text-stone-400">Measured Spend vs Unrecorded Cost</div>
+                    <div className="text-sky-300 font-bold text-sm">
+                      Measured: ${financialReport.generationCostSummary.measuredProviderSpendUsd.toFixed(4)} (₹{financialReport.generationCostSummary.measuredProviderSpendInr.toFixed(2)})
+                    </div>
+                    <div className="text-emerald-300 text-[11px]">
+                      Profit (Measured): {financialReport.generationCostSummary.measuredGrossProfitInr !== null ? `₹${financialReport.generationCostSummary.measuredGrossProfitInr.toFixed(2)}` : 'N/A'} ({financialReport.generationCostSummary.measuredReceiptCount} runs)
+                    </div>
+                    <div className="text-amber-300 text-[11px] font-bold">
+                      ACTUAL COST NOT RECORDED: {financialReport.generationCostSummary.actualCostNotRecordedCount} runs
+                    </div>
+                  </div>
+                </div>
+
+                {/* Single 40% Markup Summary */}
+                <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                  <span className="font-sans font-bold text-stone-300 uppercase text-[10px]">Single 40% Markup Audit:</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Verified 40%: {financialReport.generationCostSummary.markup40VerifiedCount}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${financialReport.generationCostSummary.doubleMarkupSuspectCount > 0 ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 font-bold' : 'bg-white/5 text-stone-300 border-white/10'}`}>
+                      Double Markup Suspect: {financialReport.generationCostSummary.doubleMarkupSuspectCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      Under-Markup: {financialReport.generationCostSummary.underMarkupAnomalyCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white/5 text-stone-300 border border-white/10">
+                      Unmeasured Legacy: {financialReport.generationCostSummary.actualCostNotRecordedCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                      Admin Free (0✦): {financialReport.generationCostSummary.adminFreeTestCount}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Customer Rows (Masked PII) */}
+                {financialReport.customers.length > 0 && (
+                  <div className="overflow-x-auto rounded-2xl border border-white/10 bg-black/40">
+                    <table className="w-full text-left border-collapse text-[10.5px] font-mono">
+                      <thead className="bg-white/[0.04] text-stone-300 font-sans font-bold uppercase tracking-wider border-b border-white/10">
+                        <tr>
+                          <th className="p-2">Masked User</th>
+                          <th className="p-2">Wallet / Grants</th>
+                          <th className="p-2">Net Paid (INR)</th>
+                          <th className="p-2">Gens (Paid/Free)</th>
+                          <th className="p-2">Cost Receipts</th>
+                          <th className="p-2">Flags</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {financialReport.customers.map((c) => (
+                          <tr key={c.maskedUserId} className="hover:bg-white/[0.02]">
+                            <td className="p-2">
+                              <div className="text-white font-bold">{c.maskedEmail}</div>
+                              <div className="text-[9.5px] text-stone-400">{c.maskedUserId}</div>
+                            </td>
+                            <td className="p-2">
+                              <span className={c.grantParityDelta !== 0 ? 'text-rose-300 font-bold' : 'text-emerald-300'}>
+                                {c.walletBalance}✦ / {c.grantRemainingSum}✦
+                              </span>
+                            </td>
+                            <td className="p-2 text-stone-200">₹{c.netPaymentsInr.toFixed(2)}</td>
+                            <td className="p-2 text-stone-300">{c.paidCompletedGenerations} / {c.adminFreeGenerations}</td>
+                            <td className="p-2">
+                              <span className="text-sky-300">{c.measuredCostCount} rec</span>
+                              {c.unmeasuredCostCount > 0 && (
+                                <span className="text-amber-300 ml-1">· {c.unmeasuredCostCount} unrec</span>
+                              )}
+                            </td>
+                            <td className="p-2 text-[10px]">
+                              {c.anomalies.length === 0 && c.duplicateTxFlags.length === 0 ? (
+                                <span className="text-emerald-400">OK</span>
+                              ) : (
+                                <span className="text-rose-300">{[...c.anomalies, ...c.duplicateTxFlags].join('; ')}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Audited Generation Sample Rows */}
+                {financialReport.generations.length > 0 && (
+                  <div className="overflow-x-auto rounded-2xl border border-white/10 bg-black/40">
+                    <table className="w-full text-left border-collapse text-[10px] font-mono">
+                      <thead className="bg-white/[0.04] text-stone-300 font-sans font-bold uppercase tracking-wider border-b border-white/10">
+                        <tr>
+                          <th className="p-2">Gen / Template</th>
+                          <th className="p-2">User (Masked)</th>
+                          <th className="p-2">Credits</th>
+                          <th className="p-2">Cost Status</th>
+                          <th className="p-2">40% Markup Audit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {financialReport.generations.slice(0, 80).map((g) => (
+                          <tr key={g.generationId} className="hover:bg-white/[0.02]">
+                            <td className="p-2">
+                              <div className="text-white font-sans font-bold">{g.templateTitle}</div>
+                              <div className="text-[9px] text-stone-400">{g.generationId} · {g.model}</div>
+                            </td>
+                            <td className="p-2 text-stone-300">{g.maskedUserEmail}</td>
+                            <td className="p-2 text-amber-200">{g.creditCost}✦ ({g.chargeStatus})</td>
+                            <td className="p-2">
+                              {g.costRecordStatus === 'MEASURED_RECEIPT' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                                  ${g.measuredProviderCostUsd?.toFixed(4)}
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                                  ACTUAL COST NOT RECORDED
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2">
+                              <span
+                                className={
+                                  g.markupCheckStatus === 'DOUBLE_MARKUP_SUSPECT'
+                                    ? 'text-rose-300 font-bold'
+                                    : g.markupCheckStatus === 'VERIFIED_40_MARKUP'
+                                    ? 'text-emerald-300'
+                                    : 'text-stone-300'
+                                }
+                              >
+                                {g.markupCheckStatus}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
 

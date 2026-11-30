@@ -1656,6 +1656,224 @@ export function calculateAuthoritativeFaceSwapQuote(params: {
   };
 }
 
+export const HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION = {
+  genjutsuLight: {
+    family: 'Genjutsu Light',
+    motionTransferEndpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0',
+    objectSwapEndpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0',
+    maxOutputDurationSeconds: 4,
+    billingFormula: 'Math.min(sourceVideoDurationSeconds, 15) + Math.ceil(outputDurationSeconds)',
+    playgroundRatesUsd: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
+    openApiDocRatesUsd: { '480p': 0.0739, '720p': 0.1471, '1080p': 0.2936 }
+  },
+  standardGenjutsu: {
+    family: 'Standard Genjutsu (Legacy / Separate Workflow)',
+    endpoint: 'https://api.higgsfield.ai/workflows/genjutsu',
+    customerEnabled: false,
+    note: 'Not registered for customer generation; distinct from Genjutsu Light v1.0 endpoints.'
+  }
+} as const;
+
+export interface HiggsfieldTestPreflightResult {
+  allowed: boolean;
+  code: 'OK' | 'UNPROBED_SOURCE_DURATION' | 'UNSUPPORTED_DURATION' | 'UNSUPPORTED_RESOLUTION' | 'UNVERIFIED_RATE' | 'TEST_COST_CAP_EXCEEDED';
+  modelId: string;
+  endpoint: string;
+  modelFamily: 'Genjutsu Light';
+  resolution: '480p' | '720p' | '1080p';
+  probedSourceSeconds: number | null;
+  clampedSourceSeconds: number | null;
+  outputSeconds: number;
+  billableSeconds: number | null;
+  rateUsd: number | null;
+  rateBasis: 'VERIFIED_ENV_OVERRIDE' | 'CONSERVATIVE_OPENAPI_DOC' | 'UNKNOWN';
+  playgroundRateUsd: number | null;
+  openApiDocRateUsd: number | null;
+  estimatedCostUsd: number | null;
+  maxCapUsd: number;
+  maxSourceSecondsWithinCap: number | null;
+  reason?: string;
+}
+
+/**
+ * Strict fail-closed preflight cost guard for single Admin 480p 4s video test.
+ * Defaults to conservative OpenAPI Docs tariff ($0.0739/s at 480p) whenever HIGGSFIELD_BILLING_VERIFIED !== 'true'.
+ * Blocks execution if source duration cannot be probed, rate cannot be verified, or cost exceeds maxCapUsd ($0.50).
+ */
+export function evaluateHiggsfieldTestCostPreflight(params: {
+  modelId?: string;
+  resolution?: '480p' | '720p' | '1080p';
+  probedSourceSeconds?: number | null;
+  outputSeconds?: number;
+  maxCapUsd?: number;
+}): HiggsfieldTestPreflightResult {
+  const maxCapUsd = Number.isFinite(Number(params.maxCapUsd)) && Number(params.maxCapUsd) > 0 ? Number(params.maxCapUsd) : 0.50;
+  const resolvedModel = resolveCanonicalModelId(params.modelId || 'hf_mult_motion_control_flash') || 'hf_mult_motion_control_flash';
+  const entry = getRegisteredModelEntry(resolvedModel);
+  const res = params.resolution || '480p';
+  const isObjectSwap = resolvedModel === 'hf_mult_replace_object_flash';
+  const endpoint = isObjectSwap
+    ? HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.genjutsuLight.objectSwapEndpoint
+    : HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.genjutsuLight.motionTransferEndpoint;
+
+  const tariff = entry?.resolutionTariffs?.[res];
+  if (!entry || !tariff || tariff.supportStatus === 'UNSUPPORTED') {
+    return {
+      allowed: false,
+      code: 'UNSUPPORTED_RESOLUTION',
+      modelId: resolvedModel,
+      endpoint,
+      modelFamily: 'Genjutsu Light',
+      resolution: res,
+      probedSourceSeconds: params.probedSourceSeconds ?? null,
+      clampedSourceSeconds: null,
+      outputSeconds: Math.ceil(Number(params.outputSeconds) || 4),
+      billableSeconds: null,
+      rateUsd: null,
+      rateBasis: 'UNKNOWN',
+      playgroundRateUsd: tariff?.publishedListPricePerSecondUsd ?? null,
+      openApiDocRateUsd: tariff?.openApiDocPricePerSecondUsd ?? null,
+      estimatedCostUsd: null,
+      maxCapUsd,
+      maxSourceSecondsWithinCap: null,
+      reason: `Resolution '${res}' is unsupported or unconfigured for model '${resolvedModel}'.`
+    };
+  }
+
+  const outputSeconds = Math.ceil(Math.max(1, Number(params.outputSeconds) || entry.appDefaultDurationSeconds || 4));
+  const minDur = entry.minDurationSeconds ?? 4;
+  const maxDur = entry.maxDurationSeconds ?? 4;
+  if (outputSeconds < minDur || outputSeconds > maxDur) {
+    return {
+      allowed: false,
+      code: 'UNSUPPORTED_DURATION',
+      modelId: resolvedModel,
+      endpoint,
+      modelFamily: 'Genjutsu Light',
+      resolution: res,
+      probedSourceSeconds: params.probedSourceSeconds ?? null,
+      clampedSourceSeconds: null,
+      outputSeconds,
+      billableSeconds: null,
+      rateUsd: null,
+      rateBasis: 'UNKNOWN',
+      playgroundRateUsd: tariff.publishedListPricePerSecondUsd ?? null,
+      openApiDocRateUsd: tariff.openApiDocPricePerSecondUsd ?? null,
+      estimatedCostUsd: null,
+      maxCapUsd,
+      maxSourceSecondsWithinCap: null,
+      reason: `Output duration ${outputSeconds}s is outside verified Genjutsu Light bounds [${minDur}s - ${maxDur}s].`
+    };
+  }
+
+  const verifiedOverride = getConfiguredHiggsfieldAccountRateOverride(res);
+  const openApiRate = tariff.openApiDocPricePerSecondUsd ?? null;
+  const playgroundRate = tariff.publishedListPricePerSecondUsd ?? null;
+  const effectiveRate =
+    verifiedOverride !== undefined
+      ? verifiedOverride
+      : Math.max(openApiRate || 0, playgroundRate || 0);
+
+  if (!effectiveRate || effectiveRate <= 0) {
+    return {
+      allowed: false,
+      code: 'UNVERIFIED_RATE',
+      modelId: resolvedModel,
+      endpoint,
+      modelFamily: 'Genjutsu Light',
+      resolution: res,
+      probedSourceSeconds: params.probedSourceSeconds ?? null,
+      clampedSourceSeconds: null,
+      outputSeconds,
+      billableSeconds: null,
+      rateUsd: null,
+      rateBasis: 'UNKNOWN',
+      playgroundRateUsd: playgroundRate,
+      openApiDocRateUsd: openApiRate,
+      estimatedCostUsd: null,
+      maxCapUsd,
+      maxSourceSecondsWithinCap: null,
+      reason: `Applicable USD/sec rate for '${resolvedModel}' @ ${res} could not be verified.`
+    };
+  }
+
+  const rateBasis: HiggsfieldTestPreflightResult['rateBasis'] =
+    verifiedOverride !== undefined ? 'VERIFIED_ENV_OVERRIDE' : 'CONSERVATIVE_OPENAPI_DOC';
+  const maxBillableSeconds = maxCapUsd / effectiveRate;
+  const maxSourceSecondsWithinCap = Number(Math.max(0, Math.min(15, maxBillableSeconds - outputSeconds)).toFixed(2));
+
+  const probedRaw = Number(params.probedSourceSeconds);
+  if (!Number.isFinite(probedRaw) || probedRaw <= 0) {
+    return {
+      allowed: false,
+      code: 'UNPROBED_SOURCE_DURATION',
+      modelId: resolvedModel,
+      endpoint,
+      modelFamily: 'Genjutsu Light',
+      resolution: res,
+      probedSourceSeconds: null,
+      clampedSourceSeconds: null,
+      outputSeconds,
+      billableSeconds: null,
+      rateUsd: effectiveRate,
+      rateBasis,
+      playgroundRateUsd: playgroundRate,
+      openApiDocRateUsd: openApiRate,
+      estimatedCostUsd: null,
+      maxCapUsd,
+      maxSourceSecondsWithinCap,
+      reason: 'Could not probe reference driving video duration via FFprobe; blocking paid test before dispatch.'
+    };
+  }
+
+  const clampedSourceSeconds = Number(Math.min(15, Math.max(0.1, probedRaw)).toFixed(2));
+  const billableSeconds = Number((clampedSourceSeconds + outputSeconds).toFixed(2));
+  const estimatedCostUsd = Number((billableSeconds * effectiveRate).toFixed(4));
+
+  if (estimatedCostUsd > maxCapUsd) {
+    return {
+      allowed: false,
+      code: 'TEST_COST_CAP_EXCEEDED',
+      modelId: resolvedModel,
+      endpoint,
+      modelFamily: 'Genjutsu Light',
+      resolution: res,
+      probedSourceSeconds: probedRaw,
+      clampedSourceSeconds,
+      outputSeconds,
+      billableSeconds,
+      rateUsd: effectiveRate,
+      rateBasis,
+      playgroundRateUsd: playgroundRate,
+      openApiDocRateUsd: openApiRate,
+      estimatedCostUsd,
+      maxCapUsd,
+      maxSourceSecondsWithinCap,
+      reason: `Estimated test cost $${estimatedCostUsd.toFixed(4)} (${billableSeconds}s × $${effectiveRate}/s ${rateBasis}) exceeds strict $${maxCapUsd.toFixed(2)} single-test budget cap. Use a driving clip <= ${maxSourceSecondsWithinCap}s at this rate.`
+    };
+  }
+
+  return {
+    allowed: true,
+    code: 'OK',
+    modelId: resolvedModel,
+    endpoint,
+    modelFamily: 'Genjutsu Light',
+    resolution: res,
+    probedSourceSeconds: probedRaw,
+    clampedSourceSeconds,
+    outputSeconds,
+    billableSeconds,
+    rateUsd: effectiveRate,
+    rateBasis,
+    playgroundRateUsd: playgroundRate,
+    openApiDocRateUsd: openApiRate,
+    estimatedCostUsd,
+    maxCapUsd,
+    maxSourceSecondsWithinCap
+  };
+}
+
 /**
  * Stage 2: Pre-Generation Estimated Customer Credits
  * Strictly applies +40% business markup once. Customer UI shows Credits only, zero INR.

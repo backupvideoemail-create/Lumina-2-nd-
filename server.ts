@@ -36,6 +36,7 @@ import {
   resolveAuthoritativeTemplatePricing,
   getRegisteredModelEntry,
   resolveTemplateCapability,
+  evaluateHiggsfieldTestCostPreflight,
   MODEL_REGISTRY
 } from './src/services/pricing/pricingService.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
@@ -89,13 +90,20 @@ import {
   sanitizeMonitoringString,
   normalizeAlertTo12Fields,
   getGeminiKeyDiagnosticStatus,
-  getHiggsfieldDiagnosticStatus
+  getHiggsfieldDiagnosticStatus,
+  classifyMonitoringAlerts,
+  getMonitoringWindowCoverage
 } from './src/services/monitoring/cloudMonitoring.ts';
+import {
+  buildCustomerFinancialAuditReport,
+  formatFinancialAuditMarkdown
+} from './src/services/audit/financialAuditService.ts';
 import { PHONE_AUTH_ENABLED, AUTH_POLICY } from './src/config/authConfig.ts';
 import {
   validateTemplateReadiness,
   validateFaceSwapSceneReadiness,
   normalizeTemplateReadinessStatus,
+  normalizeFaceSwapSceneAdminStatus,
   didTemplateExecutionRecipeChange,
   resolveTemplateInputSlots,
   requiresCustomerPhotoPersonalization,
@@ -113,6 +121,7 @@ import type {
   AspectRatio,
   UserProfile,
   CreditWallet,
+  CreditGrant,
   CreditTransaction,
   Generation,
   UserSubscription,
@@ -583,7 +592,7 @@ app.use('/api', async (req, _res, next) => {
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-None-Match, x-user-id, x-admin-key');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-None-Match');
   res.header('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, ETag');
   res.header('Cross-Origin-Resource-Policy', 'cross-origin');
   if (req.method === 'OPTIONS') {
@@ -1477,17 +1486,47 @@ app.delete('/api/auth/account', requireAuth, async (req, res) => {
   }
 
   // 2. Await wiping customer uploaded media and creations from storage
-  await mediaStorage.deleteUserMedia(user.id);
+  try {
+    await mediaStorage.deleteUserMedia(user.id);
+  } catch (mediaDelErr: any) {
+    emitCloudMonitoringEvent(
+      'ACCOUNT_DELETION_CASCADE',
+      'CRITICAL',
+      sanitizeMonitoringString(`Account deletion storage wipe error: ${mediaDelErr?.message || 'unknown'}`),
+      {
+        source: 'server_5xx',
+        errorCode: 'ACCOUNT_DELETION_MEDIA_ERROR',
+        errorStage: 'account_deletion',
+        endpoint: '/api/auth/account'
+      }
+    );
+    return res.status(500).json({ error: 'Failed to wipe user media during account deletion' });
+  }
 
   // 3. Wipe database profile, wallet, generations, and auth session tokens
-  const success = prodDb.deleteAccount(user.id);
-  if (success) {
-    return res.json({
-      success: true,
-      message: 'Account profile, session tokens, and associated media wiped permanently. Active AutoPay mandate preserved in restricted billing records.'
-    });
+  try {
+    const success = prodDb.deleteAccount(user.id);
+    if (success) {
+      return res.json({
+        success: true,
+        message: 'Account profile, session tokens, and associated media wiped permanently. Active AutoPay mandate preserved in restricted billing records.'
+      });
+    }
+    return res.status(404).json({ error: 'User not found' });
+  } catch (dbDelErr: any) {
+    emitCloudMonitoringEvent(
+      'ACCOUNT_DELETION_CASCADE',
+      'CRITICAL',
+      sanitizeMonitoringString(`Account deletion database wipe error: ${dbDelErr?.message || 'unknown'}`),
+      {
+        source: 'server_5xx',
+        errorCode: 'ACCOUNT_DELETION_DB_ERROR',
+        errorStage: 'account_deletion',
+        endpoint: '/api/auth/account'
+      }
+    );
+    return res.status(500).json({ error: 'Failed to delete user account cleanly' });
   }
-  res.status(404).json({ error: 'User not found' });
 });
 
 /* =========================================================================
@@ -2562,12 +2601,12 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       newTemplate.readinessErrors = readiness.errors;
     } else {
       newTemplate.readinessStatus = newTemplate.isActive === false ? 'PAUSED' : 'TEST_REQUIRED';
-      newTemplate.requiresVerificationBeforeCustomerUse = true;
+      newTemplate.requiresVerificationBeforeCustomerUse = false;
       newTemplate.lastTestResult = 'UNTESTED';
       newTemplate.readinessReason =
         newTemplate.isActive === false
           ? 'Paused by Admin (hidden from customer generation).'
-          : 'Saved config valid — run 1-click Admin test to verify output & download.';
+          : 'Published active template — live for customers; optional 1-click Admin test available.';
       newTemplate.missingFields = [];
       newTemplate.readinessErrors = [];
     }
@@ -2740,11 +2779,11 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
           likesCount: 0,
           resolutionLabel: '4K Ultra HD',
           readinessStatus: isActive !== false ? 'TEST_REQUIRED' : 'PAUSED',
-          requiresVerificationBeforeCustomerUse: true,
+          requiresVerificationBeforeCustomerUse: false,
           lastTestResult: 'UNTESTED',
           readinessReason:
             isActive !== false
-              ? 'Imported config valid — run 1-click Admin test before launching to customers.'
+              ? 'Published active template — live for customers; optional 1-click Admin test available.'
               : 'Paused by Admin.'
         };
 
@@ -3096,9 +3135,7 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
 
       if (recipeChanged || !hadPassedVerification) {
         updates.readinessStatus = !nextIsActive ? 'PAUSED' : 'TEST_REQUIRED';
-        updates.requiresVerificationBeforeCustomerUse = recipeChanged
-          ? true
-          : Boolean(existing.requiresVerificationBeforeCustomerUse);
+        updates.requiresVerificationBeforeCustomerUse = false;
         updates.lastTestResult = 'UNTESTED';
         updates.lastVerifiedAt = '';
         updates.lastTestError = '';
@@ -3111,10 +3148,8 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
         updates.readinessReason = !nextIsActive
           ? 'Paused by Admin.'
           : recipeChanged
-          ? 'Execution recipe/assets changed — run Admin test & visual review to re-verify.'
-          : (existing.requiresVerificationBeforeCustomerUse
-              ? 'Run Admin test to verify output & download.'
-              : 'Legacy operational template — Admin verification test recommended.');
+          ? 'Execution recipe/assets updated — live for customers; optional Admin spot-check available.'
+          : 'Published active template — live for customers; optional Admin spot-check available.';
       } else {
         updates.readinessStatus = !nextIsActive ? 'PAUSED' : 'READY';
         updates.requiresVerificationBeforeCustomerUse = false;
@@ -3525,6 +3560,68 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
       const signedDriving = rawDriving.includes('/api/media/')
         ? await mediaStorage.generateProviderSignedUrl(rawDriving, 3600)
         : rawDriving;
+
+      let probedSourceSeconds: number | null = null;
+      try {
+        probedSourceSeconds = await videoTrimmer.probeDuration(signedDriving, { ownerUserId: adminUser.id });
+      } catch {
+        probedSourceSeconds = null;
+      }
+      const preflight = evaluateHiggsfieldTestCostPreflight({
+        modelId: effectiveModel,
+        resolution: '480p',
+        probedSourceSeconds,
+        outputSeconds: Math.min(4, template.durationSeconds || 4),
+        maxCapUsd: 0.50
+      });
+      if (!preflight.allowed) {
+        return res.status(400).json({
+          success: false,
+          code: preflight.code,
+          error: preflight.reason || 'Higgsfield test preflight cap blocked execution.',
+          preflight
+        });
+      }
+
+      const testOutputDur = preflight.outputSeconds;
+      const fxRateNow = getLiveFxStatus().rate || 86;
+      const initialAdminGen: Generation = {
+        id: genId,
+        userId: adminUser.id,
+        templateId: template.id,
+        templateTitle: `${template.title} (Admin 480p Test)`,
+        templateType: 'video',
+        aspectRatio: template.aspectRatio || '9:16',
+        status: 'processing',
+        refundStatus: 'none',
+        inputMediaUrl: structuredInputs[0]?.mediaUrl || '',
+        creditCost: 0,
+        chargeStatus: 'admin_free',
+        engine: template.engine || 'AI_GENERATION',
+        model: effectiveModel,
+        workflow: template.workflow || 'MOTION_TRANSFER',
+        resolution: '480p',
+        durationSeconds: testOutputDur,
+        requestedOutputDurationSeconds: testOutputDur,
+        sourceVideoDurationSeconds: preflight.clampedSourceSeconds || undefined,
+        createdAt: testStartedAt,
+        isAiGenerated: true,
+        pricingSnapshot: {
+          capturedAt: testStartedAt,
+          provider: resolvedProvider,
+          model: effectiveModel,
+          resolution: '480p',
+          usdToInrRate: fxRateNow,
+          fxSource: getLiveFxStatus().source || 'UNINITIALIZED',
+          markupPercent: 40,
+          creditsPerInr: 1,
+          estimatedProviderCostUsd: preflight.estimatedCostUsd || 0.50,
+          estimatedCredits: 0,
+          actualCostBasis: 'estimated_tariff'
+        }
+      };
+      await prodDb.addGenerationAsync(initialAdminGen);
+
       const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
         videoUrl: signedDriving,
         imageUrls: structuredInputs.map((i) => i.mediaUrl),
@@ -3534,11 +3631,19 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         adapter: resolvedAdapter || 'faceSwapAdapter',
         model: effectiveModel,
         workflow: template.workflow || 'MOTION_TRANSFER',
-        resolution: (template.resolutionLabel as any) || '480p',
-        durationSeconds: template.durationSeconds || 4,
+        resolution: '480p',
+        durationSeconds: testOutputDur,
         ownerUserId: adminUser.id,
         isCouple: isCoupleTemplate
       });
+      await prodDb.updateGenerationAsync(genId, {
+        providerRequestId: submittedJob.requestId,
+        providerStatusUrl: submittedJob.statusUrl,
+        providerEndpoint: submittedJob.endpoint,
+        providerSubmittedAt: new Date().toISOString(),
+        providerStatus: submittedJob.providerStatus
+      }).catch(() => null);
+
       if (submittedJob.immediateVideoUrl) {
         const storedOut = await faceSwapAdapter.downloadAndSaveFaceSwapResult({
           resultVideoUrl: submittedJob.immediateVideoUrl,
@@ -3546,9 +3651,17 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         });
         resultMediaUrl = storedOut.publicUrl;
       } else {
-        throw new Error(
-          `Provider queued async job '${submittedJob.requestId}' (not yet completed for instant download check). Verify once provider completes.`
-        );
+        uploadedTempInputFileIds.length = 0;
+        const queuedGen = (await prodDb.getGenerationAuthoritative(genId)) || initialAdminGen;
+        return res.json({
+          success: true,
+          asyncPending: true,
+          status: 'processing',
+          generationId: genId,
+          generation: queuedGen,
+          preflight,
+          message: `Admin 480p ${testOutputDur}s test queued on Higgsfield (est. $${preflight.estimatedCostUsd?.toFixed(4)} <= $0.50). Poll /api/generations/${genId}/status for completion.`
+        });
       }
     } else {
       const genResult = await processTemplate({
@@ -4625,6 +4738,248 @@ app.post('/api/admin/faceswap/scenes/reorder', requireAdmin, async (req, res) =>
   } catch (err: any) {
     console.error('[Admin FaceSwap Scenes Reorder Error]:', err.message);
     res.status(500).json({ error: err.message || 'Failed to reorder Face Swap scenes', code: 'REORDER_FAILED' });
+  }
+});
+
+// Admin 0-Credit Single Representative 480p 4s FaceSwap Scene Test (Strict <= $0.50 Preflight Cap)
+app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req, res) => {
+  const adminUser = ((req as any).user as UserProfile) || getAuthenticatedUser(req);
+  const { id } = req.params;
+  const scene = prodDb.getFaceSwapScene(id);
+  if (!scene) {
+    return res.status(404).json({ error: 'FaceSwap scene not found', code: 'SCENE_NOT_FOUND' });
+  }
+
+  const sceneReadiness = validateFaceSwapSceneReadiness(scene);
+  if (!sceneReadiness.ready) {
+    return res.status(400).json({
+      success: false,
+      code: 'SCENE_NOT_READY',
+      error: sceneReadiness.errors[0] || `Scene technical check failed: ${sceneReadiness.missingFields.join(', ')}`,
+      missingFields: sceneReadiness.missingFields,
+      errors: sceneReadiness.errors,
+      recommendedFix: sceneReadiness.recommendedFix
+    });
+  }
+
+  const sceneProvider = (scene.provider || 'higgsfield').trim().toLowerCase();
+  const sceneAdapter = (scene.adapter || 'faceSwapAdapter').trim();
+  const sceneModel = resolveCanonicalModelId(scene.model || 'hf_mult_motion_control_flash') || 'hf_mult_motion_control_flash';
+  const sceneWorkflow = (scene.workflow || (sceneModel === 'hf_mult_replace_object_flash' ? 'OBJECT_SWAP' : 'MOTION_TRANSFER')).trim();
+
+  if (sceneProvider !== 'higgsfield' || sceneAdapter !== 'faceSwapAdapter') {
+    return res.status(400).json({
+      success: false,
+      code: 'PROVIDER_ROUTING_MISMATCH',
+      error: `FaceSwap scene '${scene.title}' has incompatible provider='${sceneProvider}' / adapter='${sceneAdapter}'.`
+    });
+  }
+
+  const rawDriving = scene.sourceVideoPreview;
+  const signedDriving = rawDriving.includes('/api/media/')
+    ? await mediaStorage.generateProviderSignedUrl(rawDriving, 3600)
+    : rawDriving;
+
+  let probedSourceSeconds: number | null = null;
+  try {
+    probedSourceSeconds = await videoTrimmer.probeDuration(signedDriving, { ownerUserId: adminUser.id });
+  } catch {
+    probedSourceSeconds = null;
+  }
+
+  const maxCapUsd = 0.50;
+  const requestedOut = Math.min(4, Math.max(4, Math.ceil(Number(req.body?.durationSeconds) || 4)));
+  const preflight = evaluateHiggsfieldTestCostPreflight({
+    modelId: sceneModel,
+    resolution: '480p',
+    probedSourceSeconds,
+    outputSeconds: requestedOut,
+    maxCapUsd
+  });
+
+  if (!preflight.allowed) {
+    return res.status(400).json({
+      success: false,
+      code: preflight.code,
+      error: preflight.reason || 'Higgsfield 480p test preflight blocked.',
+      preflight
+    });
+  }
+
+  const uploadedTempInputFileIds: string[] = [];
+  const genId = `admin_fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  try {
+    const facePayload =
+      (typeof req.body?.faceImageBase64 === 'string' && req.body.faceImageBase64.trim()) ||
+      (typeof req.body?.testMediaBase64 === 'string' && req.body.testMediaBase64.trim()) ||
+      (Array.isArray(req.body?.faceReferenceBase64List) && typeof req.body.faceReferenceBase64List[0] === 'string' ? req.body.faceReferenceBase64List[0].trim() : '');
+
+    let faceSignedUrl = '';
+    if (facePayload) {
+      if (facePayload.startsWith('http://') || facePayload.startsWith('https://')) {
+        faceSignedUrl = facePayload;
+      } else {
+        const storedFace = await mediaStorage.saveMedia(
+          facePayload,
+          'user_gen',
+          `${adminUser.id}_fsv_test_${Date.now()}.png`,
+          adminUser.id,
+          false
+        );
+        uploadedTempInputFileIds.push(storedFace.fileId);
+        faceSignedUrl = await mediaStorage.generateProviderSignedUrl(storedFace.fileId, 3600);
+      }
+    } else {
+      const smokeBuf = buildSyntheticAdminTestPhotoBuffer();
+      const storedFace = await mediaStorage.saveMedia(
+        smokeBuf,
+        'user_gen',
+        `${adminUser.id}_fsv_smoke_${Date.now()}.png`,
+        adminUser.id,
+        false
+      );
+      uploadedTempInputFileIds.push(storedFace.fileId);
+      faceSignedUrl = await mediaStorage.generateProviderSignedUrl(storedFace.fileId, 3600);
+    }
+
+    if (!faceSignedUrl) {
+      return res.status(500).json({
+        success: false,
+        code: 'STORAGE_SIGNING_FAILED',
+        error: 'Failed to prepare private face input URL for Admin FaceSwap test.'
+      });
+    }
+
+    prodDb.recordAdminTestRun({
+      genId,
+      adminEmail: adminUser.email || 'admin',
+      templateId: scene.id,
+      templateTitle: scene.title,
+      model: sceneModel,
+      providerCostUsd: preflight.estimatedCostUsd || 0.50
+    });
+
+    const fxStatus = getLiveFxStatus();
+    const initialGeneration: Generation = {
+      id: genId,
+      userId: adminUser.id,
+      templateId: scene.id,
+      templateTitle: `${scene.title} (Admin 480p Test)`,
+      templateType: 'video',
+      aspectRatio: scene.aspectRatio || '9:16',
+      status: 'processing',
+      refundStatus: 'none',
+      inputMediaUrl: faceSignedUrl,
+      creditCost: 0,
+      chargeStatus: 'admin_free',
+      engine: 'AI_GENERATION',
+      model: sceneModel,
+      workflow: sceneWorkflow,
+      resolution: '480p',
+      durationSeconds: preflight.outputSeconds,
+      requestedOutputDurationSeconds: preflight.outputSeconds,
+      sourceVideoDurationSeconds: preflight.clampedSourceSeconds || undefined,
+      createdAt: nowIso,
+      isAiGenerated: true,
+      pricingSnapshot: {
+        capturedAt: nowIso,
+        provider: sceneProvider,
+        model: sceneModel,
+        resolution: '480p',
+        usdToInrRate: fxStatus.rate || 86,
+        fxSource: fxStatus.source || 'UNINITIALIZED',
+        markupPercent: 40,
+        creditsPerInr: 1,
+        estimatedProviderCostUsd: preflight.estimatedCostUsd || 0.50,
+        estimatedCredits: 0,
+        actualCostBasis: 'estimated_tariff'
+      }
+    };
+    await prodDb.addGenerationAsync(initialGeneration);
+
+    const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
+      videoUrl: signedDriving,
+      imageUrls: [faceSignedUrl],
+      masterRecipePrompt: scene.masterRecipePrompt,
+      provider: sceneProvider,
+      adapter: sceneAdapter,
+      model: sceneModel,
+      workflow: sceneWorkflow,
+      resolution: '480p',
+      durationSeconds: preflight.outputSeconds,
+      ownerUserId: adminUser.id
+    });
+
+    const updatedGen =
+      (await prodDb.updateGenerationAsync(genId, {
+        providerRequestId: submittedJob.requestId,
+        providerStatusUrl: submittedJob.statusUrl,
+        providerEndpoint: submittedJob.endpoint,
+        providerSubmittedAt: nowIso,
+        providerStatus: submittedJob.providerStatus
+      }).catch(() => null)) || initialGeneration;
+
+    let finalGeneration = updatedGen;
+    let deliverableBundle: any = null;
+    let isAsyncPending = false;
+    if (submittedJob.immediateVideoUrl) {
+      finalGeneration = (await finalizeFaceSwapGeneration(updatedGen, submittedJob.immediateVideoUrl)) || updatedGen;
+      if (finalGeneration.resultMediaUrl) {
+        const fid = extractMediaFileIdFromRef(finalGeneration.resultMediaUrl) || '';
+        if (fid) {
+          deliverableBundle = await mediaStorage.getAuthorizedDeliveryBundle(fid, adminUser.id, 600).catch(() => null);
+        }
+      }
+    } else if (finalGeneration.status === 'processing') {
+      isAsyncPending = true;
+    }
+
+    if (!isAsyncPending && uploadedTempInputFileIds.length > 0) {
+      await Promise.allSettled(
+        uploadedTempInputFileIds.map((fid) => mediaStorage.deleteMedia(fid))
+      );
+    }
+
+    return res.json({
+      success: true,
+      asyncPending: isAsyncPending,
+      status: finalGeneration.status,
+      generationId: genId,
+      generation: finalGeneration,
+      preflight,
+      deliverable: deliverableBundle?.ok
+        ? {
+            signedUrl: deliverableBundle.url,
+            downloadUrl: deliverableBundle.downloadUrl
+          }
+        : undefined
+    });
+  } catch (err: any) {
+    if (uploadedTempInputFileIds.length > 0) {
+      await Promise.allSettled(
+        uploadedTempInputFileIds.map((fid) => mediaStorage.deleteMedia(fid))
+      );
+    }
+    const cleanErr = sanitizeMonitoringString(String(err?.message || 'Admin FaceSwap scene test failed')).slice(0, 260);
+    await prodDb.updateGenerationAsync(genId, {
+      status: 'failed',
+      error: cleanErr
+    }).catch(() => null);
+    await prodDb.updateFaceSwapScene(scene.id, {
+      lastVerifiedAt: nowIso,
+      lastTestResult: 'FAILED',
+      lastTestError: cleanErr,
+      lastTestGenerationId: genId
+    }).catch(() => null);
+    return res.status(502).json({
+      success: false,
+      code: 'ADMIN_FACESWAP_TEST_FAILED',
+      error: cleanErr,
+      generationId: genId,
+      preflight
+    });
   }
 });
 
@@ -6817,9 +7172,13 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   // Server-Authoritative Dynamic Cost Calculation & Quoting (Fail Closed with Live FX)
   const isSmartTemplate = template.engine === 'SMART_TEMPLATE' || effectiveModel === 'smart_canvas_ffmpeg';
   let requiredCredits: number;
+  let snapshotProviderCostUsd = Number(template.providerCostUsd) || 0;
+  let snapshotFxRate = getLiveFxStatus().rate || 86;
+  let snapshotFxSource = getLiveFxStatus().source || 'UNINITIALIZED';
 
   if (isSmartTemplate) {
     requiredCredits = template.creditCost || 10;
+    snapshotProviderCostUsd = 0;
   } else {
     if (modelEntry?.isEvaluationOnly) {
       return res.status(403).json({
@@ -6899,6 +7258,9 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     }
 
     requiredCredits = customerQuote.credits;
+    snapshotProviderCostUsd = customerQuote.estimatedProviderCostUsd ?? estimate.estimatedProviderCostUsd ?? snapshotProviderCostUsd;
+    snapshotFxRate = customerQuote.usdToInrRate ?? snapshotFxRate;
+    snapshotFxSource = getLiveFxStatus().source || snapshotFxSource;
   }
   const wallet = await prodDb.getWalletAuthoritative(user.id);
 
@@ -6997,6 +7359,19 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     ...(isIterativeEditRequested && prevGenRecord ? { parentGenerationId: prevGenRecord.id, isIterativeEdit: true } : {}),
     ...(sanitizedCustomPrompt ? { customPrompt: sanitizedCustomPrompt } : {}),
     pipelineDiagnostics: initialPipelineDiagnostics,
+    pricingSnapshot: {
+      capturedAt: new Date().toISOString(),
+      provider: templateConfiguredProvider,
+      model: effectiveModel,
+      resolution: requestedResolution,
+      usdToInrRate: snapshotFxRate,
+      fxSource: snapshotFxSource,
+      markupPercent: isSmartTemplate ? 0 : 40,
+      creditsPerInr: 1,
+      estimatedProviderCostUsd: snapshotProviderCostUsd,
+      estimatedCredits: requiredCredits,
+      actualCostBasis: isSmartTemplate ? 'unmeasured' : 'estimated_tariff'
+    },
     ...(idempotencyKey ? { idempotencyKey } : {})
   };
 
@@ -7765,7 +8140,20 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     requestedOutputDurationSeconds: billableOutputDuration,
     sourceVideoDurationSeconds: clampedSourceDuration,
     createdAt: nowIso,
-    isAiGenerated: true
+    isAiGenerated: true,
+    pricingSnapshot: {
+      capturedAt: nowIso,
+      provider: sceneProvider,
+      model: sceneModel,
+      resolution: sceneResolution,
+      usdToInrRate: faceSwapQuote.usdToInrRate || getLiveFxStatus().rate || 86,
+      fxSource: getLiveFxStatus().source || 'UNINITIALIZED',
+      markupPercent: 40,
+      creditsPerInr: 1,
+      estimatedProviderCostUsd: faceSwapQuote.costUsd || 0,
+      estimatedCredits: requiredCredits,
+      actualCostBasis: 'estimated_tariff'
+    }
   };
 
   try {
@@ -7997,10 +8385,30 @@ async function finalizeFaceSwapGeneration(
     completedAt: new Date().toISOString()
   };
 
+  let finalizedGen: Generation | null = null;
   if (leaseOwner) {
-    return await prodDb.releaseGenerationPollLease(currentGen.id, leaseOwner, updates);
+    finalizedGen = await prodDb.releaseGenerationPollLease(currentGen.id, leaseOwner, updates);
+  } else {
+    finalizedGen = (await prodDb.updateGenerationAsync(currentGen.id, updates)) || (await prodDb.getGenerationAuthoritative(currentGen.id));
   }
-  return (await prodDb.updateGenerationAsync(currentGen.id, updates)) || (await prodDb.getGenerationAuthoritative(currentGen.id));
+
+  // If this was an Admin 0-credit scene verification test, update FaceSwapScene metadata safely
+  if (currentGen.chargeStatus === 'admin_free' && currentGen.templateId) {
+    const matchedScene = prodDb.getFaceSwapScene(currentGen.templateId);
+    if (matchedScene) {
+      await prodDb.updateFaceSwapScene(matchedScene.id, {
+        lastVerifiedAt: updates.completedAt || new Date().toISOString(),
+        lastTestResult: 'PASSED',
+        lastTestError: '',
+        lastTestResolution: (currentGen.resolution as any) || '480p',
+        lastTestDurationSeconds: actualOutputDuration ?? requestedOutput,
+        lastTestCostUsd: costMeasurement.costUsd,
+        lastTestGenerationId: currentGen.id
+      }).catch(() => null);
+    }
+  }
+
+  return finalizedGen;
 }
 
 /**
@@ -9249,6 +9657,73 @@ app.post('/api/admin/diagnostics', requireAdmin, async (_req, res) => {
   });
 });
 
+// Read-Only Customer Financial & 40% Markup Audit Endpoint (Strictly 0 DB Writes)
+app.get('/api/admin/audit/customer-financials', requireAdmin, async (_req, res) => {
+  try {
+    const fxStatus = getLiveFxStatus();
+    let users: UserProfile[] = [];
+    let wallets: Record<string, CreditWallet> | CreditWallet[] = {};
+    let creditGrants: CreditGrant[] = [];
+    let transactions: CreditTransaction[] = [];
+    let generations: Generation[] = [];
+    let payments: PaymentRecord[] = [];
+    let subscriptions: UserSubscription[] = [];
+    let dataSourceLabel = 'local_authoritative_readonly';
+
+    if (adminFirestoreDb && !isIsolatedTestEnv) {
+      dataSourceLabel = 'firestore_default_readonly';
+      const [uSnap, wSnap, gSnap, tSnap, genSnap, pSnap, sSnap] = await Promise.all([
+        adminFirestoreDb.collection('users').get(),
+        adminFirestoreDb.collection('wallets').get(),
+        adminFirestoreDb.collection('credit_grants').get(),
+        adminFirestoreDb.collection('transactions').get(),
+        adminFirestoreDb.collection('generations').get(),
+        adminFirestoreDb.collection('payments').get(),
+        adminFirestoreDb.collection('subscriptions').get()
+      ]);
+      uSnap.forEach((d: any) => { const v = d.data(); if (v) users.push(v); });
+      const wMap: Record<string, CreditWallet> = {};
+      wSnap.forEach((d: any) => { const v = d.data(); if (v) wMap[d.id] = v; });
+      wallets = wMap;
+      gSnap.forEach((d: any) => { const v = d.data(); if (v) creditGrants.push(v); });
+      tSnap.forEach((d: any) => { const v = d.data(); if (v) transactions.push(v); });
+      genSnap.forEach((d: any) => { const v = d.data(); if (v) generations.push(v); });
+      pSnap.forEach((d: any) => { const v = d.data(); if (v) payments.push(v); });
+      sSnap.forEach((d: any) => { const v = d.data(); if (v) subscriptions.push(v); });
+    } else {
+      const snapshot = prodDb.raw;
+      users = Object.values(snapshot.users || {});
+      wallets = snapshot.wallets || {};
+      creditGrants = [...(snapshot.creditGrants || [])];
+      transactions = [...(snapshot.transactions || [])];
+      generations = [...(snapshot.generations || [])];
+      payments = Object.values(snapshot.payments || {});
+      subscriptions = Object.values(snapshot.subscriptions || {});
+    }
+
+    const report = buildCustomerFinancialAuditReport({
+      users,
+      wallets,
+      creditGrants,
+      transactions,
+      generations,
+      payments,
+      subscriptions,
+      fxStatus,
+      dataSourceLabel
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      report,
+      markdownReport: formatFinancialAuditMarkdown(report)
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Read-only customer financial audit failed' });
+  }
+});
+
 // Per-Template & FaceSwap Scene 11-Column Readiness Matrix + Unresolved Alerts Summary
 app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
   const geminiKeyDiag = getGeminiKeyDiagnosticStatus();
@@ -9356,6 +9831,7 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
     const matchingOmniTest = canonicalModel === 'gemini-omni-1.2-flash'
       ? omniTests.find((t) => t.status === 'completed')
       : undefined;
+    const normTplAdmin = normalizeTemplateReadinessStatus(tpl);
 
     items.push({
       id: tpl.id,
@@ -9374,8 +9850,9 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
       creditsQuoted: quoteRes.credits || tpl.creditCost || 0,
       realTestStatus: isSmart ? 'PASSED_LOCAL' : matchingOmniTest ? 'PASSED_OWNER_LIVE' : 'NOT_YET_TESTED_LIVE',
       finalStatus,
-      rootCause,
-      recommendedSolution
+      adminDisplayStatus: normTplAdmin.adminDisplayStatus,
+      rootCause: rootCause || (normTplAdmin.adminDisplayStatus === 'NOT READY' ? normTplAdmin.reason : undefined),
+      recommendedSolution: recommendedSolution || (normTplAdmin.adminDisplayStatus === 'NOT READY' ? normTplAdmin.recommendedFix : undefined)
     });
   }
 
@@ -9397,18 +9874,19 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
     let rootCause: string | undefined;
     let recommendedSolution: string | undefined;
 
+    const sceneAdminNorm = normalizeFaceSwapSceneAdminStatus(scene);
     if (!sceneCheck.ready) {
       finalStatus = 'BLOCKED_CONFIG';
       rootCause = sceneCheck.errors[0];
-      recommendedSolution = 'Update FaceSwap scene provider/adapter/model/workflow in Template Manager.';
+      recommendedSolution = sceneCheck.recommendedFix || 'Update FaceSwap scene provider/adapter/model/workflow/driving video in Template Manager.';
     } else if (!hasHiggsfieldKey) {
       finalStatus = 'BLOCKED_MISSING_SECRET';
       rootCause = 'HIGGSFIELD_API_KEY is missing in runtime environment variables (Customer Genjutsu Light is SAFELY_GATED).';
       recommendedSolution = 'Set complete HIGGSFIELD_API_KEY (Authorization: Key <api-key>) in Builder / Cloud Run Secrets and top up $5 minimum API balance.';
     } else if (!hfDiag.customerGenerationEnabled) {
       finalStatus = 'GUARDED_EVALUATION_ONLY';
-      rootCause = 'HIGGSFIELD_API_KEY present but UNVERIFIED (no free auth check endpoint); Genjutsu Light stays SAFELY_GATED until balance & Owner approval.';
-      recommendedSolution = 'Confirm $5+ Open Higgsfield balance and Owner cost approval ($0.20-$0.25 @ 480p) before enabling ENABLE_GENJUTSU_CUSTOMER_GENERATION.';
+      rootCause = 'Provider-level Genjutsu gate is active until Owner completes single <= $0.50 480p 4s Admin test and flips ENABLE_GENJUTSU_CUSTOMER_GENERATION.';
+      recommendedSolution = 'Run single 480p 4s Admin test on a READY scene (e.g. fsv_dialogue_1), verify MP4 & cost, then enable ENABLE_GENJUTSU_CUSTOMER_GENERATION.';
     } else if (quoteRes.status === 'FX_EXPIRED') {
       finalStatus = 'BLOCKED_FX_EXPIRED';
       rootCause = quoteRes.reason || 'Live USD/INR FX cache expired or unfetched.';
@@ -9434,10 +9912,11 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
       resDurVerification: sceneCheck.ready ? 'SUPPORTED' : 'MISSING_CONFIG',
       quoteStatus: quoteRes.status === 'QUOTED' ? 'QUOTED' : quoteRes.status === 'FX_EXPIRED' ? 'FX_EXPIRED' : 'BLOCKED',
       creditsQuoted: quoteRes.credits || scene.creditCost || 0,
-      realTestStatus: 'NOT_YET_TESTED_LIVE',
+      realTestStatus: scene.lastTestResult === 'PASSED' ? 'PASSED_OWNER_LIVE' : 'NOT_YET_TESTED_LIVE',
       finalStatus,
-      rootCause,
-      recommendedSolution
+      adminDisplayStatus: sceneAdminNorm.adminDisplayStatus,
+      rootCause: rootCause || (sceneAdminNorm.adminDisplayStatus === 'NOT READY' ? sceneAdminNorm.subReason : undefined),
+      recommendedSolution: recommendedSolution || (sceneAdminNorm.adminDisplayStatus === 'NOT READY' ? sceneAdminNorm.recommendedFix : undefined)
     });
   }
 
@@ -9670,6 +10149,10 @@ app.get('/api/admin/monitoring/alerts', requireAdmin, async (_req, res) => {
       return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
     });
 
+  const hfDiag = getHiggsfieldDiagnosticStatus();
+  const telemetryWindow = getMonitoringWindowCoverage();
+  const classifiedAlerts = classifyMonitoringAlerts(mergedAlerts);
+
   res.json({
     success: true,
     isPersistent,
@@ -9677,7 +10160,10 @@ app.get('/api/admin/monitoring/alerts', requireAdmin, async (_req, res) => {
     firestoreConnected: Boolean(adminFirestoreDb),
     activeAlertsCount: mergedAlerts.filter((a) => !a.resolved).length,
     resolvedAlertsCount: mergedAlerts.filter((a) => a.resolved).length,
-    alerts: mergedAlerts
+    alerts: mergedAlerts,
+    classifiedAlerts,
+    telemetryWindow,
+    higgsfieldDiag: hfDiag
   });
 });
 

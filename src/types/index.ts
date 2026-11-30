@@ -328,6 +328,19 @@ export interface Generation {
   isIterativeEdit?: boolean;
   customPrompt?: string;
   pipelineDiagnostics?: GenerationPipelineDiagnostics;
+  pricingSnapshot?: {
+    capturedAt: string;
+    provider: string;
+    model: string;
+    resolution?: string;
+    usdToInrRate: number;
+    fxSource?: string;
+    markupPercent: number;
+    creditsPerInr: number;
+    estimatedProviderCostUsd: number;
+    estimatedCredits: number;
+    actualCostBasis?: 'provider_receipt' | 'estimated_tariff' | 'unmeasured';
+  };
 }
 
 export type SubscriptionStatus =
@@ -459,6 +472,13 @@ export interface FaceSwapScene {
   order?: number;
   createdAt?: string;
   updatedAt?: string;
+  lastVerifiedAt?: string;
+  lastTestResult?: 'PASSED' | 'FAILED' | 'UNTESTED';
+  lastTestError?: string;
+  lastTestResolution?: string;
+  lastTestDurationSeconds?: number;
+  lastTestCostUsd?: number;
+  lastTestGenerationId?: string;
 }
 
 export interface FxRateStatus {
@@ -488,6 +508,7 @@ export interface PerTemplateReadinessItem {
   quoteStatus: 'QUOTED' | 'EVALUATION_ONLY' | 'FX_EXPIRED' | 'BLOCKED';
   creditsQuoted: number;
   realTestStatus: 'PASSED_LOCAL' | 'PASSED_OWNER_LIVE' | 'NOT_YET_TESTED_LIVE';
+  adminDisplayStatus?: 'READY' | 'NOT READY';
   finalStatus: 'READY_CONFIG' | 'GUARDED_EVALUATION_ONLY' | 'BLOCKED_MISSING_SECRET' | 'BLOCKED_FX_EXPIRED' | 'BLOCKED_CONFIG';
   rootCause?: string;
   recommendedSolution?: string;
