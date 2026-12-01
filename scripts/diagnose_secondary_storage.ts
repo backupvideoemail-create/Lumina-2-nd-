@@ -6,25 +6,22 @@ import { adminFirestoreDb, prodDb } from '../src/services/db/database.ts';
 
 async function runDiagnosis() {
   console.log('=== R2 ENV VAR AUDIT (EXACT NAMES) ===');
-  const varsToCheck = [
+  const requiredVarsToCheck = [
     'R2_ACCOUNT_ID',
     'R2_ACCESS_KEY_ID',
     'R2_SECRET_ACCESS_KEY',
-    'R2_BUCKET_NAME',
-    'R2_PUBLIC_BASE_URL',
-    'ACCESS_KEY_ID',
-    'SECRET_ACCESS_KEY',
-    'CLOUDFLARE_R2_ACCESS_KEY_ID',
-    'CLOUDFLARE_R2_SECRET_ACCESS_KEY',
-    'CLOUDFLARE_ACCOUNT_ID'
+    'R2_BUCKET_NAME'
   ];
 
-  for (const v of varsToCheck) {
+  for (const v of requiredVarsToCheck) {
     const val = process.env[v];
     const status = val ? (val.trim().length > 0 ? 'PRESENT' : 'EMPTY') : 'MISSING';
     const length = val ? val.trim().length : 0;
     console.log(`${v}: ${status} (length: ${length})`);
   }
+
+  const r2PublicBase = process.env.R2_PUBLIC_BASE_URL?.trim();
+  console.log(`R2_PUBLIC_BASE_URL (OPTIONAL — keep unset for Private R2): ${r2PublicBase ? 'SET' : 'UNSET (Private signed delivery active)'}`);
 
   console.log('\n=== FIRESTORE ADMIN SDK CONNECTION ===');
   console.log('adminFirestoreDb initialized:', Boolean(adminFirestoreDb));

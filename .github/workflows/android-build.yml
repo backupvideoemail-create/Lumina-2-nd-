@@ -42,10 +42,10 @@ jobs:
           GOOGLE_SERVICES_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "$GOOGLE_SERVICES_SECRET" ]; then
-            echo "Recreating android/app/google-services.json and android/app/src/debug/google-services.json from repository secret..."
+            echo "Recreating android/app/google-services.json and android/app/src/debug/google-services.json from repository secret GOOGLE_SERVICES_JSON..."
             mkdir -p android/app android/app/src/debug
-            echo "$GOOGLE_SERVICES_SECRET" > android/app/google-services.json
-            echo "$GOOGLE_SERVICES_SECRET" > android/app/src/debug/google-services.json
+            printf '%s\n' "$GOOGLE_SERVICES_SECRET" > android/app/google-services.json
+            printf '%s\n' "$GOOGLE_SERVICES_SECRET" > android/app/src/debug/google-services.json
           elif [ -f "android/app/google-services.json" ]; then
             echo "Found existing android/app/google-services.json in workspace."
             if [ ! -f "android/app/src/debug/google-services.json" ]; then
@@ -53,7 +53,7 @@ jobs:
               cp android/app/google-services.json android/app/src/debug/google-services.json
             fi
           else
-            echo "::error::Both android/app/google-services.json and GOOGLE_SERVICES_JSON secret are missing!"
+            echo "::error title=Missing GOOGLE_SERVICES_JSON Secret::Both android/app/google-services.json and GitHub Secret GOOGLE_SERVICES_JSON are missing! Add google-services.json from Firebase project ai-prime-studio (855598524398) to Repository Secrets."
             exit 1
           fi
 
@@ -62,11 +62,11 @@ jobs:
           REQUIRE_ANDROID_GOOGLE_SERVICES: "true"
         run: |
           if [ ! -f "android/app/google-services.json" ]; then
-            echo "::error::android/app/google-services.json is missing!"
+            echo "::error title=Missing Release google-services.json::android/app/google-services.json is missing!"
             exit 1
           fi
           if [ ! -f "android/app/src/debug/google-services.json" ]; then
-            echo "::error::android/app/src/debug/google-services.json is missing!"
+            echo "::error title=Missing Debug google-services.json::android/app/src/debug/google-services.json is missing!"
             exit 1
           fi
           echo "Both release and debug google-services.json files are present."
@@ -77,22 +77,28 @@ jobs:
             const REQUIRED_PACKAGES = ["com.aiprimestudio.app", "com.aiprimestudio.app.debug"];
 
             for (const filePath of ["android/app/google-services.json", "android/app/src/debug/google-services.json"]) {
-              const raw = fs.readFileSync(filePath, "utf8");
-              const parsed = JSON.parse(raw);
+              let parsed;
+              try {
+                const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "").trim();
+                parsed = JSON.parse(raw);
+              } catch (parseErr) {
+                console.error(`::error title=Invalid google-services.json Format::${filePath} is not valid JSON (${parseErr.message}). Re-download raw google-services.json from Firebase project ${EXPECTED_PROJECT_ID} (${EXPECTED_PROJECT_NUMBER}) and update GitHub Secret GOOGLE_SERVICES_JSON.`);
+                process.exit(1);
+              }
               const projectId = parsed.project_info && parsed.project_info.project_id;
               const projectNumber = parsed.project_info && String(parsed.project_info.project_number || "");
+              const packageNames = (parsed.client || []).map(c => c.client_info && c.client_info.android_client_info && c.client_info.android_client_info.package_name).filter(Boolean);
               if (projectId !== EXPECTED_PROJECT_ID) {
-                console.error(`${filePath}: Invalid project_id (${projectId}); expected ${EXPECTED_PROJECT_ID}`);
+                console.error(`::error title=Firebase Project ID Mismatch in GOOGLE_SERVICES_JSON::${filePath} has project_id="${projectId}" (project_number="${projectNumber}"), expected "${EXPECTED_PROJECT_ID}" ("${EXPECTED_PROJECT_NUMBER}"). Update GitHub Repository Secret GOOGLE_SERVICES_JSON with google-services.json downloaded from Firebase project ${EXPECTED_PROJECT_ID}.`);
                 process.exit(1);
               }
               if (projectNumber !== EXPECTED_PROJECT_NUMBER) {
-                console.error(`${filePath}: Invalid project_number (${projectNumber}); expected ${EXPECTED_PROJECT_NUMBER}`);
+                console.error(`::error title=Firebase Project Number Mismatch in GOOGLE_SERVICES_JSON::${filePath} has project_number="${projectNumber}", expected "${EXPECTED_PROJECT_NUMBER}" (${EXPECTED_PROJECT_ID}). Update GitHub Secret GOOGLE_SERVICES_JSON.`);
                 process.exit(1);
               }
-              const packageNames = (parsed.client || []).map(c => c.client_info && c.client_info.android_client_info && c.client_info.android_client_info.package_name).filter(Boolean);
               for (const pkg of REQUIRED_PACKAGES) {
                 if (!packageNames.includes(pkg)) {
-                  console.error(`${filePath}: Missing required client package: ${pkg}`);
+                  console.error(`::error title=Missing Android Package in GOOGLE_SERVICES_JSON::${filePath} has packages [${packageNames.join(", ")}] and is missing "${pkg}". Register BOTH com.aiprimestudio.app and com.aiprimestudio.app.debug in Firebase project ${EXPECTED_PROJECT_ID}, re-download google-services.json, and update GitHub Secret GOOGLE_SERVICES_JSON.`);
                   process.exit(1);
                 }
               }

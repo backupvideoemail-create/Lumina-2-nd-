@@ -19,10 +19,12 @@
 ### 2. Firebase Console में Android ऐप जोड़ना
 1. Firebase Console (https://console.firebase.google.com/) में जाएँ।
 2. अपना Firebase प्रोजेक्ट (`ai-prime-studio` · Project Number `855598524398`) खोलें। *(नोट: Cloud Run बैकएंड होस्टिंग `gen-lang-client-0525281130` / `asia-southeast1` पर रहेगी।)*
-3. **+ Add App** पर क्लिक करके **Android** चुनें।
-4. पैकेज नेम में डालें: `com.aiprimestudio.app`
-5. ऐप निकनेम: `AI Prime Studio`
-6. **google-services.json** फ़ाइल डाउनलोड करें और उसे प्रोजेक्ट के `android/app/` फ़ोल्डर में रख दें।
+3. **+ Add App** पर क्लिक करके **Android** चुनें और **दोनों** पैकेज रजिस्टर करें:
+   - Release App: `com.aiprimestudio.app` (Release Keystore SHA-1 जोड़ें)
+   - Debug App: `com.aiprimestudio.app.debug` (Debug Keystore SHA-1 जोड़ें)
+4. **google-services.json** फ़ाइल डाउनलोड करें (जिसमें दोनों क्लाइंट शामिल होंगे):
+   - लोकल बिल्ड के लिए इसे `android/app/google-services.json` में रखें।
+   - GitHub Actions CI (`Android CI Build`) के लिए GitHub Repository Settings → Secrets → Actions में **`GOOGLE_SERVICES_JSON`** को इस नई JSON से अपडेट करें।
    *(नोट: हमने `android/app/build.gradle.kts` में ऑटो-डिटेक्ट लगा दिया है — जैसे ही आप असली फ़ाइल रखेंगे, Google Services अपने आप सक्रिय हो जाएगी!)*
 
 ---

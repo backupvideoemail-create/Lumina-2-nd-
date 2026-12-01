@@ -28,6 +28,30 @@
           "other_platform_oauth_client": []
         }
       }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:855598524398:android:REPLACE_WITH_YOUR_FIREBASE_DEBUG_APP_ID",
+        "android_client_info": {
+          "package_name": "com.aiprimestudio.app.debug"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "855598524398-ljcakleqr4dgknkkhskp4kr9oph8o1a9.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "REPLACE_WITH_REAL_FIREBASE_ANDROID_API_KEY_FROM_CONSOLE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
     }
   ],
   "configuration_version": "1"
