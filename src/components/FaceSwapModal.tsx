@@ -25,6 +25,7 @@ import { useApp } from '../context/AppContext';
 import { FaceSwapScene, FaceSwapGenerateRequest } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { getRegisteredModelEntry } from '../services/pricing/pricingService';
+import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 
 export const FaceSwapModal: React.FC = () => {
   const {
@@ -43,7 +44,13 @@ export const FaceSwapModal: React.FC = () => {
     introOfferState
   } = useApp();
 
-  const activeScene = selectedFaceSwapScene || faceSwapScenes[0];
+  const validCustomerScenes = faceSwapScenes.filter(
+    (s) => s.isActive !== false && s.status !== 'draft' && isRealVideoMediaRef(s.sourceVideoPreview)
+  );
+  const activeScene =
+    (selectedFaceSwapScene && isRealVideoMediaRef(selectedFaceSwapScene.sourceVideoPreview)
+      ? selectedFaceSwapScene
+      : null) || validCustomerScenes[0];
 
   // 1. Source Video State (Authoritative original driving video)
   const [videoSourceMode, setVideoSourceMode] = useState<'upload' | 'preset'>('upload');
@@ -405,7 +412,7 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-              {faceSwapScenes.map((scene) => {
+              {validCustomerScenes.map((scene) => {
                 const isSelected = activeScene?.id === scene.id || selectedPresetVideo === scene.sourceVideoPreview;
                 const candidateMedia =
                   scene.coverSource === 'original'
@@ -603,7 +610,11 @@ export const FaceSwapModal: React.FC = () => {
               <div>
                 <span className="text-[10px] uppercase font-bold text-stone-400 block">Required</span>
                 <span className="text-xl font-black text-amber-300 font-mono tabular-nums">
-                  {calculatedCredits > 0 ? `${calculatedCredits} ✦` : 'Pending'}
+                  {calculatedCredits > 0
+                    ? `${calculatedCredits} ✦`
+                    : isCalculating
+                    ? 'Calculating...'
+                    : `${activeScene?.creditCost || 27} ✦`}
                 </span>
                 <span className="text-[9px] text-stone-400 block">
                   {fxUnavailableMessage ? 'FX Rate Unavailable' : 'Credits Only'}
@@ -776,7 +787,13 @@ export const FaceSwapModal: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1 px-3 py-1 rounded-xl bg-black/30 text-xs font-bold text-stone-950 tabular-nums">
-              <span>{calculatedCredits > 0 ? `${calculatedCredits} Credits` : 'Pending'}</span>
+              <span>
+                {calculatedCredits > 0
+                  ? `${calculatedCredits} Credits`
+                  : isCalculating
+                  ? 'Calculating...'
+                  : `${activeScene?.creditCost || 27} Credits`}
+              </span>
             </div>
           </button>
 

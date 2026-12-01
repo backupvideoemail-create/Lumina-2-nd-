@@ -474,7 +474,8 @@ export class VideoTrimmerService {
 
     try {
       const { stdout } = await execAsync(
-        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`
+        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+        { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
       );
       const parsed = parseFloat(stdout.trim());
       if (isNaN(parsed) || parsed <= 0) {
@@ -497,7 +498,8 @@ export class VideoTrimmerService {
    */
   async probeVideoCodec(videoPath: string): Promise<{ codec: string; pixFmt: string }> {
     const { stdout } = await execAsync(
-      `ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of default=noprint_wrappers=1:nokey=1 "${videoPath}"`
+      `ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of default=noprint_wrappers=1:nokey=1 "${videoPath}"`,
+      { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
     );
     const lines = stdout
       .split(/\r?\n/)
@@ -524,7 +526,8 @@ export class VideoTrimmerService {
         return { buffer: inputBuffer, transcoded: false, originalCodec: codec };
       }
       await execAsync(
-        `ffmpeg -y -i "${srcPath}" -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "${outPath}"`
+        `ffmpeg -y -i "${srcPath}" -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "${outPath}"`,
+        { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
       );
       if (!fs.existsSync(outPath)) {
         return { buffer: inputBuffer, transcoded: false, originalCodec: codec };
@@ -574,7 +577,7 @@ export class VideoTrimmerService {
       const outputPath = path.join(TEMP_DIR, outFileName);
 
       const ffmpegCmd = `ffmpeg -y -ss 0 -i "${sourcePath}" -t ${clampedTarget} -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -avoid_negative_ts 1 -movflags +faststart "${outputPath}"`;
-      await execAsync(ffmpegCmd);
+      await execAsync(ffmpegCmd, { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
 
       if (!fs.existsSync(outputPath)) {
         throw new Error('FFmpeg completed but output trimmed file was not generated.');

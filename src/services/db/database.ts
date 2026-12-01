@@ -18,6 +18,7 @@ import crypto from 'crypto';
 import type {
   Template,
   TemplateCategory,
+  TemplateExecutionRecipe,
   UserProfile,
   CreditWallet,
   CreditGrant,
@@ -83,6 +84,8 @@ export interface DatabaseGuardState {
   cloudRunRegion: string | null;
   serviceAccountKeyPresent: boolean;
   serviceAccountProjectMatch: 'NOT_SET' | 'MATCH' | 'MISMATCH' | 'UNPARSEABLE';
+  adminAuthInitialized: boolean;
+  lastFirestoreError: string | null;
 }
 
 export function evaluateDatabaseLock(params: {
@@ -169,7 +172,9 @@ const runtimeDbGuardState: DatabaseGuardState = {
     process.env.FUNCTION_REGION?.trim() ||
     null,
   serviceAccountKeyPresent: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim()),
-  serviceAccountProjectMatch: 'NOT_SET'
+  serviceAccountProjectMatch: 'NOT_SET',
+  adminAuthInitialized: false,
+  lastFirestoreError: null
 };
 
 export function enforceRuntimeDatabaseLock(): DatabaseGuardState {
@@ -190,11 +195,309 @@ export function enforceRuntimeDatabaseLock(): DatabaseGuardState {
     runtimeDbGuardState.connectionSource = 'blocked';
     console.error(`[Database CRITICAL BLOCKED] ${currentCheck.reason}`);
   }
-  return { ...runtimeDbGuardState };
+  return {
+    ...runtimeDbGuardState,
+    adminAuthInitialized: Boolean(adminAuthInstance)
+  };
 }
 
 export function getDatabaseGuardState(): DatabaseGuardState {
   return enforceRuntimeDatabaseLock();
+}
+
+const FIRESTORE_MAX_STRING_BYTES = 1_048_487;
+const FIRESTORE_SAFE_STRING_BYTES = 900_000;
+
+function isPlainObjectStrict(val: unknown): val is Record<string, any> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Validates that an object strictly satisfies Google Cloud Firestore entity constraints
+ * so isolated InMemoryFirestoreMock tests catch real gRPC INVALID_ARGUMENT failures.
+ */
+export function assertValidFirestoreEntity(doc: Record<string, any>): void {
+  if (!isPlainObjectStrict(doc)) {
+    throw new Error('INVALID_ARGUMENT: Firestore document root must be a plain object.');
+  }
+
+  const walk = (val: unknown, topField: string, pathStr: string, inArray: boolean, depth: number): void => {
+    if (depth > 18) {
+      throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (exceeds Firestore depth limit at ${pathStr}).`);
+    }
+    if (val === undefined) {
+      throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (undefined at ${pathStr}).`);
+    }
+    if (val === null || typeof val === 'boolean') return;
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) {
+        throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (non-finite number at ${pathStr}).`);
+      }
+      return;
+    }
+    if (typeof val === 'string') {
+      const byteLen = Buffer.byteLength(val, 'utf8');
+      if (byteLen > FIRESTORE_MAX_STRING_BYTES) {
+        throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (string at ${pathStr} is ${byteLen} bytes > ${FIRESTORE_MAX_STRING_BYTES}).`);
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      if (inArray) {
+        throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (nested array at ${pathStr}).`);
+      }
+      for (let i = 0; i < val.length; i++) {
+        walk(val[i], topField, `${pathStr}[${i}]`, true, depth + 1);
+      }
+      return;
+    }
+    if (isPlainObjectStrict(val)) {
+      for (const k of Object.keys(val)) {
+        if (!k || /^__.*__$/.test(k)) {
+          throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (invalid map key "${k}" at ${pathStr}).`);
+        }
+        walk(val[k], topField, pathStr ? `${pathStr}.${k}` : k, false, depth + 1);
+      }
+      return;
+    }
+    throw new Error(`3 INVALID_ARGUMENT: Property ${topField} contains an invalid nested entity (unsupported prototype/type at ${pathStr}).`);
+  };
+
+  for (const key of Object.keys(doc)) {
+    if (!key || /^__.*__$/.test(key)) {
+      throw new Error(`3 INVALID_ARGUMENT: Invalid root document property "${key}".`);
+    }
+    if (doc[key] !== undefined) {
+      walk(doc[key], key, key, false, 1);
+    }
+  }
+}
+
+/**
+ * Recursively normalizes arbitrary JS/JSON input into clean plain-object Firestore entities.
+ * Never JSON-stringifies nested maps like `recipe`. Strips undefined, NaN/Infinity,
+ * non-plain prototypes, empty/reserved map keys, nested arrays, and oversized/data: strings when configured.
+ */
+export function normalizePlainFirestoreValue(
+  val: unknown,
+  options: { stripDataUrls?: boolean; maxStringBytes?: number; depth?: number; inArray?: boolean } = {}
+): any {
+  const depth = options.depth ?? 0;
+  const maxBytes = options.maxStringBytes ?? FIRESTORE_SAFE_STRING_BYTES;
+  if (depth > 16) return undefined;
+  if (val === undefined || typeof val === 'function' || typeof val === 'symbol') return undefined;
+  if (val === null || typeof val === 'boolean') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : undefined;
+  if (typeof val === 'bigint') return val.toString();
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? undefined : val.toISOString();
+
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (options.stripDataUrls && trimmed.startsWith('data:')) {
+      return undefined;
+    }
+    if (Buffer.byteLength(val, 'utf8') > maxBytes) {
+      return undefined;
+    }
+    return val;
+  }
+
+  if (val instanceof Set) {
+    val = Array.from(val.values());
+  }
+
+  if (Array.isArray(val)) {
+    const out: any[] = [];
+    for (const item of val) {
+      if (Array.isArray(item)) {
+        // Firestore forbids nested arrays (Array<Array>); flatten safely
+        const flattened = normalizePlainFirestoreValue(item, { ...options, depth: depth + 1, inArray: false });
+        if (Array.isArray(flattened)) {
+          for (const sub of flattened) {
+            if (sub !== undefined && !Array.isArray(sub)) out.push(sub);
+          }
+        }
+      } else {
+        const norm = normalizePlainFirestoreValue(item, { ...options, depth: depth + 1, inArray: true });
+        if (norm !== undefined) out.push(norm);
+      }
+    }
+    return out;
+  }
+
+  if (val instanceof Map) {
+    const plain: Record<string, any> = {};
+    for (const [k, v] of val.entries()) {
+      if (typeof k !== 'string' || !k || /^__.*__$/.test(k)) continue;
+      const norm = normalizePlainFirestoreValue(v, { ...options, depth: depth + 1, inArray: false });
+      if (norm !== undefined) plain[k] = norm;
+    }
+    return plain;
+  }
+
+  if (typeof val === 'object') {
+    // Convert plain objects or shallow-copy non-plain object wrappers safely; skip binary/DOM objects
+    if (
+      val instanceof Buffer ||
+      val instanceof Uint8Array ||
+      val instanceof RegExp ||
+      val instanceof Error ||
+      (typeof (val as any).arrayBuffer === 'function' && typeof (val as any).size === 'number')
+    ) {
+      return undefined;
+    }
+    const obj = val as Record<string, any>;
+    const out: Record<string, any> = {};
+    for (const key of Object.keys(obj)) {
+      if (!key || /^__.*__$/.test(key)) continue;
+      const norm = normalizePlainFirestoreValue(obj[key], { ...options, depth: depth + 1, inArray: false });
+      if (norm !== undefined) {
+        out[key] = norm;
+      }
+    }
+    return out;
+  }
+
+  return undefined;
+}
+
+export function normalizeTemplateRecipeForFirestore(
+  rawRecipe: any,
+  fallback?: Partial<Template>
+): TemplateExecutionRecipe | undefined {
+  if (!rawRecipe || typeof rawRecipe !== 'object' || Array.isArray(rawRecipe)) {
+    return undefined;
+  }
+
+  const normalized = normalizePlainFirestoreValue(rawRecipe, {
+    stripDataUrls: true,
+    maxStringBytes: FIRESTORE_SAFE_STRING_BYTES
+  }) as Record<string, any> | undefined;
+
+  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) {
+    return undefined;
+  }
+
+  // Ensure referenceAssets is always a flat string[] of valid URLs/paths
+  if (normalized.referenceAssets !== undefined) {
+    if (Array.isArray(normalized.referenceAssets)) {
+      const cleanRefs = normalized.referenceAssets
+        .map((a: unknown) => (typeof a === 'string' ? a.trim() : ''))
+        .filter((a: string) => Boolean(a) && !a.startsWith('data:'));
+      if (cleanRefs.length > 0) {
+        normalized.referenceAssets = Array.from(new Set(cleanRefs));
+      } else {
+        delete normalized.referenceAssets;
+      }
+    } else if (typeof normalized.referenceAssets === 'string' && normalized.referenceAssets.trim()) {
+      const single = normalized.referenceAssets.trim();
+      if (!single.startsWith('data:')) {
+        normalized.referenceAssets = [single];
+      } else {
+        delete normalized.referenceAssets;
+      }
+    } else {
+      delete normalized.referenceAssets;
+    }
+  }
+
+  // Ensure requiredInputs inside recipe is a clean flat array of TemplateInputDef plain objects
+  if (normalized.requiredInputs !== undefined) {
+    if (Array.isArray(normalized.requiredInputs)) {
+      const cleanSlots = normalized.requiredInputs
+        .filter((slot: any) => slot && typeof slot === 'object' && !Array.isArray(slot))
+        .map((slot: any, idx: number) => {
+          const cleanSlot: Record<string, any> = {
+            id: typeof slot.id === 'string' && slot.id.trim() ? slot.id.trim() : `slot_${idx + 1}`,
+            label: typeof slot.label === 'string' && slot.label.trim() ? slot.label.trim() : 'Upload Media',
+            type: slot.type === 'video' ? 'video' : 'image'
+          };
+          if (typeof slot.role === 'string' && slot.role.trim()) cleanSlot.role = slot.role.trim();
+          if (typeof slot.description === 'string' && slot.description.trim()) cleanSlot.description = slot.description.trim();
+          if (typeof slot.isRequired === 'boolean') cleanSlot.isRequired = slot.isRequired;
+          if (typeof slot.slotId === 'string' && slot.slotId.trim()) cleanSlot.slotId = slot.slotId.trim();
+          return cleanSlot;
+        });
+      if (cleanSlots.length > 0) {
+        normalized.requiredInputs = cleanSlots;
+      } else {
+        delete normalized.requiredInputs;
+      }
+    } else {
+      delete normalized.requiredInputs;
+    }
+  }
+
+  // Re-attach safe non-data URLs from fallback template fields if stripped or missing
+  const safeString = (v: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const t = v.trim();
+    if (!t || t.startsWith('data:') || Buffer.byteLength(t, 'utf8') > FIRESTORE_SAFE_STRING_BYTES) return undefined;
+    return t;
+  };
+
+  if (fallback) {
+    if (!normalized.sampleFaceThumbnail) {
+      const sf = safeString(fallback.sampleFaceThumbnail);
+      if (sf) normalized.sampleFaceThumbnail = sf;
+    }
+    if (!normalized.sampleBefore) {
+      const sb = safeString(fallback.sampleBefore);
+      if (sb) normalized.sampleBefore = sb;
+    }
+    if (!normalized.sampleResult) {
+      const sr = safeString(fallback.sampleResult);
+      if (sr) normalized.sampleResult = sr;
+    }
+    if (!normalized.sampleAfter) {
+      const sa = safeString(fallback.sampleAfter || fallback.sampleResult);
+      if (sa) normalized.sampleAfter = sa;
+    }
+    if (!normalized.drivingVideoUrl) {
+      const dv = safeString(fallback.drivingVideoUrl);
+      if (dv) normalized.drivingVideoUrl = dv;
+    }
+    if (!normalized.referenceImageUrl) {
+      const ri = safeString(fallback.referenceImageUrl);
+      if (ri) normalized.referenceImageUrl = ri;
+    }
+  }
+
+  return normalized as TemplateExecutionRecipe;
+}
+
+export function normalizeTemplateForFirestore(tpl: Template): Template {
+  const { recipe: rawRecipe, ...rest } = tpl as any;
+  const cleanTop = normalizePlainFirestoreValue(rest, {
+    stripDataUrls: false,
+    maxStringBytes: FIRESTORE_SAFE_STRING_BYTES
+  }) as Record<string, any>;
+
+  if (Array.isArray(cleanTop.requiredInputs)) {
+    cleanTop.requiredInputs = cleanTop.requiredInputs
+      .filter((slot: any) => slot && typeof slot === 'object' && !Array.isArray(slot))
+      .map((slot: any, idx: number) => {
+        const cleanSlot: Record<string, any> = {
+          id: typeof slot.id === 'string' && slot.id.trim() ? slot.id.trim() : `slot_${idx + 1}`,
+          label: typeof slot.label === 'string' && slot.label.trim() ? slot.label.trim() : 'Upload Media',
+          type: slot.type === 'video' ? 'video' : 'image'
+        };
+        if (typeof slot.role === 'string' && slot.role.trim()) cleanSlot.role = slot.role.trim();
+        if (typeof slot.description === 'string' && slot.description.trim()) cleanSlot.description = slot.description.trim();
+        if (typeof slot.isRequired === 'boolean') cleanSlot.isRequired = slot.isRequired;
+        if (typeof slot.slotId === 'string' && slot.slotId.trim()) cleanSlot.slotId = slot.slotId.trim();
+        return cleanSlot;
+      });
+  }
+
+  const normalizedRecipe = normalizeTemplateRecipeForFirestore(rawRecipe, cleanTop as Template);
+  if (normalizedRecipe) {
+    cleanTop.recipe = normalizedRecipe;
+  }
+
+  return cleanTop as Template;
 }
 
 export async function refreshRuntimeGcpMetadata(): Promise<void> {
@@ -254,11 +557,13 @@ export class InMemoryFirestoreMock {
         };
       },
       set: async (data: any, options?: { merge?: boolean }) => {
+        const normalized = JSON.parse(JSON.stringify(data));
+        assertValidFirestoreEntity(normalized);
         if (options?.merge && col.has(id)) {
           const existing = col.get(id);
-          col.set(id, { ...existing, ...JSON.parse(JSON.stringify(data)) });
+          col.set(id, { ...existing, ...normalized });
         } else {
-          col.set(id, JSON.parse(JSON.stringify(data)));
+          col.set(id, normalized);
         }
       },
       delete: async () => {
@@ -413,15 +718,19 @@ export class InMemoryFirestoreMock {
         }
 
         if (op.op === 'set') {
+          const normalized = JSON.parse(JSON.stringify(op.data));
+          assertValidFirestoreEntity(normalized);
           if (op.options?.merge && col.has(op.docId)) {
             const existing = col.get(op.docId);
-            col.set(op.docId, { ...existing, ...JSON.parse(JSON.stringify(op.data)) });
+            col.set(op.docId, { ...existing, ...normalized });
           } else {
-            col.set(op.docId, JSON.parse(JSON.stringify(op.data)));
+            col.set(op.docId, normalized);
           }
         } else if (op.op === 'update') {
+          const normalized = JSON.parse(JSON.stringify(op.data));
+          assertValidFirestoreEntity(normalized);
           const existing = col.get(op.docId) || {};
-          col.set(op.docId, { ...existing, ...JSON.parse(JSON.stringify(op.data)) });
+          col.set(op.docId, { ...existing, ...normalized });
         } else if (op.op === 'delete') {
           col.delete(op.docId);
         }
@@ -510,6 +819,7 @@ if (isIsolatedTestEnv) {
           } catch {}
           try {
             adminAuthInstance = getAdminAuth(adminApp);
+            runtimeDbGuardState.adminAuthInitialized = Boolean(adminAuthInstance);
           } catch (authInitErr: any) {
             console.warn('[Database] Firebase Admin Auth initialization note:', authInitErr.message);
           }
@@ -529,9 +839,11 @@ if (isIsolatedTestEnv) {
         } catch {}
         try {
           adminAuthInstance = getAdminAuth(adcApp);
+          runtimeDbGuardState.adminAuthInitialized = Boolean(adminAuthInstance);
         } catch {}
         console.log(`[Database] Connected via Application Default Credentials (ADC) to project '${projectId}' (database: '(default)')`);
       } catch (adcErr: any) {
+        runtimeDbGuardState.lastFirestoreError = adcErr?.message || String(adcErr);
         console.warn('[Database] Application Default Credentials (ADC) init note:', adcErr.message);
       }
     }
@@ -693,7 +1005,7 @@ export function validateTemplate(tpl: any): TemplateValidationResult {
     return { isValid: false, reason: 'Template is missing a valid cover image URL' };
   }
   if (tpl.type === 'video') {
-    const videoUrl = tpl.preview || tpl.sampleResult;
+    const videoUrl = tpl.preview || tpl.sampleResult || tpl.coverVideo;
     if (!videoUrl || typeof videoUrl !== 'string' || videoUrl.trim().length < 5) {
       return { isValid: false, reason: 'Video template is missing a valid preview URL' };
     }
@@ -895,9 +1207,10 @@ export class ProductionDatabase {
   }
 
   public async loadAuthoritativeFromFirestore(): Promise<void> {
-    if (!adminFirestoreDb) return;
+    const fsDb = this.firestoreDb;
+    if (!fsDb) return;
     try {
-      const tombstonePromise = adminFirestoreDb
+      const tombstonePromise = fsDb
         .collection('config')
         .doc('deleted_template_ids')
         .get()
@@ -932,26 +1245,26 @@ export class ProductionDatabase {
         logsSnap,
         metaDoc
       ] = await Promise.all([
-        adminFirestoreDb.collection('wallets').get(),
-        adminFirestoreDb.collection('users').get(),
-        adminFirestoreDb.collection('auth_identities').get(),
-        adminFirestoreDb.collection('credit_grants').get(),
-        adminFirestoreDb.collection('transactions').get(),
-        adminFirestoreDb.collection('generations').get(),
-        adminFirestoreDb.collection('subscriptions').get(),
-        adminFirestoreDb.collection('payments').get(),
-        adminFirestoreDb.collection('processed_webhooks').get(),
-        adminFirestoreDb.collection('user_likes').get(),
+        fsDb.collection('wallets').get(),
+        fsDb.collection('users').get(),
+        fsDb.collection('auth_identities').get(),
+        fsDb.collection('credit_grants').get(),
+        fsDb.collection('transactions').get(),
+        fsDb.collection('generations').get(),
+        fsDb.collection('subscriptions').get(),
+        fsDb.collection('payments').get(),
+        fsDb.collection('processed_webhooks').get(),
+        fsDb.collection('user_likes').get(),
         tombstonePromise,
-        adminFirestoreDb.collection('templates').get(),
-        optionalGet(adminFirestoreDb.collection('config').doc('banners').get()),
-        optionalGet(adminFirestoreDb.collection('config').doc('faceswap_demo').get()),
-        optionalGet(adminFirestoreDb.collection('config').doc('faceswap_scenes').get()),
-        optionalGet(adminFirestoreDb.collection('config').doc('category_prompts').get()),
-        optionalGet(adminFirestoreDb.collection('config').doc('pricing_banner').get()),
-        optionalGet(adminFirestoreDb.collection('config').doc('generation_gate').get()),
-        optionalGet(adminFirestoreDb.collection('admin_logs').get()),
-        optionalGet(adminFirestoreDb.collection('config').doc('catalog_metadata').get())
+        fsDb.collection('templates').get(),
+        optionalGet(fsDb.collection('config').doc('banners').get()),
+        optionalGet(fsDb.collection('config').doc('faceswap_demo').get()),
+        optionalGet(fsDb.collection('config').doc('faceswap_scenes').get()),
+        optionalGet(fsDb.collection('config').doc('category_prompts').get()),
+        optionalGet(fsDb.collection('config').doc('pricing_banner').get()),
+        optionalGet(fsDb.collection('config').doc('generation_gate').get()),
+        optionalGet(fsDb.collection('admin_logs').get()),
+        optionalGet(fsDb.collection('config').doc('catalog_metadata').get())
       ]);
 
       // 1. Wallets
@@ -1139,12 +1452,14 @@ export class ProductionDatabase {
       if (!isIsolatedTestEnv) {
         this.catalogueStatus = this.db.templates.length > 0 ? 'READY' : 'EMPTY';
       }
+      runtimeDbGuardState.lastFirestoreError = null;
       this.lastCatalogSyncAt = new Date().toISOString();
       console.log('[Database] Complete authoritative state synchronized from Firestore');
     } catch (err: any) {
       if (!isIsolatedTestEnv) {
         this.catalogueStatus = 'OFFLINE';
       }
+      runtimeDbGuardState.lastFirestoreError = err?.message || String(err);
       console.warn('[Database] Firestore authoritative sync note:', err.message);
     }
   }
@@ -1420,7 +1735,10 @@ export class ProductionDatabase {
     if (!fsDb) {
       return { success: false, cloudPersisted: false, error: 'Firestore Admin SDK not connected' };
     }
-    const sanitized = JSON.parse(JSON.stringify(data));
+    const sanitized =
+      collectionName === 'templates' && data && typeof data === 'object'
+        ? normalizeTemplateForFirestore(data as Template)
+        : normalizePlainFirestoreValue(data, { stripDataUrls: false, maxStringBytes: FIRESTORE_SAFE_STRING_BYTES });
     const isCritical = ['auth_identities', 'users', 'wallets', 'templates'].includes(collectionName);
     const maxAttempts = isCritical ? 3 : 1;
     const isDurableLedger = ['generations', 'payments', 'subscriptions'].includes(collectionName);
@@ -3128,34 +3446,36 @@ export class ProductionDatabase {
       tpl.isActive = true;
     }
 
+    const normalizedTpl = normalizeTemplateForFirestore(tpl);
+
     // MANDATORY FIRESTORE PERSISTENCE:
     // In production or live mode, Firestore MUST be connected. Never silently return false success on memory-only save.
-    if (!adminFirestoreDb) {
+    const fsDb = this.firestoreDb;
+    if (!fsDb) {
       if (process.env.NODE_ENV !== 'test' && !process.env.IS_ISOLATED_TEST) {
         throw new Error('Authoritative Firestore database connection is not available. Template cannot be saved permanently.');
       }
     } else {
-      const tplDocRef = adminFirestoreDb.collection('templates').doc(tpl.id);
-      const tombstoneDocRef = adminFirestoreDb.collection('config').doc('deleted_template_ids');
-      const sanitized = JSON.parse(JSON.stringify(tpl));
+      const tplDocRef = fsDb.collection('templates').doc(normalizedTpl.id);
+      const tombstoneDocRef = fsDb.collection('config').doc('deleted_template_ids');
       let neededRemoval = false;
 
       try {
-        if (typeof adminFirestoreDb.runTransaction === 'function') {
-          await adminFirestoreDb.runTransaction(async (transaction: any) => {
+        if (typeof fsDb.runTransaction === 'function') {
+          await fsDb.runTransaction(async (transaction: any) => {
             // Transaction Rule: All reads before writes
             const snap = await transaction.get(tombstoneDocRef);
             let currentIds: string[] = [];
             if (snap.exists && Array.isArray(snap.data()?.ids)) {
               currentIds = snap.data().ids;
-              if (currentIds.includes(tpl.id)) {
+              if (currentIds.includes(normalizedTpl.id)) {
                 neededRemoval = true;
-                currentIds = currentIds.filter(id => id !== tpl.id);
+                currentIds = currentIds.filter(id => id !== normalizedTpl.id);
               }
             }
 
             // Atomic writes in single transaction
-            transaction.set(tplDocRef, sanitized);
+            transaction.set(tplDocRef, normalizedTpl);
             if (neededRemoval) {
               transaction.set(tombstoneDocRef, {
                 ids: currentIds,
@@ -3168,12 +3488,12 @@ export class ProductionDatabase {
           let currentIds: string[] = [];
           if (snap.exists && Array.isArray(snap.data()?.ids)) {
             currentIds = snap.data().ids;
-            if (currentIds.includes(tpl.id)) {
+            if (currentIds.includes(normalizedTpl.id)) {
               neededRemoval = true;
-              currentIds = currentIds.filter(id => id !== tpl.id);
+              currentIds = currentIds.filter(id => id !== normalizedTpl.id);
             }
           }
-          await tplDocRef.set(sanitized);
+          await tplDocRef.set(normalizedTpl);
           if (neededRemoval) {
             await tombstoneDocRef.set({
               ids: currentIds,
@@ -3185,63 +3505,81 @@ export class ProductionDatabase {
         // Post-transaction Read-back verification of template document
         const verifyDoc = await tplDocRef.get();
         if (!verifyDoc.exists) {
-          throw new Error(`Firestore document 'templates/${tpl.id}' was not found after atomic create transaction.`);
+          throw new Error(`Firestore document 'templates/${normalizedTpl.id}' was not found after atomic create transaction.`);
         }
         const verifyData = verifyDoc.data();
         if (!verifyData || !verifyData.title) {
-          throw new Error(`Firestore document 'templates/${tpl.id}' is missing required fields.`);
+          throw new Error(`Firestore document 'templates/${normalizedTpl.id}' is missing required fields.`);
         }
 
         // Post-transaction Read-back verification of tombstone removal
         if (neededRemoval) {
           const verifyTombstoneDoc = await tombstoneDocRef.get();
           if (verifyTombstoneDoc.exists && Array.isArray(verifyTombstoneDoc.data()?.ids)) {
-            if (verifyTombstoneDoc.data()!.ids.includes(tpl.id)) {
-              throw new Error(`Firestore tombstone removal verification failed: ID '${tpl.id}' is still present in config/deleted_template_ids.`);
+            if (verifyTombstoneDoc.data()!.ids.includes(normalizedTpl.id)) {
+              throw new Error(`Firestore tombstone removal verification failed: ID '${normalizedTpl.id}' is still present in config/deleted_template_ids.`);
             }
             this.db.deletedTemplateIds = [...verifyTombstoneDoc.data()!.ids];
           }
         }
       } catch (firestoreErr: any) {
-        console.error(`[Database Critical] Firestore atomic write failure for template ${tpl.id}:`, firestoreErr.message);
+        console.error(`[Database Critical] Firestore atomic write failure for template ${normalizedTpl.id}:`, firestoreErr.message);
         throw new Error(`Firestore template atomic write failed: ${firestoreErr.message}`);
       }
     }
 
     if (this.db.deletedTemplateIds) {
-      this.db.deletedTemplateIds = this.db.deletedTemplateIds.filter(id => id !== tpl.id);
+      this.db.deletedTemplateIds = this.db.deletedTemplateIds.filter(id => id !== normalizedTpl.id);
     }
 
     // Update local in-memory catalog ONLY after verified Firestore persistence and tombstone clearance
-    const existingIdx = this.db.templates.findIndex(t => t.id === tpl.id);
+    const existingIdx = this.db.templates.findIndex(t => t.id === normalizedTpl.id);
     if (existingIdx !== -1) {
-      this.db.templates[existingIdx] = tpl;
+      this.db.templates[existingIdx] = normalizedTpl;
     } else {
-      this.db.templates.unshift(tpl);
+      this.db.templates.unshift(normalizedTpl);
     }
     this.save();
     await this.bumpCatalogRevision();
-    return tpl;
+    return normalizedTpl;
   }
 
   public async updateTemplate(id: string, updates: Partial<Template>): Promise<Template | null> {
-    const existingTpl = this.db.templates.find(t => t.id === id);
-    if (!existingTpl) return null;
+    const existingIdx = this.db.templates.findIndex(t => t.id === id);
+    if (existingIdx === -1) return null;
+    const existingTpl = this.db.templates[existingIdx];
 
-    // Do NOT mutate local in-memory object yet. Create proposed merged copy first!
-    const updatedTpl = { ...existingTpl, ...updates };
+    // Do NOT mutate local in-memory object yet. Merge + normalize cleanly into Firestore-safe plain entities first!
+    const mergedRaw: Template = {
+      ...existingTpl,
+      ...updates,
+      ...(updates.recipe !== undefined
+        ? {
+            recipe:
+              updates.recipe && typeof updates.recipe === 'object' && !Array.isArray(updates.recipe)
+                ? {
+                    ...(existingTpl.recipe && typeof existingTpl.recipe === 'object' ? existingTpl.recipe : {}),
+                    ...updates.recipe
+                  }
+                : existingTpl.recipe
+          }
+        : {})
+    };
+    const updatedTpl = normalizeTemplateForFirestore(mergedRaw);
 
-    if (!adminFirestoreDb) {
+    const fsDb = this.firestoreDb;
+    if (!fsDb) {
       if (process.env.NODE_ENV !== 'test' && !process.env.IS_ISOLATED_TEST) {
         throw new Error('Authoritative Firestore database connection is not available. Template update cannot be saved permanently.');
       }
     } else {
       try {
-        const sanitized = JSON.parse(JSON.stringify(updatedTpl));
-        await adminFirestoreDb.collection('templates').doc(id).set(sanitized, { merge: true });
+        // Full normalized template write heals any corrupted legacy nested subfields inside `recipe`
+        // that `{ merge: true }` would otherwise leave behind in Firestore.
+        await fsDb.collection('templates').doc(id).set(updatedTpl);
 
         // Verification read-back
-        const verifyDoc = await adminFirestoreDb.collection('templates').doc(id).get();
+        const verifyDoc = await fsDb.collection('templates').doc(id).get();
         if (!verifyDoc.exists) {
           throw new Error(`Firestore update verification failed for template ${id}`);
         }
@@ -3251,11 +3589,11 @@ export class ProductionDatabase {
       }
     }
 
-    // Apply mutation to local in-memory catalog ONLY AFTER Firestore succeeds
-    Object.assign(existingTpl, updates);
+    // Apply clean normalized template to local in-memory catalog ONLY AFTER Firestore succeeds
+    this.db.templates[existingIdx] = updatedTpl;
     this.save();
     await this.bumpCatalogRevision();
-    return existingTpl;
+    return updatedTpl;
   }
 
   public async deleteTemplate(id: string): Promise<boolean> {

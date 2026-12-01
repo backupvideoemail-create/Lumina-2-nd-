@@ -18,7 +18,7 @@
 
 ### 2. Firebase Console में Android ऐप जोड़ना
 1. Firebase Console (https://console.firebase.google.com/) में जाएँ।
-2. अपना प्रोजेक्ट (`gen-lang-client-0525281130`) खोलें।
+2. अपना Firebase प्रोजेक्ट (`ai-prime-studio` · Project Number `855598524398`) खोलें। *(नोट: Cloud Run बैकएंड होस्टिंग `gen-lang-client-0525281130` / `asia-southeast1` पर रहेगी।)*
 3. **+ Add App** पर क्लिक करके **Android** चुनें।
 4. पैकेज नेम में डालें: `com.aiprimestudio.app`
 5. ऐप निकनेम: `AI Prime Studio`

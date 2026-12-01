@@ -260,6 +260,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
   const [adminTemplates, setAdminTemplates] = useState<Template[]>([]);
+  const [adminCatalogMeta, setAdminCatalogMeta] = useState<{
+    firestoreConnected?: boolean;
+    databaseGuardBlocked?: boolean;
+    blockedReason?: string | null;
+    catalogStatus?: string;
+    quarantinedCount?: number;
+    lastFirestoreError?: string | null;
+  } | null>(null);
   const [loadingAdminTemplates, setLoadingAdminTemplates] = useState<boolean>(false);
   const [readinessFilter, setReadinessFilter] = useState<'ALL' | 'READY' | 'NOT READY'>('ALL');
   const [testingTemplateId, setTestingTemplateId] = useState<string | null>(null);
@@ -390,6 +398,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       });
       if (res.ok) {
         const data = await res.json();
+        if (data?.catalogMeta && typeof data.catalogMeta === 'object') {
+          setAdminCatalogMeta(data.catalogMeta);
+        }
         if (Array.isArray(data?.templates)) {
           setAdminTemplates(data.templates);
           return;
@@ -492,6 +503,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
   // GLOBAL FEEDBACK
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [tplUploadStage, setTplUploadStage] = useState<string | null>(null);
+  const [tplSaveError, setTplSaveError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [draftReadinessNotice, setDraftReadinessNotice] = useState<{
     title: string;
@@ -1158,14 +1171,143 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setSubTab('edit');
   };
 
+  const compressAdminImageDataUrlIfNeeded = async (dataUrl: string): Promise<string> => {
+    if (!dataUrl.startsWith('data:image/')) return dataUrl;
+    if (dataUrl.startsWith('data:image/gif')) return dataUrl;
+    // Only compress images larger than ~3.5MB base64 (~2.6MB binary) to keep upload fast & crisp
+    if (dataUrl.length < 3_500_000) return dataUrl;
+    if (typeof Image === 'undefined' || typeof document === 'undefined') return dataUrl;
+    return await new Promise<string>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 2048;
+          let targetW = img.naturalWidth || img.width;
+          let targetH = img.naturalHeight || img.height;
+          if (targetW > maxDim || targetH > maxDim) {
+            const ratio = Math.min(maxDim / targetW, maxDim / targetH);
+            targetW = Math.max(1, Math.round(targetW * ratio));
+            targetH = Math.max(1, Math.round(targetH * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(dataUrl);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const compressed = canvas.toDataURL('image/jpeg', 0.88);
+          resolve(compressed && compressed.length < dataUrl.length ? compressed : dataUrl);
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  };
+
+  const uploadAdminMediaAsset = async (
+    rawVal: string,
+    label: string,
+    uploadedCache: Map<string, string>
+  ): Promise<string> => {
+    if (!rawVal || !rawVal.startsWith('data:')) return rawVal;
+    const cached = uploadedCache.get(rawVal);
+    if (cached) return cached;
+
+    setTplUploadStage(`Preparing ${label}...`);
+    const normalizedDataUrl = await compressAdminImageDataUrlIfNeeded(rawVal);
+    const cachedAfterNorm = uploadedCache.get(normalizedDataUrl);
+    if (cachedAfterNorm) {
+      uploadedCache.set(rawVal, cachedAfterNorm);
+      return cachedAfterNorm;
+    }
+
+    const mimeMatch = normalizedDataUrl.substring(0, 64).match(/^data:([^;]+);base64,/);
+    const mimeType = (mimeMatch?.[1] || 'application/octet-stream').toLowerCase();
+    const ext = mimeType.includes('mp4')
+      ? 'mp4'
+      : mimeType.includes('quicktime')
+      ? 'mov'
+      : mimeType.includes('webm')
+      ? 'webm'
+      : mimeType.includes('png')
+      ? 'png'
+      : mimeType.includes('webp')
+      ? 'webp'
+      : 'jpg';
+    const safeSlug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'asset';
+    const filename = `${safeSlug}.${ext}`;
+
+    const blobRes = await fetch(normalizedDataUrl);
+    const blob = await blobRes.blob();
+    const maxBytes = 28 * 1024 * 1024;
+    if (blob.size > maxBytes) {
+      const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
+      throw new Error(
+        `${label} is ${sizeMb}MB, which exceeds the 28MB single-file upload limit. Please trim or compress the file and retry.`
+      );
+    }
+
+    const sizeMbLabel = (blob.size / (1024 * 1024)).toFixed(1);
+    setTplUploadStage(`Uploading ${label} (${sizeMbLabel} MB)...`);
+
+    const token = getStoredSessionToken() || '';
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 90000);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': filename,
+        'X-Mime-Type': mimeType
+      };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const uploadUrl = `/api/admin/upload-media?filename=${encodeURIComponent(filename)}&mimeType=${encodeURIComponent(mimeType)}`;
+      const res = await fetch(uploadUrl, {
+        method: 'POST',
+        headers,
+        body: blob,
+        signal: controller.signal
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+      if (!res.ok || !data?.url) {
+        if (res.status === 413) {
+          throw new Error(`${label} is too large for the gateway (HTTP 413). Please upload a smaller file.`);
+        }
+        const rawErr =
+          data?.error ||
+          (res.status === 403
+            ? 'Admin authorization failed. Please re-sign in with an authorized admin account.'
+            : `Upload failed for ${label} (HTTP ${res.status})`);
+        throw new Error(rawErr);
+      }
+      uploadedCache.set(rawVal, data.url);
+      uploadedCache.set(normalizedDataUrl, data.url);
+      return data.url;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error(`${label} upload timed out after 90s. Check your internet connection and retry.`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
   const handleSaveTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setTplSaveError(null);
     if (!tplTitle.trim()) {
-      showNotification('Please enter a template title', 'error');
+      const msg = 'Please enter a template title';
+      setTplSaveError(msg);
+      showNotification(msg, 'error');
       return;
     }
 
     setIsSubmitting(true);
+    setTplUploadStage('Preparing template assets...');
     const tags = tplTagsInput
       .split(',')
       .map((t) => t.trim())
@@ -1184,164 +1326,59 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         ? (tplDurationSeconds || (tplEngine === 'SMART_TEMPLATE' ? 5 : 4))
         : undefined;
 
-    const recipePayload = {
-      version: '1.0',
-      inputType: tplInputType,
-      provider: recipeProvider,
-      adapter: resolvedAdapter,
-      model: recipeModel,
-      engine: tplEngine,
-      prompt: recipePrompt.trim(),
-      workflow: recipeWorkflow,
-      aspectRatio: tplAspectRatio,
-      duration: resolvedDuration,
-      drivingVideoUrl: recipeDrivingVideoUrl.trim() || undefined,
-      sampleFaceThumbnail: tplSampleFaceThumbnail || undefined,
-      sampleBefore: tplSampleBefore || undefined,
-      sampleResult: tplSampleResultPreview || undefined,
-      requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined
-    };
-
     try {
-      if (editingTemplate) {
-        // UPDATE existing
-        const updateBody: any = {
-          title: tplTitle.trim(),
-          description: tplDescription.trim(),
-          category: tplCategory,
-          aspectRatio: tplAspectRatio,
-          isFeatured: tplIsFeatured,
-          isActive: tplIsActive,
-          badge: tplBadge || undefined,
-          tags,
-          type: tplDetectedType,
-          inputType: tplInputType,
-          provider: recipeProvider,
-          adapter: resolvedAdapter,
-          workflow: recipeWorkflow,
-          model: recipeModel,
-          engine: tplEngine,
-          resolutionLabel: tplResolutionLabel,
-          durationSeconds: resolvedDuration,
-          recipe: recipePayload,
-          requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined,
-          providerCostUsd: resolveAuthoritativeTemplatePricing({
-            modelId: recipeModel,
-            type: tplDetectedType,
-            engine: tplEngine,
-            resolution: (tplResolutionLabel === '480p' || tplResolutionLabel === '720p' || tplResolutionLabel === '1080p' ? tplResolutionLabel : undefined) as any,
-            durationSeconds: resolvedDuration,
-            fallbackProviderCostUsd: Number(tplCostUsd) || undefined
-          }).providerCostUsd
-        };
+      const uploadedCache = new Map<string, string>();
+      const uploadedSampleFace = tplSampleFaceThumbnail.startsWith('data:')
+        ? await uploadAdminMediaAsset(tplSampleFaceThumbnail, 'Face Thumbnail', uploadedCache)
+        : tplSampleFaceThumbnail;
+      const uploadedSampleBefore = tplSampleBefore.startsWith('data:')
+        ? await uploadAdminMediaAsset(tplSampleBefore, 'Before Sample', uploadedCache)
+        : tplSampleBefore;
+      const uploadedSampleResult = tplSampleResultPreview.startsWith('data:')
+        ? await uploadAdminMediaAsset(tplSampleResultPreview, 'After Sample Result', uploadedCache)
+        : tplSampleResultPreview;
+      const uploadedCoverImage = tplCoverPreview.startsWith('data:')
+        ? await uploadAdminMediaAsset(tplCoverPreview, 'Cover Image', uploadedCache)
+        : tplCoverPreview;
+      const uploadedCoverVideo = tplCoverVideoPreview.startsWith('data:')
+        ? await uploadAdminMediaAsset(tplCoverVideoPreview, 'Cover Video', uploadedCache)
+        : tplCoverVideoPreview;
+      const uploadedMediaPreview = tplMediaPreview.startsWith('data:')
+        ? await uploadAdminMediaAsset(tplMediaPreview, 'Preview Media', uploadedCache)
+        : tplMediaPreview;
+      const uploadedDrivingVideo = recipeDrivingVideoPreview.startsWith('data:')
+        ? await uploadAdminMediaAsset(recipeDrivingVideoPreview, 'Driving Video', uploadedCache)
+        : recipeDrivingVideoUrl.trim();
 
-        if (tplSampleFaceThumbnail.startsWith('data:')) {
-          updateBody.sampleFaceThumbnailBase64 = tplSampleFaceThumbnail;
-        } else if (tplSampleFaceThumbnail) {
-          updateBody.sampleFaceThumbnail = tplSampleFaceThumbnail;
-        }
+      setTplUploadStage('Saving template to database...');
 
-        if (tplSampleBefore.startsWith('data:')) {
-          updateBody.sampleBeforeBase64 = tplSampleBefore;
-        } else if (tplSampleBefore) {
-          updateBody.sampleBefore = tplSampleBefore;
-        }
+      const recipePayload = {
+        version: '1.0',
+        inputType: tplInputType,
+        provider: recipeProvider,
+        adapter: resolvedAdapter,
+        model: recipeModel,
+        engine: tplEngine,
+        prompt: recipePrompt.trim(),
+        workflow: recipeWorkflow,
+        aspectRatio: tplAspectRatio,
+        duration: resolvedDuration,
+        drivingVideoUrl: uploadedDrivingVideo || undefined,
+        sampleFaceThumbnail: uploadedSampleFace || undefined,
+        sampleBefore: uploadedSampleBefore || undefined,
+        sampleResult: uploadedSampleResult || undefined,
+        requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined
+      };
 
-        const isNewAfterProvided = tplSampleResultPreview.startsWith('data:') || (editingTemplate && tplSampleResultPreview !== (editingTemplate.sampleResult || editingTemplate.sampleAfter));
-        if (tplSampleResultPreview.startsWith('data:')) {
-          updateBody.sampleResultBase64 = tplSampleResultPreview;
-          // Unconditionally update Cover with newly uploaded AFTER photo
-          updateBody.coverBase64 = tplSampleResultPreview;
-        } else if (tplSampleResultPreview) {
-          updateBody.sampleResult = tplSampleResultPreview;
-          updateBody.sampleAfter = tplSampleResultPreview;
-          if (isNewAfterProvided) {
-            updateBody.cover = tplSampleResultPreview;
-          }
-        }
+      const saveController = new AbortController();
+      const saveTimeoutId = setTimeout(() => saveController.abort(), 60000);
 
-        if (tplCoverVideoPreview.startsWith('data:')) {
-          updateBody.coverVideoBase64 = tplCoverVideoPreview;
-        } else if (tplCoverVideoPreview) {
-          updateBody.coverVideo = tplCoverVideoPreview;
-        }
-        if (tplCoverPreview.startsWith('data:')) {
-          updateBody.coverImageBase64 = tplCoverPreview;
-        } else if (tplCoverPreview) {
-          updateBody.coverImage = tplCoverPreview;
-        }
-
-        if (!isNewAfterProvided) {
-          if (tplCoverPreview.startsWith('data:')) {
-            updateBody.coverBase64 = tplCoverPreview;
-          } else if (tplCoverPreview) {
-            updateBody.cover = tplCoverPreview;
-          } else if (tplSampleResultPreview) {
-            updateBody.cover = tplSampleResultPreview;
-          }
-        }
-
-        if (tplMediaPreview.startsWith('data:')) {
-          updateBody.mediaBase64 = tplMediaPreview;
-        } else if (tplMediaPreview) {
-          updateBody.preview = tplMediaPreview;
-        }
-
-        if (recipeDrivingVideoPreview.startsWith('data:')) {
-          updateBody.drivingVideoBase64 = recipeDrivingVideoPreview;
-        } else if (recipeDrivingVideoUrl.trim()) {
-          updateBody.drivingVideoUrl = recipeDrivingVideoUrl.trim();
-        }
-
-        const res = await fetch(`/api/admin/templates/${editingTemplate.id}`, {
-          method: 'PUT',
-          headers: getAdminHeaders(),
-          body: JSON.stringify(updateBody)
-        });
-
-        const resData = await res.json().catch(() => null);
-        if (res.ok) {
-          if (resData?.savedAsSeparateDraft) {
-            setDraftReadinessNotice({
-              title: 'Original Active Template Preserved · Separate Draft Saved',
-              message:
-                resData.message ||
-                'Published template stays Active untouched. Incomplete edits were saved as a separate Draft.',
-              missingFields: resData?.readiness?.missingFields || [],
-              preservedOriginal: true
-            });
-            showNotification('Published original preserved! Incomplete changes saved separately as Draft.');
-          } else if (resData?.savedAsDraft) {
-            setDraftReadinessNotice({
-              title: 'Saved as Incomplete Draft (Not Published Active)',
-              message: resData.message || 'Complete missing fields below before publishing live.',
-              missingFields: resData?.readiness?.missingFields || []
-            });
-            showNotification('Template updated as Draft (missing readiness fields).');
-          } else {
-            setDraftReadinessNotice(null);
-            showNotification('Template updated successfully!');
-          }
-          await Promise.all([fetchAdminTemplates(), refreshTemplates()]);
-          setSubTab('list');
-          setEditingTemplate(null);
-        } else {
-          const errMsg = resData?.error || (res.status === 403 ? 'Admin authorization failed. Account is not an authorized administrator.' : `Failed to update template (HTTP ${res.status})`);
-          showNotification(errMsg, 'error');
-          if (res.status === 403) {
-            setIsAdminVerified(false);
-          }
-        }
-      } else {
-        // CREATE new (incomplete submissions are safely stored server-side as DRAFT_INCOMPLETE instead of publishing broken live cards)
-        const effectiveCover = tplCoverPreview || tplSampleResultPreview || tplMediaPreview;
-
-        const res = await fetch('/api/admin/templates', {
-          method: 'POST',
-          headers: getAdminHeaders(),
-          body: JSON.stringify({
+      try {
+        if (editingTemplate) {
+          // UPDATE existing
+          const updateBody: any = {
             title: tplTitle.trim(),
-            description: tplDescription.trim() || `Trending ${tplCategory} AI Template`,
+            description: tplDescription.trim(),
             category: tplCategory,
             aspectRatio: tplAspectRatio,
             isFeatured: tplIsFeatured,
@@ -1350,21 +1387,6 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             tags,
             type: tplDetectedType,
             inputType: tplInputType,
-            mediaBase64: tplMediaPreview || effectiveCover || undefined,
-            coverBase64: effectiveCover.startsWith('data:') ? effectiveCover : undefined,
-            cover: !effectiveCover.startsWith('data:') && effectiveCover ? effectiveCover : undefined,
-            coverImageBase64: tplCoverPreview.startsWith('data:') ? tplCoverPreview : undefined,
-            coverImage: !tplCoverPreview.startsWith('data:') && tplCoverPreview ? tplCoverPreview : undefined,
-            coverVideoBase64: tplCoverVideoPreview.startsWith('data:') ? tplCoverVideoPreview : undefined,
-            coverVideo: !tplCoverVideoPreview.startsWith('data:') && tplCoverVideoPreview ? tplCoverVideoPreview : undefined,
-            sampleFaceThumbnailBase64: tplSampleFaceThumbnail.startsWith('data:') ? tplSampleFaceThumbnail : undefined,
-            sampleFaceThumbnail: !tplSampleFaceThumbnail.startsWith('data:') && tplSampleFaceThumbnail ? tplSampleFaceThumbnail : undefined,
-            sampleBeforeBase64: tplSampleBefore.startsWith('data:') ? tplSampleBefore : undefined,
-            sampleBefore: !tplSampleBefore.startsWith('data:') && tplSampleBefore ? tplSampleBefore : undefined,
-            sampleResultBase64: tplSampleResultPreview.startsWith('data:') ? tplSampleResultPreview : undefined,
-            sampleResult: !tplSampleResultPreview.startsWith('data:') && tplSampleResultPreview ? tplSampleResultPreview : undefined,
-            drivingVideoUrl: recipeDrivingVideoUrl.trim() || undefined,
-            drivingVideoBase64: recipeDrivingVideoPreview.startsWith('data:') ? recipeDrivingVideoPreview : undefined,
             provider: recipeProvider,
             adapter: resolvedAdapter,
             workflow: recipeWorkflow,
@@ -1382,47 +1404,202 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
               durationSeconds: resolvedDuration,
               fallbackProviderCostUsd: Number(tplCostUsd) || undefined
             }).providerCostUsd
-          })
-        });
+          };
 
-        const resData = await res.json().catch(() => null);
-        if (res.ok) {
-          if (resData?.savedAsDraft) {
-            setDraftReadinessNotice({
-              title: 'Saved as Draft (Not Published Active)',
-              message:
-                resData.message ||
-                'Required readiness fields are incomplete, so this template was saved safely as an inactive Draft.',
-              missingFields: resData?.readiness?.missingFields || []
-            });
-            showNotification('Saved as Draft (incomplete fields listed in notice).');
-          } else {
-            setDraftReadinessNotice(null);
-            showNotification('Template published live to catalog!');
+          if (uploadedSampleFace) {
+            updateBody.sampleFaceThumbnail = uploadedSampleFace;
           }
-          await Promise.all([fetchAdminTemplates(), refreshTemplates()]);
-          setSubTab('list');
-          setTplTitle('');
-          setTplMediaPreview('');
-          setTplCoverPreview('');
-          setTplSampleResultPreview('');
-          setTplSampleFaceThumbnail('');
-          setTplSampleBefore('');
-          setRecipeDrivingVideoPreview('');
-          setRecipeDrivingVideoUrl('');
-          setImportNotice(null);
+          if (uploadedSampleBefore) {
+            updateBody.sampleBefore = uploadedSampleBefore;
+          }
+
+          const isNewAfterProvided =
+            tplSampleResultPreview.startsWith('data:') ||
+            (editingTemplate && uploadedSampleResult !== (editingTemplate.sampleResult || editingTemplate.sampleAfter));
+          if (uploadedSampleResult) {
+            updateBody.sampleResult = uploadedSampleResult;
+            updateBody.sampleAfter = uploadedSampleResult;
+            if (isNewAfterProvided) {
+              updateBody.cover = uploadedSampleResult;
+            }
+          }
+
+          if (uploadedCoverVideo.startsWith('data:')) {
+            updateBody.coverVideoBase64 = uploadedCoverVideo;
+          } else if (uploadedCoverVideo) {
+            updateBody.coverVideo = uploadedCoverVideo;
+          }
+
+          if (uploadedCoverImage) {
+            updateBody.coverImage = uploadedCoverImage;
+          }
+
+          if (!isNewAfterProvided) {
+            if (uploadedCoverImage) {
+              updateBody.cover = uploadedCoverImage;
+            } else if (uploadedSampleResult) {
+              updateBody.cover = uploadedSampleResult;
+            }
+          }
+
+          if (uploadedMediaPreview) {
+            updateBody.preview = uploadedMediaPreview;
+          }
+
+          if (uploadedDrivingVideo) {
+            updateBody.drivingVideoUrl = uploadedDrivingVideo;
+          }
+
+          const res = await fetch(`/api/admin/templates/${editingTemplate.id}`, {
+            method: 'PUT',
+            headers: getAdminHeaders(),
+            body: JSON.stringify(updateBody),
+            signal: saveController.signal
+          });
+
+          const resData = await res.json().catch(() => null);
+          if (res.ok) {
+            if (resData?.savedAsSeparateDraft) {
+              setDraftReadinessNotice({
+                title: 'Original Active Template Preserved · Separate Draft Saved',
+                message:
+                  resData.message ||
+                  'Published template stays Active untouched. Incomplete edits were saved as a separate Draft.',
+                missingFields: resData?.readiness?.missingFields || [],
+                preservedOriginal: true
+              });
+              showNotification('Published original preserved! Incomplete changes saved separately as Draft.');
+            } else if (resData?.savedAsDraft) {
+              setDraftReadinessNotice({
+                title: 'Saved as Incomplete Draft (Not Published Active)',
+                message: resData.message || 'Complete missing fields below before publishing live.',
+                missingFields: resData?.readiness?.missingFields || []
+              });
+              showNotification('Template updated as Draft (missing readiness fields).');
+            } else {
+              setDraftReadinessNotice(null);
+              showNotification('Template updated successfully!');
+            }
+            await Promise.all([fetchAdminTemplates(), refreshTemplates()]);
+            setSubTab('list');
+            setEditingTemplate(null);
+          } else {
+            const errMsg =
+              resData?.error ||
+              (res.status === 403
+                ? 'Admin authorization failed. Account is not an authorized administrator.'
+                : `Failed to update template (HTTP ${res.status})`);
+            setTplSaveError(errMsg);
+            showNotification(errMsg, 'error');
+            if (res.status === 403) {
+              setIsAdminVerified(false);
+            }
+          }
         } else {
-          const errMsg = resData?.error || (res.status === 403 ? 'Admin authorization failed. Account is not an authorized administrator.' : `Failed to create template (HTTP ${res.status})`);
-          showNotification(errMsg, 'error');
-          if (res.status === 403) {
-            setIsAdminVerified(false);
+          // CREATE new (incomplete submissions are safely stored server-side as DRAFT_INCOMPLETE instead of publishing broken live cards)
+          const effectiveCover = uploadedCoverImage || uploadedSampleResult || uploadedMediaPreview;
+          const createPayload: any = {
+            title: tplTitle.trim(),
+            description: tplDescription.trim() || `Trending ${tplCategory} AI Template`,
+            category: tplCategory,
+            aspectRatio: tplAspectRatio,
+            isFeatured: tplIsFeatured,
+            isActive: tplIsActive,
+            badge: tplBadge || undefined,
+            tags,
+            type: tplDetectedType,
+            inputType: tplInputType,
+            mediaBase64: uploadedMediaPreview || effectiveCover || undefined,
+            cover: effectiveCover || undefined,
+            coverImage: uploadedCoverImage || undefined,
+            ...(uploadedCoverVideo.startsWith('data:')
+              ? { coverVideoBase64: uploadedCoverVideo }
+              : uploadedCoverVideo
+              ? { coverVideo: uploadedCoverVideo }
+              : {}),
+            sampleFaceThumbnail: uploadedSampleFace || undefined,
+            sampleBefore: uploadedSampleBefore || undefined,
+            sampleResult: uploadedSampleResult || undefined,
+            drivingVideoUrl: uploadedDrivingVideo || undefined,
+            provider: recipeProvider,
+            adapter: resolvedAdapter,
+            workflow: recipeWorkflow,
+            model: recipeModel,
+            engine: tplEngine,
+            resolutionLabel: tplResolutionLabel,
+            durationSeconds: resolvedDuration,
+            recipe: recipePayload,
+            requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined,
+            providerCostUsd: resolveAuthoritativeTemplatePricing({
+              modelId: recipeModel,
+              type: tplDetectedType,
+              engine: tplEngine,
+              resolution: (tplResolutionLabel === '480p' || tplResolutionLabel === '720p' || tplResolutionLabel === '1080p' ? tplResolutionLabel : undefined) as any,
+              durationSeconds: resolvedDuration,
+              fallbackProviderCostUsd: Number(tplCostUsd) || undefined
+            }).providerCostUsd
+          };
+
+          const res = await fetch('/api/admin/templates', {
+            method: 'POST',
+            headers: getAdminHeaders(),
+            body: JSON.stringify(createPayload),
+            signal: saveController.signal
+          });
+
+          const resData = await res.json().catch(() => null);
+          if (res.ok) {
+            if (resData?.savedAsDraft) {
+              setDraftReadinessNotice({
+                title: 'Saved as Draft (Not Published Active)',
+                message:
+                  resData.message ||
+                  'Required readiness fields are incomplete, so this template was saved safely as an inactive Draft.',
+                missingFields: resData?.readiness?.missingFields || []
+              });
+              showNotification('Saved as Draft (incomplete fields listed in notice).');
+            } else {
+              setDraftReadinessNotice(null);
+              showNotification('Template published live to catalog!');
+            }
+            await Promise.all([fetchAdminTemplates(), refreshTemplates()]);
+            setSubTab('list');
+            setTplTitle('');
+            setTplMediaPreview('');
+            setTplCoverPreview('');
+            setTplCoverVideoPreview('');
+            setTplSampleResultPreview('');
+            setTplSampleFaceThumbnail('');
+            setTplSampleBefore('');
+            setRecipeDrivingVideoPreview('');
+            setRecipeDrivingVideoUrl('');
+            setImportNotice(null);
+          } else {
+            const errMsg =
+              resData?.error ||
+              (res.status === 403
+                ? 'Admin authorization failed. Account is not an authorized administrator.'
+                : `Failed to create template (HTTP ${res.status})`);
+            setTplSaveError(errMsg);
+            showNotification(errMsg, 'error');
+            if (res.status === 403) {
+              setIsAdminVerified(false);
+            }
           }
         }
+      } finally {
+        clearTimeout(saveTimeoutId);
       }
     } catch (err: any) {
-      showNotification(err.message || 'Network error', 'error');
+      const errMsg =
+        err?.name === 'AbortError'
+          ? 'Template save request timed out after 60s. Please retry.'
+          : err?.message || 'Network error while saving template';
+      setTplSaveError(errMsg);
+      showNotification(errMsg, 'error');
     } finally {
       setIsSubmitting(false);
+      setTplUploadStage(null);
     }
   };
 
@@ -3447,6 +3624,28 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       : 'Pause Customers'}
                   </button>
                 </div>
+
+                {adminCatalogMeta && (adminCatalogMeta.databaseGuardBlocked || adminCatalogMeta.firestoreConnected === false || (adminCatalogMeta.quarantinedCount ?? 0) > 0) && (
+                  <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-rose-100">
+                        {adminCatalogMeta.databaseGuardBlocked
+                          ? 'Firestore Database Guard Blocked'
+                          : adminCatalogMeta.firestoreConnected === false
+                          ? 'Firestore Disconnected (Live Templates Unavailable)'
+                          : `${adminCatalogMeta.quarantinedCount} Template(s) Quarantined`}
+                      </p>
+                      <p className="text-[11px] text-rose-200/80">
+                        {adminCatalogMeta.blockedReason ||
+                          adminCatalogMeta.lastFirestoreError ||
+                          (adminCatalogMeta.quarantinedCount
+                            ? `${adminCatalogMeta.quarantinedCount} template record(s) skipped validation during catalog load.`
+                            : 'Check Firestore target ai-prime-studio / (default) and Admin SDK credentials in System Health.')}
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -5530,6 +5729,24 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   )}
                 </div>
 
+                {/* Inline Upload Stage & Error Feedback */}
+                {tplUploadStage && (
+                  <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-amber-400" />
+                    <span className="font-semibold">{tplUploadStage}</span>
+                  </div>
+                )}
+
+                {tplSaveError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                    <div className="flex-1 min-w-0">
+                      <span className="font-bold block text-white">Template Save Error</span>
+                      <span className="text-[11px] leading-snug block">{tplSaveError}</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Submit Button */}
                 <button
                   type="submit"
@@ -5541,7 +5758,13 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   ) : (
                     <Check className="w-4 h-4" />
                   )}
-                  <span>{subTab === 'edit' ? 'Save Changes' : 'Publish Template to Live App'}</span>
+                  <span>
+                    {tplUploadStage
+                      ? tplUploadStage
+                      : subTab === 'edit'
+                      ? 'Save Changes'
+                      : 'Publish Template to Live App'}
+                  </span>
                 </button>
               </form>
             )}

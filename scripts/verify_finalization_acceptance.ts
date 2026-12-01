@@ -565,6 +565,312 @@ async function runAcceptanceSuite() {
         restrictedSubs.length > 0,
       'F7.1 CORS drops x-user-id/x-admin-key; DELETE /api/auth/account removes user & private media while retaining payment/mandate audit trail'
     );
+
+    console.log('\n=== ACCEPTANCE SUITE 8: BINARY ADMIN UPLOAD, SYNTHWAVE MATRIX, PUBLIC FACESWAP FILTER & ZERO PENDING UI ===');
+
+    // F8.1 Raw binary /api/admin/upload-media + deduplicated /api/admin/templates + early 404 PUT
+    const tinyPngRawBuf = Buffer.from(TINY_PNG_BASE64.split(',')[1], 'base64');
+    const binUploadRes = await fetch(
+      `${baseUrl}/api/admin/upload-media?filename=test_after.png&mimeType=image%2Fpng`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': 'test_after.png',
+          'X-Mime-Type': 'image/png',
+          Authorization: `Bearer ${sessAdmin.token}`
+        },
+        body: tinyPngRawBuf
+      }
+    );
+    const binUploadJson = await binUploadRes.json();
+    if (binUploadJson?.fileId) {
+      const fMeta = await mediaStorage.getMetadata(binUploadJson.fileId);
+      if (fMeta?.filePath) savedFilesToCleanup.push(fMeta.filePath);
+    }
+    const dedupTplRes = await fetch(`${baseUrl}/api/admin/templates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessAdmin.token}` },
+      body: JSON.stringify({
+        title: 'Dedup Binary Upload Template',
+        type: 'photo',
+        category: 'Trending',
+        engine: 'AI_GENERATION',
+        provider: 'gemini',
+        model: 'gemini-3.1-flash-lite-image',
+        workflow: 'PHOTO_GENERATION',
+        mediaBase64: TINY_PNG_BASE64,
+        coverBase64: TINY_PNG_BASE64,
+        coverImageBase64: TINY_PNG_BASE64,
+        sampleResultBase64: TINY_PNG_BASE64,
+        isActive: true,
+        recipe: {
+          version: '1.0',
+          inputType: 'IMAGE_ONLY',
+          prompt: 'Editorial golden portrait studio style',
+          sampleResult: TINY_PNG_BASE64
+        }
+      })
+    });
+    const dedupTplJson = await dedupTplRes.json();
+    const put404Res = await fetch(`${baseUrl}/api/admin/templates/non_existent_tpl_id_404`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessAdmin.token}` },
+      body: JSON.stringify({ title: 'Should Fail 404 First', sampleResultBase64: TINY_PNG_BASE64 })
+    });
+    assert(
+      binUploadRes.status === 200 &&
+        binUploadJson.success === true &&
+        Boolean(binUploadJson.url) &&
+        dedupTplRes.status === 200 &&
+        dedupTplJson.success === true &&
+        dedupTplJson.template?.cover === dedupTplJson.template?.sampleResult &&
+        !String(dedupTplJson.template?.recipe?.sampleResult || '').startsWith('data:') &&
+        put404Res.status === 404,
+      'F8.1 Binary /api/admin/upload-media succeeds, identical data URIs deduplicate across roles, and PUT returns 404 before uploads'
+    );
+
+    // F8.2 Synthwave-v2 readiness matrix alignment
+    const { SEED_TEMPLATES } = await import('../src/data/templatesData.ts');
+    const synthSeedTpl = SEED_TEMPLATES.find((t) => t.id === 'tpl_cyber_synthwave_horizon')!;
+    await testDb.addTemplate({ ...synthSeedTpl, isActive: true });
+    const matrixRes = await fetch(`${baseUrl}/api/admin/readiness/matrix`, {
+      headers: { Authorization: `Bearer ${sessAdmin.token}` }
+    });
+    const matrixJson = await matrixRes.json();
+    const synthItem = Array.isArray(matrixJson?.items)
+      ? matrixJson.items.find((i: any) => i.id === 'tpl_cyber_synthwave_horizon')
+      : null;
+    assert(
+      matrixRes.status === 200 &&
+        Boolean(synthItem) &&
+        synthItem.provider === 'smart_template' &&
+        synthItem.adapter === 'smartCanvas' &&
+        synthItem.model === 'smart_canvas_ffmpeg' &&
+        synthItem.billingStatus === 'FREE_LOCAL' &&
+        synthItem.finalStatus === 'READY_CONFIG',
+      `F8.2 tpl_cyber_synthwave_horizon aligns cleanly in readiness matrix (provider=${synthItem?.provider}, adapter=${synthItem?.adapter}, status=${synthItem?.finalStatus})`
+    );
+
+    // F8.3 Public /api/faceswap/scenes excludes image-only scenes while Admin retains them
+    for (const s of SEED_FACE_SWAP_SCENES) {
+      await testDb.createFaceSwapScene({ ...s, isActive: true, status: 'published' });
+    }
+    const pubScenesRes = await fetch(`${baseUrl}/api/faceswap/scenes`);
+    const pubScenesJson = await pubScenesRes.json();
+    const admScenesRes = await fetch(`${baseUrl}/api/admin/faceswap/scenes`, {
+      headers: { Authorization: `Bearer ${sessAdmin.token}` }
+    });
+    const admScenesJson = await admScenesRes.json();
+    const pubIds = new Set((pubScenesJson.scenes || []).map((s: any) => s.id));
+    const admIds = new Set((admScenesJson.scenes || []).map((s: any) => s.id));
+    assert(
+      pubScenesRes.status === 200 &&
+        !pubIds.has('fsv_cyber_blade') &&
+        !pubIds.has('fsv_royal_maharaja') &&
+        !pubIds.has('fsv_sunset_yacht') &&
+        admIds.has('fsv_cyber_blade') &&
+        admIds.has('fsv_royal_maharaja') &&
+        admIds.has('fsv_sunset_yacht'),
+      'F8.3 Public /api/faceswap/scenes excludes non-MP4 image-only scenes while Admin keeps them visible for repair'
+    );
+
+    // F8.4 Static UI guard: zero customer Pending text in TemplateDetailModal / FaceSwapModal
+    const detailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf-8');
+    const faceSwapSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/FaceSwapModal.tsx'), 'utf-8');
+    assert(
+      !detailSrc.includes('Resolution verification pending (जाँच लंबित)') &&
+        !detailSrc.includes('Duration verification pending (जाँच लंबित)') &&
+        !detailSrc.includes("'Quote Pending'") &&
+        !faceSwapSrc.includes(": 'Pending'") &&
+        detailSrc.includes("isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable'"),
+      'F8.4 Customer UI removes all Resolution/Duration/Quote Pending states while keeping Admin-only guard'
+    );
+
+    // =========================================================================
+    // SUITE 9: RECIPE FIRESTORE ENTITY HEALING & CANONICAL FIREBASE ALIGNMENT
+    // =========================================================================
+    const {
+      assertValidFirestoreEntity,
+      evaluateDatabaseLock,
+      normalizeTemplateRecipeForFirestore,
+      CANONICAL_PROJECT_ID
+    } = await import('../src/services/db/database.ts');
+
+    // F9.1 Money Rich Look photo template save + dirty recipe normalization + PUT healing
+    let nestedArrayRejected = false;
+    try {
+      assertValidFirestoreEntity({ id: 'bad', recipe: { nestedBad: [['a', 'b']] } });
+    } catch (e: any) {
+      nestedArrayRejected = String(e?.message || '').includes('Property recipe contains an invalid nested entity');
+    }
+
+    const directNorm = normalizeTemplateRecipeForFirestore({
+      prompt: 'Luxury billionaire golden hour penthouse money rich look',
+      settings: {
+        badNaN: Number.NaN,
+        badInf: Number.POSITIVE_INFINITY,
+        badUndef: undefined,
+        '': 'emptyKey',
+        __reserved__: 'reservedKey',
+        okNum: 0.9
+      }
+    } as any) as any;
+
+    const moneyRichPostRes = await fetch(`${baseUrl}/api/admin/templates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessAdmin.token}` },
+      body: JSON.stringify({
+        id: 'tpl_money_rich_look_test',
+        title: 'Money Rich Look',
+        type: 'photo',
+        category: 'Luxury',
+        engine: 'AI_GENERATION',
+        provider: 'gemini',
+        model: 'gemini-3.1-flash-lite-image',
+        workflow: 'PHOTO_GENERATION',
+        sampleResultBase64: TINY_PNG_BASE64,
+        isActive: true,
+        recipe: {
+          version: '1.0',
+          inputType: 'IMAGE_ONLY',
+          provider: 'gemini',
+          model: 'gemini-3.1-flash-lite-image',
+          engine: 'AI_GENERATION',
+          prompt: 'Luxury billionaire golden hour penthouse money rich editorial portrait',
+          referenceAssets: [TINY_PNG_BASE64, ['nested_bad_array_value'], ''] as any,
+          requiredInputs: [
+            { id: 'user_face', label: 'Upload Your Face', type: 'image', isRequired: true }
+          ],
+          settings: {
+            styleWeight: 0.9,
+            '': 'emptyKeyMustBeStripped',
+            __reserved__: 'reservedKeyMustBeStripped'
+          }
+        }
+      })
+    });
+    const moneyRichPostJson = await moneyRichPostRes.json();
+
+    // Verify editing & healing via PUT also preserves recipe as plain object without nested-entity error
+    const moneyRichPutRes = await fetch(`${baseUrl}/api/admin/templates/tpl_money_rich_look_test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessAdmin.token}` },
+      body: JSON.stringify({
+        title: 'Money Rich Look (Edited)',
+        recipe: {
+          prompt: 'Updated luxury billionaire penthouse editorial look',
+          referenceAssets: [TINY_PNG_BASE64, ['extra_nested']],
+          settings: { contrast: 1.1, '': 'badEmpty', __internal__: 'badReserved' }
+        }
+      })
+    });
+    const moneyRichPutJson = await moneyRichPutRes.json();
+
+    const storedMoneyDoc = await fsMock.collection('templates').doc('tpl_money_rich_look_test').get();
+    const storedMoneyData = storedMoneyDoc.data() as any;
+
+    assert(
+      nestedArrayRejected &&
+        directNorm?.settings?.okNum === 0.9 &&
+        !('badNaN' in (directNorm?.settings || {})) &&
+        !('badInf' in (directNorm?.settings || {})) &&
+        !('badUndef' in (directNorm?.settings || {})) &&
+        !('' in (directNorm?.settings || {})) &&
+        !('__reserved__' in (directNorm?.settings || {})) &&
+        moneyRichPostRes.status === 200 &&
+        moneyRichPostJson.success === true &&
+        moneyRichPutRes.status === 200 &&
+        moneyRichPutJson.success === true &&
+        storedMoneyDoc.exists &&
+        typeof storedMoneyData.recipe === 'object' &&
+        storedMoneyData.recipe !== null &&
+        !Array.isArray(storedMoneyData.recipe) &&
+        Array.isArray(storedMoneyData.recipe.referenceAssets) &&
+        storedMoneyData.recipe.referenceAssets.every((u: string) => !u.startsWith('data:')) &&
+        storedMoneyData.recipe.prompt === 'Updated luxury billionaire penthouse editorial look' &&
+        storedMoneyData.recipe.settings?.contrast === 1.1 &&
+        !('' in (storedMoneyData.recipe.settings || {})) &&
+        !('__internal__' in (storedMoneyData.recipe.settings || {})),
+      'F9.1 Money Rich Look photo template saves & edits cleanly in Firestore with plain object recipe (never JSON-stringified) and dirty nested entities healed'
+    );
+
+    // F9.2 Simulated cold-reload preserves BOTH Photo ("Money Rich Look") and Video templates
+    const coldReloadDbPath = path.resolve(process.cwd(), '.data', `verify_cold_reload_${Date.now()}.json`);
+    const reloadedDb = new ProductionDatabase(coldReloadDbPath, { firestoreOverride: fsMock, persistToDisk: false });
+    await reloadedDb.readyPromise;
+    await reloadedDb.loadAuthoritativeFromFirestore();
+    const reloadedTemplates = reloadedDb.getAllTemplatesAdmin();
+    const reloadedMoneyRich = reloadedTemplates.find((t) => t.id === 'tpl_money_rich_look_test');
+    const reloadedSynth = reloadedTemplates.find((t) => t.id === 'tpl_cyber_synthwave_horizon');
+    assert(
+      Boolean(reloadedMoneyRich) &&
+        reloadedMoneyRich?.type === 'photo' &&
+        typeof reloadedMoneyRich?.recipe === 'object' &&
+        Boolean(reloadedSynth) &&
+        reloadedSynth?.type === 'video',
+      'F9.2 Cold-reload from authoritative Firestore preserves both Photo (Money Rich Look) and Video templates cleanly'
+    );
+
+    // F9.3 Canonical Firebase/Firestore lock + admin health-check probe + auth project mismatch rejection
+    const cfgRaw = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf-8'));
+    const lockNamedDb = evaluateDatabaseLock({
+      configuredProjectId: CANONICAL_PROJECT_ID,
+      configuredDatabaseId: '(default)',
+      envDatabaseOverride: 'ai-prime-studio-db'
+    });
+    const lockWrongProj = evaluateDatabaseLock({
+      configuredProjectId: 'gen-lang-client-0525281130',
+      configuredDatabaseId: '(default)',
+      envDatabaseOverride: ''
+    });
+
+    const healthCheckRes = await fetch(`${baseUrl}/api/admin/health-check`, {
+      headers: { Authorization: `Bearer ${sessAdmin.token}` }
+    });
+    const healthCheckJson = await healthCheckRes.json();
+
+    const adminTplMetaRes = await fetch(`${baseUrl}/api/admin/templates`, {
+      headers: { Authorization: `Bearer ${sessAdmin.token}` }
+    });
+    const adminTplMetaJson = await adminTplMetaRes.json();
+
+    // Temporarily test real project mismatch detection in /api/auth/firebase-session
+    const fakeHeader = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const fakePayload = Buffer.from(
+      JSON.stringify({
+        aud: 'gen-lang-client-0525281130',
+        iss: 'https://securetoken.google.com/gen-lang-client-0525281130',
+        sub: 'wrong_proj_user'
+      })
+    ).toString('base64url');
+    const mismatchJwt = `${fakeHeader}.${fakePayload}.fakesig`;
+    __setServerTestDeps({ verifyFirebaseToken: null });
+    const mismatchAuthRes = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: mismatchJwt })
+    });
+    const mismatchAuthJson = await mismatchAuthRes.json();
+
+    assert(
+      cfgRaw.projectId === 'ai-prime-studio' &&
+        cfgRaw.messagingSenderId === '855598524398' &&
+        cfgRaw.firestoreDatabaseId === '(default)' &&
+        lockNamedDb.blocked === true &&
+        lockWrongProj.blocked === true &&
+        healthCheckRes.status === 200 &&
+        healthCheckJson.clientFirebase?.projectId === 'ai-prime-studio' &&
+        healthCheckJson.clientFirebase?.firestoreDatabaseId === '(default)' &&
+        typeof healthCheckJson.liveFirestoreProbe?.ok === 'boolean' &&
+        typeof healthCheckJson.catalogBreakdown?.photoTemplatesCount === 'number' &&
+        typeof healthCheckJson.catalogBreakdown?.videoTemplatesCount === 'number' &&
+        adminTplMetaJson.catalogMeta?.firestoreConnected === true &&
+        mismatchAuthRes.status === 401 &&
+        mismatchAuthJson.code === 'AUTH_PROJECT_MISMATCH' &&
+        mismatchAuthJson.expectedProjectId === 'ai-prime-studio',
+      'F9.3 Canonical ai-prime-studio/(default) lock, admin health-check live probe & photo/video counts, catalogMeta, and AUTH_PROJECT_MISMATCH verified'
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     for (const fp of savedFilesToCleanup) {

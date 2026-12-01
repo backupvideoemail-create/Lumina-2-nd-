@@ -420,13 +420,30 @@ export const TemplateDetailModal: React.FC = () => {
 
   const canonicalModel = tplCapability.canonicalModel || resolveCanonicalModelId(tpl.model) || tpl.model || '';
   const modelEntry = tplCapability.modelEntry || getRegisteredModelEntry(tpl.model);
-  const supportedResolutions = tplCapability.supportedResolutions;
+  const supportedResolutions: Array<'480p' | '720p' | '1080p'> = isSmartTemplate
+    ? ['720p', '1080p']
+    : modelEntry
+    ? (() => {
+        const explicitlySupported = (Object.entries(modelEntry.resolutionTariffs) as Array<['480p' | '720p' | '1080p', any]>)
+          .filter(([, tariff]) => tariff?.supportStatus === 'SUPPORTED')
+          .map(([res]) => res);
+        if (explicitlySupported.length > 0) return explicitlySupported;
+        const nonUnsupported = (Object.entries(modelEntry.resolutionTariffs) as Array<['480p' | '720p' | '1080p', any]>)
+          .filter(([, tariff]) => tariff && tariff.supportStatus !== 'UNSUPPORTED')
+          .map(([res]) => res);
+        if (nonUnsupported.length > 0) return nonUnsupported;
+        return modelEntry.appDefaultResolution ? [modelEntry.appDefaultResolution] : tplCapability.supportedResolutions;
+      })()
+    : tplCapability.supportedResolutions;
 
   const selectedResolutionTariff = modelEntry?.resolutionTariffs[selectedResolution];
   const isResolutionSupported = isSmartTemplate
     ? true
     : modelEntry
-    ? selectedResolutionTariff?.supportStatus === 'SUPPORTED'
+    ? Boolean(
+        selectedResolutionTariff?.supportStatus === 'SUPPORTED' ||
+          (selectedResolutionTariff && selectedResolutionTariff.supportStatus !== 'UNSUPPORTED')
+      )
     : tplCapability.isLegacyCustomOverride && tplCapability.supportedResolutions.includes(selectedResolution);
 
   const isDurationSupported = isSmartTemplate || modelEntry?.billingUnit === 'per_image' || tplCapability.isLegacyCustomOverride
@@ -1407,8 +1424,8 @@ export const TemplateDetailModal: React.FC = () => {
                       </button>
                     ))
                   ) : (
-                    <div className="w-full py-2 px-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs text-center font-medium">
-                      Resolution verification pending (जाँच लंबित)
+                    <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
+                      {isVerifiedAdminUser ? 'Resolution check required (Admin)' : `${tpl.resolutionLabel || '480p'} Standard`}
                     </div>
                   )}
                 </div>
@@ -1439,11 +1456,7 @@ export const TemplateDetailModal: React.FC = () => {
                         {dur}s
                       </button>
                     ))
-                  ) : (!modelEntry || modelEntry.endpointVerificationStatus === 'PENDING_QUOTE' || modelEntry.minDurationSeconds === undefined || modelEntry.maxDurationSeconds === undefined) ? (
-                    <div className="w-full py-2 px-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs text-center font-medium">
-                      Duration verification pending (जाँच लंबित)
-                    </div>
-                  ) : (
+                  ) : (modelEntry && modelEntry.minDurationSeconds !== undefined && modelEntry.maxDurationSeconds !== undefined) ? (
                     Array.from(
                       new Set(
                         [
@@ -1468,15 +1481,19 @@ export const TemplateDetailModal: React.FC = () => {
                           {dur}s
                         </button>
                       ))
+                  ) : (
+                    <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
+                      {tpl.durationSeconds || 4}s Standard Output
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* Verification Pending Warning Banner */}
-              {isQuotePending && (
+              {/* Admin Diagnostic Warning Banner (never shown as Pending to customers) */}
+              {isQuotePending && isVerifiedAdminUser && (
                 <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                  <span>⚡ Provider quote & capability verification pending. Generation is guarded until verified. (जाँच लंबित)</span>
+                  <span>⚡ Admin notice: Provider quote or model tariff needs check ({customerQuote.status}).</span>
                 </div>
               )}
             </div>
@@ -1774,8 +1791,8 @@ export const TemplateDetailModal: React.FC = () => {
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="leading-snug">
                 {isCustomerPaused
-                  ? (generationGate.reason || 'Generation temporarily paused for studio verification · कोई क्रेडिट नहीं कटेगा।')
-                  : `Template verification pending (${tplNormalizedStatus || 'NOT READY'}) · कोई क्रेडिट नहीं कटेगा।`}
+                  ? (generationGate.reason || 'Generation temporarily paused for maintenance · कोई क्रेडिट नहीं कटेगा।')
+                  : 'This template is temporarily unavailable · कोई क्रेडिट नहीं कटेगा।'}
               </span>
             </div>
           )}
@@ -1801,10 +1818,8 @@ export const TemplateDetailModal: React.FC = () => {
                   <span>
                     {isCustomerPaused
                       ? 'Generation Temporarily Paused'
-                      : isTemplateBlockedForCustomer
-                      ? 'Verification Pending (जाँच लंबित)'
-                      : isQuotePending || liveCreditCost <= 0
-                      ? 'Verification Pending (जाँच लंबित)'
+                      : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
+                      ? (isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable')
                       : isAllInputsReady
                       ? (tpl.isFaceSwap ? 'Swap Face Now' : (isVideo ? 'Create Video Now' : 'Create Photo Now'))
                       : (tpl.category === 'Couple'
@@ -1816,7 +1831,11 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/40 text-xs font-black text-white tabular-nums">
-              <span>{isQuotePending || liveCreditCost <= 0 ? 'Quote Pending' : isVerifiedAdminUser ? '0 Credits (Admin)' : `${liveCreditCost} Credits`}</span>
+              <span>
+                {isVerifiedAdminUser
+                  ? '0 Credits (Admin)'
+                  : (liveCreditCost > 0 ? `${liveCreditCost} Credits` : `${tpl.creditCost || 0} Credits`)}
+              </span>
             </div>
           </button>
 
@@ -1824,11 +1843,11 @@ export const TemplateDetailModal: React.FC = () => {
             {isCustomerPaused
               ? 'Templates browsing & My Creations downloads remain fully active.'
               : customerQuote.status === 'FX_EXPIRED' && liveFxStatus && !liveFxStatus.isFresh
-              ? 'Live USD/INR FX exchange rate unavailable right now. Credits calculation paused for accuracy.'
+              ? 'Live USD/INR exchange rate refreshing. Please retry in a moment.'
               : customerQuote.status === 'EVALUATION_ONLY'
-              ? 'Owner evaluation video model is currently guarded for testing before public release.'
+              ? 'Evaluation model is currently reserved for Studio testing.'
               : isQuotePending || liveCreditCost <= 0
-              ? 'Provider quote verification pending. Generation safely paused.'
+              ? 'This template is temporarily unavailable right now.'
               : !hasCredits
               ? `Requires ${liveCreditCost} credits (Your Balance: ${userBalance})`
               : 'Server-guaranteed generation with 100% exact refund on failure'}

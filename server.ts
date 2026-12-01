@@ -37,6 +37,7 @@ import {
   getRegisteredModelEntry,
   resolveTemplateCapability,
   evaluateHiggsfieldTestCostPreflight,
+  getConfiguredHiggsfieldAccountRateOverride,
   MODEL_REGISTRY
 } from './src/services/pricing/pricingService.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
@@ -68,6 +69,8 @@ import {
   enforceRuntimeDatabaseLock,
   refreshRuntimeGcpMetadata,
   isSubscriptionEntitled,
+  normalizeTemplateRecipeForFirestore,
+  CANONICAL_PROJECT_ID,
   CANONICAL_PROJECT_NAME,
   CANONICAL_PROJECT_NUMBER
 } from './src/services/db/database.ts';
@@ -317,6 +320,10 @@ function getSanitizedPlatformAndSyncReport() {
   const adminActiveCount = allAdminTemplates.filter((t) => t.isActive !== false).length;
   const adminInactiveCount = allAdminTemplates.filter((t) => t.isActive === false).length;
   const publicActiveCount = publicTemplates.length;
+  const photoTemplatesCount = allAdminTemplates.filter((t) => t.type === 'photo').length;
+  const videoTemplatesCount = allAdminTemplates.filter((t) => t.type === 'video').length;
+  const activePhotoTemplatesCount = publicTemplates.filter((t) => t.type === 'photo').length;
+  const activeVideoTemplatesCount = publicTemplates.filter((t) => t.type === 'video').length;
   const catalogRevision = prodDb.getCatalogRevision();
   const lastSyncAt = prodDb.getLastCatalogSyncAt();
 
@@ -342,6 +349,10 @@ function getSanitizedPlatformAndSyncReport() {
       adminTotalTemplatesCount: allAdminTemplates.length,
       adminActiveTemplatesCount: adminActiveCount,
       adminInactiveTemplatesCount: adminInactiveCount,
+      photoTemplatesCount,
+      videoTemplatesCount,
+      activePhotoTemplatesCount,
+      activeVideoTemplatesCount,
       deletedTombstonesCount: tombstoneCount,
       quarantinedTemplatesCount: prodDb.getQuarantinedTemplatesCount(),
       catalogRevision,
@@ -592,7 +603,7 @@ app.use('/api', async (req, _res, next) => {
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-None-Match');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-None-Match, X-Filename, X-Mime-Type');
   res.header('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, ETag');
   res.header('Cross-Origin-Resource-Policy', 'cross-origin');
   if (req.method === 'OPTIONS') {
@@ -1099,6 +1110,24 @@ app.post('/api/media/upload', requireAuth, rateLimit(60000, 30), async (req, res
  * Genuinely verifies Firebase ID Tokens server-side using Google's Identity Toolkit API.
  * Guarantees that neither Google Sign-In nor Phone OTP identities can be forged by the client.
  */
+function inspectJwtProjectMismatch(idToken: string): {
+  mismatch: boolean;
+  tokenAud: string | null;
+  tokenIss: string | null;
+} {
+  try {
+    const parts = typeof idToken === 'string' ? idToken.split('.') : [];
+    if (parts.length !== 3) return { mismatch: false, tokenAud: null, tokenIss: null };
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
+    const tokenAud = typeof payload?.aud === 'string' ? payload.aud.trim() : null;
+    const tokenIss = typeof payload?.iss === 'string' ? payload.iss.trim() : null;
+    const mismatch = Boolean(tokenAud && tokenAud !== CANONICAL_PROJECT_ID);
+    return { mismatch, tokenAud, tokenIss };
+  } catch {
+    return { mismatch: false, tokenAud: null, tokenIss: null };
+  }
+}
+
 async function verifyFirebaseToken(idToken: string): Promise<{
   uid: string;
   email?: string;
@@ -1121,6 +1150,12 @@ async function verifyFirebaseToken(idToken: string): Promise<{
       const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
       decodedProviderFromJwt = payload?.firebase?.sign_in_provider;
       console.log(`[Firebase Token Audit] aud: "${payload.aud}", iss: "${payload.iss}", provider: "${decodedProviderFromJwt || 'unknown'}"`);
+      if (payload?.aud && String(payload.aud).trim() !== CANONICAL_PROJECT_ID) {
+        console.error(
+          `[Firebase Token Verification] Project mismatch: token aud="${payload.aud}" !== canonical "${CANONICAL_PROJECT_ID}". Rejecting.`
+        );
+        return null;
+      }
     }
   } catch {}
 
@@ -1204,22 +1239,31 @@ app.post('/api/auth/firebase-session', rateLimit(60000, 20), async (req, res) =>
 
     const verified = await verifyFirebaseToken(idToken);
     if (!verified || !verified.uid) {
+      const jwtAudit = !testVerifyFirebaseTokenOverride ? inspectJwtProjectMismatch(idToken) : { mismatch: false, tokenAud: null, tokenIss: null };
+      const errorCode = jwtAudit.mismatch ? 'AUTH_PROJECT_MISMATCH' : 'AUTH_TOKEN_INVALID';
+      const errorMsg = jwtAudit.mismatch
+        ? `Firebase project mismatch: token audience "${jwtAudit.tokenAud}" does not match canonical "${CANONICAL_PROJECT_ID}".`
+        : 'Invalid, forged, or expired Firebase ID token. Cryptographic server verification failed.';
       emitCloudMonitoringEvent(
         'AUTH_LOGIN_FAILURE',
         'WARNING',
-        'Firebase ID token cryptographic verification failed during sign-in',
+        jwtAudit.mismatch
+          ? `Firebase ID token rejected due to project mismatch (${jwtAudit.tokenAud} != ${CANONICAL_PROJECT_ID})`
+          : 'Firebase ID token cryptographic verification failed during sign-in',
         {
           source: 'auth_session',
           errorStage: 'firebase_token_verification',
-          errorCode: 'AUTH_TOKEN_INVALID',
+          errorCode,
           httpStatus: 401,
           endpoint: '/api/auth/firebase-session',
           correlationId
         }
       );
       return res.status(401).json({
-        error: 'Invalid, forged, or expired Firebase ID token. Cryptographic server verification failed.',
-        code: 'AUTH_TOKEN_INVALID',
+        error: errorMsg,
+        code: errorCode,
+        expectedProjectId: CANONICAL_PROJECT_ID,
+        ...(jwtAudit.mismatch ? { tokenProjectId: jwtAudit.tokenAud } : {}),
         correlationId
       });
     }
@@ -1713,6 +1757,39 @@ app.get('/api/admin/health-check', requireAdmin, async (req, res) => {
     : adminInitialized
     ? (adminFirestoreDb.databaseId || (adminFirestoreDb as any)._databaseId?.database || '(default)')
     : null;
+
+  let liveFirestoreProbe: {
+    ok: boolean;
+    latencyMs: number | null;
+    error: string | null;
+    mode: 'LIVE_READ_OK' | 'ISOLATED_TEST' | 'BLOCKED' | 'DISCONNECTED' | 'PROBE_FAILED';
+  };
+  if (guard.blocked) {
+    liveFirestoreProbe = { ok: false, latencyMs: null, error: guard.blockedReason, mode: 'BLOCKED' };
+  } else if (isIsolatedTestEnv) {
+    liveFirestoreProbe = { ok: true, latencyMs: 0, error: null, mode: 'ISOLATED_TEST' };
+  } else if (!adminFirestoreDb) {
+    liveFirestoreProbe = { ok: false, latencyMs: null, error: guard.lastFirestoreError || 'adminFirestoreDb is null', mode: 'DISCONNECTED' };
+  } else {
+    const probeStart = Date.now();
+    try {
+      await adminFirestoreDb.collection('templates').limit(1).get();
+      liveFirestoreProbe = {
+        ok: true,
+        latencyMs: Date.now() - probeStart,
+        error: null,
+        mode: 'LIVE_READ_OK'
+      };
+    } catch (probeErr: any) {
+      liveFirestoreProbe = {
+        ok: false,
+        latencyMs: Date.now() - probeStart,
+        error: sanitizeMonitoringString(probeErr?.message || 'Firestore read probe failed'),
+        mode: 'PROBE_FAILED'
+      };
+    }
+  }
+
   const platformReport = getSanitizedPlatformAndSyncReport();
 
   res.json({
@@ -1738,11 +1815,17 @@ app.get('/api/admin/health-check', requireAdmin, async (req, res) => {
     },
     adminSdk: {
       initialized: adminInitialized,
+      authInitialized: guard.adminAuthInitialized || Boolean(adminAuthInstance),
       projectId: resolvedAdminProjectId,
       databaseId: resolvedAdminDbId,
+      connectionSource: guard.connectionSource,
+      serviceAccountKeyPresent: guard.serviceAccountKeyPresent,
+      serviceAccountProjectMatch: guard.serviceAccountProjectMatch,
+      lastFirestoreError: guard.lastFirestoreError,
       blocked: guard.blocked,
       blockedReason: guard.blockedReason
     },
+    liveFirestoreProbe,
     firestoreMode: guard.blocked
       ? 'CRITICAL_BLOCKED'
       : isIsolatedTestEnv
@@ -2333,100 +2416,102 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
     const finalDescription = description || `Trending ${category || 'Creative'} AI Template`;
     const targetTemplateId = (body.id && String(body.id).trim()) || `tpl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const uploadedAssetMeta: Array<{ key: string; filename: string; publicUrl: string }> = [];
+    const savedByHash = new Map<string, string>();
 
-    const isReusableUrl = (val: unknown): val is string =>
+    const isReusableUrl = (val: unknown): boolean =>
       typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('/api/media/'));
+
+    const saveOrReuseDataPayload = async (
+      payload: unknown,
+      prefix: string,
+      filename: string,
+      normalizeVideo: boolean = false
+    ): Promise<string | undefined> => {
+      if (typeof payload !== 'string') return undefined;
+      const trimmed = payload.trim();
+      if (!trimmed) return undefined;
+      if (isReusableUrl(trimmed)) return trimmed;
+      if (!trimmed.startsWith('data:')) {
+        const stored = await mediaStorage.saveMedia(trimmed, prefix, filename, undefined, true);
+        if (stored.r2Key) uploadedAssetMeta.push({ key: stored.r2Key, filename: stored.fileId, publicUrl: stored.publicUrl });
+        return stored.publicUrl;
+      }
+      const hashKey = crypto.createHash('sha256').update(trimmed).digest('hex');
+      const existingUrl = savedByHash.get(hashKey);
+      if (existingUrl) return existingUrl;
+      const effectivePayload =
+        normalizeVideo && trimmed.startsWith('data:video/')
+          ? await normalizeFutureVideoDataUriIfNeeded(trimmed)
+          : trimmed;
+      const stored = await mediaStorage.saveMedia(effectivePayload, prefix, filename, undefined, true);
+      savedByHash.set(hashKey, stored.publicUrl);
+      if (stored.r2Key) uploadedAssetMeta.push({ key: stored.r2Key, filename: stored.fileId, publicUrl: stored.publicUrl });
+      return stored.publicUrl;
+    };
+
+    const sanitizeRecipeAssetUrl = (val: unknown, fallback?: string): string | undefined => {
+      if (typeof val !== 'string') return fallback;
+      const trimmed = val.trim();
+      if (!trimmed) return fallback;
+      if (isReusableUrl(trimmed)) return trimmed;
+      if (trimmed.startsWith('data:')) {
+        const hashKey = crypto.createHash('sha256').update(trimmed).digest('hex');
+        return savedByHash.get(hashKey) || fallback;
+      }
+      return trimmed;
+    };
 
     // 1. Process AFTER / SAMPLE RESULT (Primary visual target reference)
     const effectiveSampleResultInput = sampleResultBase64 || sampleAfterBase64 || inputSampleResult || inputSampleAfter;
-    let sampleResultUrl: string | undefined = undefined;
-    if (effectiveSampleResultInput) {
-      if (isReusableUrl(effectiveSampleResultInput)) {
-        sampleResultUrl = effectiveSampleResultInput;
-      } else {
-        const storedSample = await mediaStorage.saveMedia(effectiveSampleResultInput, 'tpl_sample', `${targetTemplateId}_sample`, undefined, true);
-        sampleResultUrl = storedSample.publicUrl;
-        if (storedSample.r2Key) uploadedAssetMeta.push({ key: storedSample.r2Key, filename: storedSample.fileId, publicUrl: storedSample.publicUrl });
-      }
-    }
+    const sampleResultUrl: string | undefined = await saveOrReuseDataPayload(
+      effectiveSampleResultInput,
+      'tpl_sample',
+      `${targetTemplateId}_sample`
+    );
 
     // 2. Process FACE THUMBNAIL (Display-only example face thumbnail)
-    let sampleFaceThumbnailUrl: string | undefined = isReusableUrl(inputSampleFaceThumbnail) ? inputSampleFaceThumbnail : undefined;
-    if (sampleFaceThumbnailBase64) {
-      if (isReusableUrl(sampleFaceThumbnailBase64)) {
-        sampleFaceThumbnailUrl = sampleFaceThumbnailBase64;
-      } else {
-        const storedFace = await mediaStorage.saveMedia(sampleFaceThumbnailBase64, 'tpl_face', `${targetTemplateId}_face`, undefined, true);
-        sampleFaceThumbnailUrl = storedFace.publicUrl;
-        if (storedFace.r2Key) uploadedAssetMeta.push({ key: storedFace.r2Key, filename: storedFace.fileId, publicUrl: storedFace.publicUrl });
-      }
-    }
+    const sampleFaceThumbnailUrl: string | undefined =
+      (await saveOrReuseDataPayload(
+        sampleFaceThumbnailBase64 || inputSampleFaceThumbnail,
+        'tpl_face',
+        `${targetTemplateId}_face`
+      )) || undefined;
 
     // 3. Process BEFORE / SOURCE SAMPLE (Original starting context example)
-    let sampleBeforeUrl: string | undefined = isReusableUrl(inputSampleBefore) ? inputSampleBefore : undefined;
-    if (sampleBeforeBase64) {
-      if (isReusableUrl(sampleBeforeBase64)) {
-        sampleBeforeUrl = sampleBeforeBase64;
-      } else {
-        const storedBefore = await mediaStorage.saveMedia(sampleBeforeBase64, 'tpl_before', `${targetTemplateId}_before`, undefined, true);
-        sampleBeforeUrl = storedBefore.publicUrl;
-        if (storedBefore.r2Key) uploadedAssetMeta.push({ key: storedBefore.r2Key, filename: storedBefore.fileId, publicUrl: storedBefore.publicUrl });
-      }
-    }
+    const sampleBeforeUrl: string | undefined =
+      (await saveOrReuseDataPayload(
+        sampleBeforeBase64 || inputSampleBefore,
+        'tpl_before',
+        `${targetTemplateId}_before`
+      )) || undefined;
 
     // 4. Process Media Preview
-    let mediaUrl = sampleResultUrl || '';
-    if (mediaBase64) {
-      if (isReusableUrl(mediaBase64)) {
-        mediaUrl = mediaBase64;
-      } else {
-        const mediaPayload =
-          typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:video/')
-            ? await normalizeFutureVideoDataUriIfNeeded(mediaBase64)
-            : mediaBase64;
-        const previewFilename =
-          typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:video/')
-            ? `${targetTemplateId}_preview.mp4`
-            : `${targetTemplateId}_preview`;
-        const stored = await mediaStorage.saveMedia(mediaPayload, 'tpl_asset', previewFilename, undefined, true);
-        mediaUrl = stored.publicUrl;
-        if (stored.r2Key) uploadedAssetMeta.push({ key: stored.r2Key, filename: stored.fileId, publicUrl: stored.publicUrl });
-      }
-    }
+    const previewFilename =
+      typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:video/')
+        ? `${targetTemplateId}_preview.mp4`
+        : `${targetTemplateId}_preview`;
+    const mediaUrl: string =
+      (await saveOrReuseDataPayload(mediaBase64, 'tpl_asset', previewFilename, true)) ||
+      sampleResultUrl ||
+      '';
 
     // 5. COVER MEDIA RESOLUTION (Single upload per distinct payload — no duplicate R2 writes)
-    let savedCoverImageUrl: string | undefined = isReusableUrl(inputCoverImage) ? inputCoverImage : undefined;
-    if (coverImageBase64) {
-      if (isReusableUrl(coverImageBase64)) {
-        savedCoverImageUrl = coverImageBase64;
-      } else {
-        const storedCoverImg = await mediaStorage.saveMedia(coverImageBase64, 'tpl_cover_img', `${targetTemplateId}_cover_img.jpg`, undefined, true);
-        savedCoverImageUrl = storedCoverImg.publicUrl;
-        if (storedCoverImg.r2Key) uploadedAssetMeta.push({ key: storedCoverImg.r2Key, filename: storedCoverImg.fileId, publicUrl: storedCoverImg.publicUrl });
-      }
-    }
+    const savedCoverImageUrl: string | undefined = await saveOrReuseDataPayload(
+      coverImageBase64 || inputCoverImage,
+      'tpl_cover_img',
+      `${targetTemplateId}_cover_img.jpg`
+    );
 
-    let savedCoverVideoUrl: string | undefined = isReusableUrl(inputCoverVideo) ? inputCoverVideo : undefined;
-    if (coverVideoBase64) {
-      if (isReusableUrl(coverVideoBase64)) {
-        savedCoverVideoUrl = coverVideoBase64;
-      } else {
-        const normCoverVid = await normalizeFutureVideoDataUriIfNeeded(coverVideoBase64);
-        const storedCoverVid = await mediaStorage.saveMedia(normCoverVid, 'tpl_cover_vid', `${targetTemplateId}_cover_vid.mp4`, undefined, true);
-        savedCoverVideoUrl = storedCoverVid.publicUrl;
-        if (storedCoverVid.r2Key) uploadedAssetMeta.push({ key: storedCoverVid.r2Key, filename: storedCoverVid.fileId, publicUrl: storedCoverVid.publicUrl });
-      }
-    }
+    const savedCoverVideoUrl: string | undefined = await saveOrReuseDataPayload(
+      coverVideoBase64 || inputCoverVideo,
+      'tpl_cover_vid',
+      `${targetTemplateId}_cover_vid.mp4`,
+      true
+    );
 
     let explicitCoverUrl: string | undefined = savedCoverVideoUrl || savedCoverImageUrl;
     if (!explicitCoverUrl && coverBase64) {
-      if (isReusableUrl(coverBase64)) {
-        explicitCoverUrl = coverBase64;
-      } else {
-        const storedCover = await mediaStorage.saveMedia(coverBase64, 'tpl_cover', `${targetTemplateId}_cover`, undefined, true);
-        explicitCoverUrl = storedCover.publicUrl;
-        if (storedCover.r2Key) uploadedAssetMeta.push({ key: storedCover.r2Key, filename: storedCover.fileId, publicUrl: storedCover.publicUrl });
-      }
+      explicitCoverUrl = await saveOrReuseDataPayload(coverBase64, 'tpl_cover', `${targetTemplateId}_cover`, true);
     }
 
     const coverUrl: string | undefined = explicitCoverUrl || sampleResultUrl || mediaUrl;
@@ -2442,30 +2527,26 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       (resolvedCover && (resolvedCover.endsWith('.mp4') || resolvedCover.endsWith('.webm')) ? resolvedCover : undefined);
 
     // 6. Persist style-reference image for photo templates (points to AFTER sample or cover)
-    let referenceImageUrl = (typeof inputReferenceImageUrl === 'string' && inputReferenceImageUrl) || sampleResultUrl || coverUrl || '';
-    if (referenceImageBase64) {
-      if (isReusableUrl(referenceImageBase64)) {
-        referenceImageUrl = referenceImageBase64;
-      } else {
-        const storedRef = await mediaStorage.saveMedia(referenceImageBase64, 'tpl_ref', `${targetTemplateId}_ref`, undefined, true);
-        referenceImageUrl = storedRef.publicUrl;
-        if (storedRef.r2Key) uploadedAssetMeta.push({ key: storedRef.r2Key, filename: storedRef.fileId, publicUrl: storedRef.publicUrl });
-      }
-    } else if (type === 'photo') {
+    let referenceImageUrl =
+      (await saveOrReuseDataPayload(
+        referenceImageBase64 || inputReferenceImageUrl,
+        'tpl_ref',
+        `${targetTemplateId}_ref`
+      )) ||
+      sampleResultUrl ||
+      coverUrl ||
+      '';
+    if (!referenceImageBase64 && !isReusableUrl(inputReferenceImageUrl) && type === 'photo') {
       referenceImageUrl = sampleResultUrl || coverUrl || '';
     }
 
-    let drivingVideoUrl = typeof inputDrivingVideoUrl === 'string' ? inputDrivingVideoUrl : '';
-    if (drivingVideoBase64) {
-      if (isReusableUrl(drivingVideoBase64)) {
-        drivingVideoUrl = drivingVideoBase64;
-      } else {
-        const normDrivingVid = await normalizeFutureVideoDataUriIfNeeded(drivingVideoBase64);
-        const storedDriving = await mediaStorage.saveMedia(normDrivingVid, 'tpl_driving', `${targetTemplateId}_driving.mp4`, undefined, true);
-        drivingVideoUrl = storedDriving.publicUrl;
-        if (storedDriving.r2Key) uploadedAssetMeta.push({ key: storedDriving.r2Key, filename: storedDriving.fileId, publicUrl: storedDriving.publicUrl });
-      }
-    }
+    const drivingVideoUrl =
+      (await saveOrReuseDataPayload(
+        drivingVideoBase64 || inputDrivingVideoUrl,
+        'tpl_driving',
+        `${targetTemplateId}_driving.mp4`,
+        true
+      )) || '';
 
     const resolvedModelForPricing =
       (recipe && typeof recipe === 'object' && recipe.model) ||
@@ -2501,8 +2582,22 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
         : type === 'video'
         ? (engine === 'SMART_TEMPLATE' ? 5 : 4)
         : undefined;
-    const resolvedRecipe: TemplateExecutionRecipe = recipe && typeof recipe === 'object'
+    const resolvedRecipeReferenceAssets =
+      recipe && typeof recipe === 'object' && Array.isArray(recipe.referenceAssets)
+        ? (
+            await Promise.all(
+              recipe.referenceAssets
+                .flat(Infinity as 1)
+                .map(async (a: unknown, idx: number) =>
+                  await saveOrReuseDataPayload(a, 'tpl_ref', `${targetTemplateId}_ref_${idx + 1}`)
+                )
+            )
+          ).filter((a): a is string => typeof a === 'string' && a.length > 0)
+        : (referenceImageUrl ? [referenceImageUrl] : undefined);
+
+    const rawResolvedRecipe: any = recipe && typeof recipe === 'object'
       ? {
+          ...recipe,
           version: recipe.version || '1.0',
           inputType: (recipe.inputType || inputType) as TemplateInputType,
           provider: recipe.provider || body.provider || defaultProvider,
@@ -2512,13 +2607,13 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
           workflow: recipe.workflow || workflow,
           aspectRatio: (recipe.aspectRatio || aspectRatio) as AspectRatio,
           duration: recipe.duration ?? resolvedDuration,
-          drivingVideoUrl: recipe.drivingVideoUrl || drivingVideoUrl || undefined,
-          referenceAssets: recipe.referenceAssets || (referenceImageUrl ? [referenceImageUrl] : undefined),
-          referenceImageUrl: recipe.referenceImageUrl || referenceImageUrl || undefined,
-          sampleFaceThumbnail: recipe.sampleFaceThumbnail || sampleFaceThumbnailUrl || undefined,
-          sampleBefore: recipe.sampleBefore || sampleBeforeUrl || undefined,
-          sampleResult: recipe.sampleResult || sampleResultUrl || referenceImageUrl || undefined,
-          sampleAfter: recipe.sampleAfter || sampleResultUrl || referenceImageUrl || undefined
+          drivingVideoUrl: sanitizeRecipeAssetUrl(recipe.drivingVideoUrl, drivingVideoUrl || undefined),
+          referenceAssets: resolvedRecipeReferenceAssets,
+          referenceImageUrl: sanitizeRecipeAssetUrl(recipe.referenceImageUrl, referenceImageUrl || undefined),
+          sampleFaceThumbnail: sanitizeRecipeAssetUrl(recipe.sampleFaceThumbnail, sampleFaceThumbnailUrl || undefined),
+          sampleBefore: sanitizeRecipeAssetUrl(recipe.sampleBefore, sampleBeforeUrl || undefined),
+          sampleResult: sanitizeRecipeAssetUrl(recipe.sampleResult, sampleResultUrl || referenceImageUrl || undefined),
+          sampleAfter: sanitizeRecipeAssetUrl(recipe.sampleAfter, sampleResultUrl || referenceImageUrl || undefined)
         }
       : {
           version: '1.0',
@@ -2538,6 +2633,16 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
           sampleResult: sampleResultUrl || referenceImageUrl || undefined,
           sampleAfter: sampleResultUrl || referenceImageUrl || undefined
         };
+
+    const resolvedRecipe: TemplateExecutionRecipe =
+      normalizeTemplateRecipeForFirestore(rawResolvedRecipe, {
+        referenceImageUrl: referenceImageUrl || undefined,
+        drivingVideoUrl: drivingVideoUrl || undefined,
+        sampleFaceThumbnail: sampleFaceThumbnailUrl || undefined,
+        sampleBefore: sampleBeforeUrl || undefined,
+        sampleResult: sampleResultUrl || referenceImageUrl || undefined,
+        sampleAfter: sampleResultUrl || referenceImageUrl || undefined
+      }) || (rawResolvedRecipe as TemplateExecutionRecipe);
 
     const newTemplate: Template = {
       id: targetTemplateId,
@@ -2847,7 +2952,16 @@ app.get('/api/admin/templates', requireAdmin, async (req, res) => {
     };
   });
   const generationGate = await prodDb.getGenerationGateAuthoritative();
-  res.json({ templates, generationGate });
+  const guard = getDatabaseGuardState();
+  const catalogMeta = {
+    firestoreConnected: isIsolatedTestEnv ? true : Boolean(adminFirestoreDb) && !guard.blocked,
+    databaseGuardBlocked: guard.blocked,
+    blockedReason: guard.blockedReason,
+    catalogStatus: prodDb.getCatalogueStatus(),
+    quarantinedCount: prodDb.getQuarantinedTemplatesCount(),
+    lastFirestoreError: guard.lastFirestoreError
+  };
+  res.json({ templates, generationGate, catalogMeta });
 });
 
 // Admin Update Template (Self-service edit, replace media, recipe, driving video, tags, active)
@@ -2856,126 +2970,108 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     const updates = req.body;
     const existing = prodDb.getAllTemplatesAdmin().find((t) => t.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Template not found' });
+    }
+
+    const isReusableUrl = (val: unknown): boolean =>
+      typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('/api/media/'));
+    const savedByHash = new Map<string, string>();
+    const saveOrReuseUpdatePayload = async (
+      payload: string,
+      prefix: string,
+      filename: string,
+      normalizeVideo: boolean = false
+    ): Promise<string> => {
+      const trimmed = payload.trim();
+      if (isReusableUrl(trimmed)) return trimmed;
+      if (!trimmed.startsWith('data:')) {
+        const stored = await mediaStorage.saveMedia(trimmed, prefix, filename, undefined, true);
+        return stored.publicUrl;
+      }
+      const hashKey = crypto.createHash('sha256').update(trimmed).digest('hex');
+      const cached = savedByHash.get(hashKey);
+      if (cached) return cached;
+      const effectivePayload =
+        normalizeVideo && trimmed.startsWith('data:video/')
+          ? await normalizeFutureVideoDataUriIfNeeded(trimmed)
+          : trimmed;
+      const stored = await mediaStorage.saveMedia(effectivePayload, prefix, filename, undefined, true);
+      savedByHash.set(hashKey, stored.publicUrl);
+      return stored.publicUrl;
+    };
 
     // If media replacement base64 provided
     if (updates.mediaBase64) {
-      if (typeof updates.mediaBase64 === 'string' && (updates.mediaBase64.startsWith('http://') || updates.mediaBase64.startsWith('https://'))) {
-        updates.preview = updates.mediaBase64;
-      } else {
-        const stored = await mediaStorage.saveMedia(
-          updates.mediaBase64,
-          'tpl_asset',
-          `tpl_updated_${Date.now()}`,
-          undefined,
-          true
-        );
-        updates.preview = stored.publicUrl;
-      }
+      updates.preview = await saveOrReuseUpdatePayload(
+        String(updates.mediaBase64),
+        'tpl_asset',
+        `tpl_updated_${Date.now()}`,
+        true
+      );
       // Only set cover to preview if no cover is explicitly provided or present
-      if (!updates.cover) {
-        if (!existing?.cover) {
-          updates.cover = updates.preview;
-        }
+      if (!updates.cover && !existing?.cover) {
+        updates.cover = updates.preview;
       }
       delete updates.mediaBase64;
     }
 
     if (updates.coverBase64) {
-      if (typeof updates.coverBase64 === 'string' && (updates.coverBase64.startsWith('http://') || updates.coverBase64.startsWith('https://'))) {
-        updates.cover = updates.coverBase64;
-      } else {
-        const stored = await mediaStorage.saveMedia(
-          updates.coverBase64,
-          'tpl_cover',
-          `tpl_cover_${Date.now()}`,
-          undefined,
-          true
-        );
-        updates.cover = stored.publicUrl;
-      }
+      updates.cover = await saveOrReuseUpdatePayload(
+        String(updates.coverBase64),
+        'tpl_cover',
+        `tpl_cover_${Date.now()}`,
+        true
+      );
       delete updates.coverBase64;
     }
 
     if (updates.coverImageBase64) {
-      if (typeof updates.coverImageBase64 === 'string' && (updates.coverImageBase64.startsWith('http://') || updates.coverImageBase64.startsWith('https://') || updates.coverImageBase64.startsWith('/api/media/'))) {
-        updates.coverImage = updates.coverImageBase64;
-      } else {
-        const stored = await mediaStorage.saveMedia(
-          updates.coverImageBase64,
-          'tpl_cover_img',
-          `cover_img_${Date.now()}.jpg`,
-          undefined,
-          true
-        );
-        updates.coverImage = stored.publicUrl;
-      }
+      updates.coverImage = await saveOrReuseUpdatePayload(
+        String(updates.coverImageBase64),
+        'tpl_cover_img',
+        `cover_img_${Date.now()}.jpg`
+      );
       delete updates.coverImageBase64;
     }
 
     if (updates.coverVideoBase64) {
-      if (typeof updates.coverVideoBase64 === 'string' && (updates.coverVideoBase64.startsWith('http://') || updates.coverVideoBase64.startsWith('https://') || updates.coverVideoBase64.startsWith('/api/media/'))) {
-        updates.coverVideo = updates.coverVideoBase64;
-      } else {
-        const stored = await mediaStorage.saveMedia(
-          updates.coverVideoBase64,
-          'tpl_cover_vid',
-          `cover_vid_${Date.now()}.mp4`,
-          undefined,
-          true
-        );
-        updates.coverVideo = stored.publicUrl;
-      }
+      updates.coverVideo = await saveOrReuseUpdatePayload(
+        String(updates.coverVideoBase64),
+        'tpl_cover_vid',
+        `cover_vid_${Date.now()}.mp4`,
+        true
+      );
       delete updates.coverVideoBase64;
     }
 
     if (updates.sampleFaceThumbnailBase64) {
-      if (typeof updates.sampleFaceThumbnailBase64 === 'string' && (updates.sampleFaceThumbnailBase64.startsWith('http://') || updates.sampleFaceThumbnailBase64.startsWith('https://'))) {
-        updates.sampleFaceThumbnail = updates.sampleFaceThumbnailBase64;
-      } else {
-        const storedFace = await mediaStorage.saveMedia(
-          updates.sampleFaceThumbnailBase64,
-          'tpl_face',
-          `tpl_face_${Date.now()}`,
-          undefined,
-          true
-        );
-        updates.sampleFaceThumbnail = storedFace.publicUrl;
-      }
+      updates.sampleFaceThumbnail = await saveOrReuseUpdatePayload(
+        String(updates.sampleFaceThumbnailBase64),
+        'tpl_face',
+        `tpl_face_${Date.now()}`
+      );
       delete updates.sampleFaceThumbnailBase64;
     }
 
     if (updates.sampleBeforeBase64) {
-      if (typeof updates.sampleBeforeBase64 === 'string' && (updates.sampleBeforeBase64.startsWith('http://') || updates.sampleBeforeBase64.startsWith('https://'))) {
-        updates.sampleBefore = updates.sampleBeforeBase64;
-      } else {
-        const storedBefore = await mediaStorage.saveMedia(
-          updates.sampleBeforeBase64,
-          'tpl_before',
-          `tpl_before_${Date.now()}`,
-          undefined,
-          true
-        );
-        updates.sampleBefore = storedBefore.publicUrl;
-      }
+      updates.sampleBefore = await saveOrReuseUpdatePayload(
+        String(updates.sampleBeforeBase64),
+        'tpl_before',
+        `tpl_before_${Date.now()}`
+      );
       delete updates.sampleBeforeBase64;
     }
 
     const sampleResultCandidate = updates.sampleResultBase64 || updates.sampleAfterBase64 || (updates.sampleResult && updates.sampleResult !== existing?.sampleResult ? updates.sampleResult : undefined);
     if (sampleResultCandidate) {
-      if (typeof sampleResultCandidate === 'string' && (sampleResultCandidate.startsWith('http://') || sampleResultCandidate.startsWith('https://') || sampleResultCandidate.startsWith('/api/media/'))) {
-        updates.sampleResult = sampleResultCandidate;
-        updates.sampleAfter = sampleResultCandidate;
-      } else {
-        const storedSample = await mediaStorage.saveMedia(
-          sampleResultCandidate,
-          'tpl_sample',
-          `${id}_sample_${Date.now()}`,
-          undefined,
-          true
-        );
-        updates.sampleResult = storedSample.publicUrl;
-        updates.sampleAfter = storedSample.publicUrl;
-      }
+      const resolvedSample = await saveOrReuseUpdatePayload(
+        String(sampleResultCandidate),
+        'tpl_sample',
+        `${id}_sample_${Date.now()}`
+      );
+      updates.sampleResult = resolvedSample;
+      updates.sampleAfter = resolvedSample;
       // CRITICAL: When a new AFTER/result photo is provided, it unconditionally updates the Cover Photo!
       // Old cover passed in request body must NEVER override the new AFTER result photo.
       updates.cover = updates.sampleResult;
@@ -2985,40 +3081,72 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
     }
 
     if (updates.drivingVideoBase64) {
-      if (typeof updates.drivingVideoBase64 === 'string' && (updates.drivingVideoBase64.startsWith('http://') || updates.drivingVideoBase64.startsWith('https://') || updates.drivingVideoBase64.startsWith('/api/media/'))) {
-        updates.drivingVideoUrl = updates.drivingVideoBase64;
-      } else {
-        const normDrivingVid = await normalizeFutureVideoDataUriIfNeeded(updates.drivingVideoBase64);
-        const storedDriving = await mediaStorage.saveMedia(
-          normDrivingVid,
-          'tpl_driving',
-          `driving_${Date.now()}.mp4`,
-          undefined,
-          true
-        );
-        updates.drivingVideoUrl = storedDriving.publicUrl;
-      }
+      updates.drivingVideoUrl = await saveOrReuseUpdatePayload(
+        String(updates.drivingVideoBase64),
+        'tpl_driving',
+        `driving_${Date.now()}.mp4`,
+        true
+      );
       delete updates.drivingVideoBase64;
     }
 
     if (updates.referenceImageBase64) {
-      if (typeof updates.referenceImageBase64 === 'string' && (updates.referenceImageBase64.startsWith('http://') || updates.referenceImageBase64.startsWith('https://') || updates.referenceImageBase64.startsWith('/api/media/'))) {
-        updates.referenceImageUrl = updates.referenceImageBase64;
-      } else {
-        const storedRef = await mediaStorage.saveMedia(
-          updates.referenceImageBase64,
-          'tpl_ref',
-          `tpl_ref_${Date.now()}`,
-          undefined,
-          true
-        );
-        updates.referenceImageUrl = storedRef.publicUrl;
-      }
+      updates.referenceImageUrl = await saveOrReuseUpdatePayload(
+        String(updates.referenceImageBase64),
+        'tpl_ref',
+        `tpl_ref_${Date.now()}`
+      );
       delete updates.referenceImageBase64;
     }
 
-    if (!existing) {
-      return res.status(404).json({ error: 'Template not found' });
+    if (updates.recipe && typeof updates.recipe === 'object') {
+      const stripDataUrl = (val: unknown, fallback?: string): string | undefined => {
+        if (typeof val !== 'string') return fallback;
+        const trimmed = val.trim();
+        if (!trimmed) return fallback;
+        if (trimmed.startsWith('data:')) {
+          const h = crypto.createHash('sha256').update(trimmed).digest('hex');
+          return savedByHash.get(h) || fallback;
+        }
+        return trimmed;
+      };
+      const resolvedRefAssets = Array.isArray(updates.recipe.referenceAssets)
+        ? (
+            await Promise.all(
+              updates.recipe.referenceAssets
+                .flat(Infinity as 1)
+                .map(async (item: unknown, idx: number) => {
+                  if (typeof item !== 'string') return undefined;
+                  const trimmed = item.trim();
+                  if (!trimmed) return undefined;
+                  if (trimmed.startsWith('data:')) {
+                    return await saveOrReuseUpdatePayload(trimmed, 'tpl_ref', `${id}_ref_${idx + 1}_${Date.now()}`);
+                  }
+                  return trimmed;
+                })
+            )
+          ).filter((a): a is string => typeof a === 'string' && a.length > 0)
+        : undefined;
+
+      const mergedRecipeCandidate: any = {
+        ...(existing.recipe && typeof existing.recipe === 'object' ? existing.recipe : {}),
+        ...updates.recipe,
+        sampleFaceThumbnail: stripDataUrl(updates.recipe.sampleFaceThumbnail, updates.sampleFaceThumbnail ?? existing.sampleFaceThumbnail),
+        sampleBefore: stripDataUrl(updates.recipe.sampleBefore, updates.sampleBefore ?? existing.sampleBefore),
+        sampleResult: stripDataUrl(updates.recipe.sampleResult, updates.sampleResult ?? existing.sampleResult),
+        sampleAfter: stripDataUrl(updates.recipe.sampleAfter, updates.sampleAfter ?? existing.sampleAfter),
+        drivingVideoUrl: stripDataUrl(updates.recipe.drivingVideoUrl, updates.drivingVideoUrl ?? existing.drivingVideoUrl),
+        referenceImageUrl: stripDataUrl(updates.recipe.referenceImageUrl, updates.referenceImageUrl ?? existing.referenceImageUrl),
+        ...(resolvedRefAssets !== undefined ? { referenceAssets: resolvedRefAssets } : {})
+      };
+      updates.recipe = normalizeTemplateRecipeForFirestore(mergedRecipeCandidate, {
+        sampleFaceThumbnail: updates.sampleFaceThumbnail ?? existing.sampleFaceThumbnail,
+        sampleBefore: updates.sampleBefore ?? existing.sampleBefore,
+        sampleResult: updates.sampleResult ?? existing.sampleResult,
+        sampleAfter: updates.sampleAfter ?? existing.sampleAfter,
+        drivingVideoUrl: updates.drivingVideoUrl ?? existing.drivingVideoUrl,
+        referenceImageUrl: updates.referenceImageUrl ?? existing.referenceImageUrl
+      });
     }
 
     if (
@@ -3049,9 +3177,7 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
     const mergedCandidate: Template = {
       ...existing,
       ...updates,
-      recipe: updates.recipe
-        ? { ...(existing.recipe || {}), ...updates.recipe }
-        : existing.recipe
+      recipe: updates.recipe || existing.recipe
     };
     const isSimpleActiveToggle =
       Object.keys(updates).length === 1 && typeof updates.isActive === 'boolean';
@@ -3182,7 +3308,15 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       template: updated
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to update template' });
+    const msg = sanitizeMonitoringString(err?.message || 'Failed to update template');
+    emitCloudMonitoringEvent('SERVER_5XX_INCIDENT', 'ERROR', `Admin template update failed: ${msg}`, {
+      source: 'server_5xx',
+      templateId: req.params?.id,
+      errorStage: 'admin_template_update',
+      endpoint: '/api/admin/templates/:id',
+      httpStatus: 500
+    });
+    res.status(500).json({ error: msg, code: 'TEMPLATE_UPDATE_ERROR' });
   }
 });
 
@@ -4515,7 +4649,10 @@ app.get('/api/faceswap/scenes', (req, res) => {
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   const includeAll = req.query.all === 'true';
-  const scenes = prodDb.getFaceSwapScenes(includeAll);
+  const rawScenes = prodDb.getFaceSwapScenes(includeAll);
+  const scenes = includeAll
+    ? rawScenes
+    : rawScenes.filter((s) => validateFaceSwapSceneReadiness(s).ready);
   res.json({ success: true, scenes });
 });
 
@@ -5022,57 +5159,115 @@ app.post('/api/admin/sync-firestore', requireAdmin, async (req, res) => {
   }
 });
 
-// Admin Universal Media Upload (for banners, demo videos, thumbnails, Face Swap scenes)
-app.post('/api/admin/upload-media', requireAdmin, async (req, res) => {
-  try {
-    const { mediaBase64, filename = 'asset' } = req.body;
-    if (!mediaBase64) {
-      return res.status(400).json({ error: 'Missing mediaBase64 payload', code: 'MISSING_PAYLOAD' });
-    }
+// Admin Universal Media Upload (supports raw binary application/octet-stream up to 28MB and legacy JSON mediaBase64)
+app.post(
+  '/api/admin/upload-media',
+  requireAdmin,
+  express.raw({ type: 'application/octet-stream', limit: '28mb' }),
+  async (req, res) => {
+    try {
+      const rawFilenameHeader = Array.isArray(req.headers['x-filename']) ? req.headers['x-filename'][0] : req.headers['x-filename'];
+      const rawMimeHeader = Array.isArray(req.headers['x-mime-type']) ? req.headers['x-mime-type'][0] : req.headers['x-mime-type'];
+      const queryFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
+      const queryMime = typeof req.query.mimeType === 'string' ? req.query.mimeType : '';
 
-    // Format validation
-    let detectedMime = 'application/octet-stream';
-    if (typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:')) {
-      const mimeMatch = mediaBase64.substring(0, 50).match(/^data:([^;]+);base64,/);
-      if (mimeMatch) {
-        detectedMime = mimeMatch[1].toLowerCase();
-        const isAllowedImage = detectedMime.startsWith('image/') && ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(detectedMime);
-        const isAllowedVideo = detectedMime.startsWith('video/') && ['video/mp4', 'video/quicktime', 'video/webm'].includes(detectedMime);
-        if (!isAllowedImage && !isAllowedVideo) {
+      const isBinaryUpload = Buffer.isBuffer(req.body);
+      const filename =
+        (queryFilename || rawFilenameHeader || (!isBinaryUpload && req.body?.filename) || 'asset')
+          .toString()
+          .replace(/[^a-zA-Z0-9._-]/g, '_')
+          .slice(0, 80) || 'asset';
+
+      let detectedMime = (queryMime || rawMimeHeader || 'application/octet-stream').toString().toLowerCase().trim();
+      let payloadToSave: string | Buffer;
+
+      if (isBinaryUpload) {
+        const rawBuffer = req.body as Buffer;
+        if (!rawBuffer || rawBuffer.length === 0) {
+          return res.status(400).json({ error: 'Empty binary upload payload', code: 'MISSING_PAYLOAD' });
+        }
+        const allowedMimeTypes = new Set([
+          'image/jpeg',
+          'image/jpg',
+          'image/png',
+          'image/webp',
+          'image/gif',
+          'video/mp4',
+          'video/quicktime',
+          'video/webm'
+        ]);
+        if (detectedMime !== 'application/octet-stream' && !allowedMimeTypes.has(detectedMime)) {
           return res.status(400).json({
             error: `Unsupported media format "${detectedMime}". Supported formats: JPG, PNG, WEBP, MP4, MOV, WEBM.`,
             code: 'UNSUPPORTED_MEDIA_FORMAT',
             detectedMime
           });
         }
+        if (detectedMime.startsWith('video/') && rawBuffer.length <= 25 * 1024 * 1024) {
+          try {
+            const norm = await videoTrimmer.normalizeVideoBufferForBrowser(rawBuffer);
+            payloadToSave = norm.buffer;
+          } catch {
+            payloadToSave = rawBuffer;
+          }
+        } else {
+          payloadToSave = rawBuffer;
+        }
+      } else {
+        const { mediaBase64 } = req.body || {};
+        if (!mediaBase64) {
+          return res.status(400).json({ error: 'Missing mediaBase64 payload', code: 'MISSING_PAYLOAD' });
+        }
+
+        // Format validation
+        if (typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:')) {
+          const mimeMatch = mediaBase64.substring(0, 50).match(/^data:([^;]+);base64,/);
+          if (mimeMatch) {
+            detectedMime = mimeMatch[1].toLowerCase();
+            const isAllowedImage = detectedMime.startsWith('image/') && ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(detectedMime);
+            const isAllowedVideo = detectedMime.startsWith('video/') && ['video/mp4', 'video/quicktime', 'video/webm'].includes(detectedMime);
+            if (!isAllowedImage && !isAllowedVideo) {
+              return res.status(400).json({
+                error: `Unsupported media format "${detectedMime}". Supported formats: JPG, PNG, WEBP, MP4, MOV, WEBM.`,
+                code: 'UNSUPPORTED_MEDIA_FORMAT',
+                detectedMime
+              });
+            }
+          }
+          payloadToSave = detectedMime.startsWith('video/')
+            ? await normalizeFutureVideoDataUriIfNeeded(mediaBase64)
+            : mediaBase64;
+        } else {
+          payloadToSave = mediaBase64;
+        }
       }
+
+      const stored = await mediaStorage.saveMedia(
+        payloadToSave,
+        'admin_upload',
+        `${filename}_${Date.now()}`,
+        undefined,
+        true
+      );
+
+      res.json({
+        success: true,
+        url: stored.publicUrl,
+        fileId: stored.fileId,
+        provider: stored.provider, // 'cloudflare_r2' | 'local'
+        sizeBytes: stored.sizeBytes,
+        mimeType: stored.mimeType,
+        isR2: stored.provider === 'cloudflare_r2'
+      });
+    } catch (err: any) {
+      console.error('[Admin Upload Media Error]:', err.message);
+      res.status(500).json({
+        error: err.message || 'Media upload failed',
+        code: 'UPLOAD_FAILED'
+      });
     }
-
-    const stored = await mediaStorage.saveMedia(
-      mediaBase64,
-      'admin_upload',
-      `${filename}_${Date.now()}`,
-      undefined,
-      true
-    );
-
-    res.json({
-      success: true,
-      url: stored.publicUrl,
-      fileId: stored.fileId,
-      provider: stored.provider, // 'cloudflare_r2' | 'local'
-      sizeBytes: stored.sizeBytes,
-      mimeType: stored.mimeType,
-      isR2: stored.provider === 'cloudflare_r2'
-    });
-  } catch (err: any) {
-    console.error('[Admin Upload Media Error]:', err.message);
-    res.status(500).json({
-      error: err.message || 'Media upload failed',
-      code: 'UPLOAD_FAILED'
-    });
   }
-});
+);
 
 // Admin Storage Provider Status & Live R2 Diagnostics
 app.get('/api/admin/storage/status', requireAdmin, async (_req, res) => {
@@ -7188,12 +7383,18 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
 
+    const hasVerifiedHfOverride = Boolean(
+      modelEntry?.provider === 'higgsfield' &&
+        (requestedResolution === '480p' || requestedResolution === '720p' || requestedResolution === '1080p') &&
+        getConfiguredHiggsfieldAccountRateOverride(requestedResolution)
+    );
+
     const estimate = calculateEstimatedProviderCostUsd({
       modelId: effectiveModel,
       resolution: requestedResolution as any,
       sourceVideoDurationSeconds: measuredSourceVideoDuration,
       requestedOutputDurationSeconds: requestedDuration || 1,
-      allowPublishedListPriceFallback: modelEntry?.provider === 'gemini'
+      allowPublishedListPriceFallback: modelEntry?.provider === 'gemini' || hasVerifiedHfOverride
     });
 
     if (estimate.status === 'PENDING_QUOTE') {
@@ -9739,12 +9940,13 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
 
   for (const tpl of activeTemplates) {
     const rawModel = (tpl.recipe?.model || tpl.model || '').toString().trim();
-    const canonicalModel = resolveCanonicalModelId(rawModel);
-    const regEntry = getRegisteredModelEntry(rawModel);
-    const isSmart = tpl.engine === 'SMART_TEMPLATE' || canonicalModel === 'smart_canvas_ffmpeg';
-    const provider = (tpl.provider || tpl.recipe?.provider || regEntry?.provider || (tpl.type === 'photo' ? 'gemini' : 'higgsfield')).toString().trim().toLowerCase();
-    const adapter = (tpl.adapter || tpl.recipe?.adapter || regEntry?.adapterId || (isSmart ? 'smartCanvas' : tpl.type === 'photo' ? 'geminiAdapter' : 'faceSwapAdapter')).toString().trim();
-    const workflow = (tpl.workflow || tpl.recipe?.workflow || regEntry?.workflow || 'UNKNOWN').toString().trim();
+    const tplCap = resolveTemplateCapability(tpl);
+    const canonicalModel = tplCap.canonicalModel || resolveCanonicalModelId(rawModel);
+    const regEntry = tplCap.modelEntry || getRegisteredModelEntry(canonicalModel || rawModel);
+    const isSmart = tplCap.isSmartCanvas || tpl.engine === 'SMART_TEMPLATE' || canonicalModel === 'smart_canvas_ffmpeg';
+    const provider = (tplCap.provider || tpl.provider || tpl.recipe?.provider || regEntry?.provider || (tpl.type === 'photo' ? 'gemini' : 'higgsfield')).toString().trim().toLowerCase();
+    const adapter = (tplCap.adapter || tpl.adapter || tpl.recipe?.adapter || regEntry?.adapterId || (isSmart ? 'smartCanvas' : tpl.type === 'photo' ? 'geminiAdapter' : 'faceSwapAdapter')).toString().trim();
+    const workflow = (tplCap.workflow || tpl.workflow || tpl.recipe?.workflow || regEntry?.workflow || 'UNKNOWN').toString().trim();
 
     const readiness = validateTemplateReadiness(tpl, { strictPublish: false });
     const quoteRes = calculateCustomerTemplateQuote({
@@ -9753,7 +9955,7 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
       resolution: (tpl.resolutionLabel === '480p' || tpl.resolutionLabel === '720p' || tpl.resolutionLabel === '1080p') ? tpl.resolutionLabel : undefined,
       durationSeconds: tpl.durationSeconds,
       sourceVideoDurationSeconds: provider === 'higgsfield' ? Math.min(15, tpl.durationSeconds || 4) : undefined,
-      engine: tpl.engine,
+      engine: tplCap.engine || tpl.engine,
       creditCost: tpl.creditCost,
       providerCostUsd: tpl.providerCostUsd
     });

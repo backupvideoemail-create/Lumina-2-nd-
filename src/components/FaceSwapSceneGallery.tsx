@@ -4,6 +4,7 @@ import { Sparkles, Video, Wand2, Eye } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { FaceSwapScene, Template } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
+import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 import {
   captureFirstFramePoster,
   getNetworkPlaybackProfile,
@@ -34,9 +35,9 @@ export const FaceSwapSceneGallery: React.FC = () => {
     setFaceSwapModalOpen
   } = useApp();
 
-  // Filter only active & published scenes (Draft or Inactive are kept strictly in admin)
+  // Filter only active, published scenes that have a verified real driving video asset (Draft/Inactive/image-only remain Admin-only)
   const publishedScenes = faceSwapScenes.filter(
-    (s) => s.isActive !== false && s.status !== 'draft'
+    (s) => s.isActive !== false && s.status !== 'draft' && isRealVideoMediaRef(s.sourceVideoPreview)
   );
 
   // Automatic concurrent autoplay for ALL visible FaceSwap video scenes as user scrolls (no max-1 / click-to-play gate)
@@ -154,6 +155,8 @@ export const FaceSwapSceneGallery: React.FC = () => {
           }
         ],
         creditCost: scene.creditCost || 45,
+        durationSeconds: scene.durationSeconds || 4,
+        resolutionLabel: scene.resolution || '480p',
         engine: 'AI_GENERATION',
         provider: scene.provider || 'higgsfield',
         adapter: scene.adapter || 'faceSwapAdapter',

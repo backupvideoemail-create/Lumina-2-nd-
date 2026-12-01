@@ -717,32 +717,41 @@ export class MediaStorageService {
     // Cloudflare R2 is authoritative storage driver when configured
     if (this.s3Client && this.r2Config.bucketName) {
       try {
-        await this.s3Client.send(new PutObjectCommand({
-          Bucket: this.r2Config.bucketName,
-          Key: r2Key,
-          Body: buffer,
-          ContentType: mimeType,
-          Metadata: {
-            ownerUserId: sanitizeS3MetadataValue(ownerUserId, 'anonymous'),
-            originalName: sanitizeS3MetadataValue(customFileName, filename),
-            isPublic: String(Boolean(isPublic || prefix.startsWith('tpl_')))
-          }
-        }));
+        await this.s3Client.send(
+          new PutObjectCommand({
+            Bucket: this.r2Config.bucketName,
+            Key: r2Key,
+            Body: buffer,
+            ContentType: mimeType,
+            Metadata: {
+              ownerUserId: sanitizeS3MetadataValue(ownerUserId, 'anonymous'),
+              originalName: sanitizeS3MetadataValue(customFileName, filename),
+              isPublic: String(Boolean(isPublic || prefix.startsWith('tpl_')))
+            }
+          }),
+          { abortSignal: AbortSignal.timeout(45000) }
+        );
 
         // Read-back verification from Cloudflare R2 (HeadObject ContentLength + tiny GetObject byte probe)
-        const headRes = await this.s3Client.send(new HeadObjectCommand({
-          Bucket: this.r2Config.bucketName,
-          Key: r2Key
-        }));
+        const headRes = await this.s3Client.send(
+          new HeadObjectCommand({
+            Bucket: this.r2Config.bucketName,
+            Key: r2Key
+          }),
+          { abortSignal: AbortSignal.timeout(45000) }
+        );
         if (typeof headRes.ContentLength === 'number' && headRes.ContentLength <= 0) {
           throw new Error(`R2 HeadObject returned 0 bytes for key '${r2Key}'.`);
         }
         const rangeEnd = Math.min(31, Math.max(0, buffer.length - 1));
-        const getRes: any = await this.s3Client.send(new GetObjectCommand({
-          Bucket: this.r2Config.bucketName,
-          Key: r2Key,
-          Range: `bytes=0-${rangeEnd}`
-        }));
+        const getRes: any = await this.s3Client.send(
+          new GetObjectCommand({
+            Bucket: this.r2Config.bucketName,
+            Key: r2Key,
+            Range: `bytes=0-${rangeEnd}`
+          }),
+          { abortSignal: AbortSignal.timeout(45000) }
+        );
         let readBytesCount = 0;
         if (getRes?.Body?.transformToByteArray) {
           const arr = await getRes.Body.transformToByteArray();

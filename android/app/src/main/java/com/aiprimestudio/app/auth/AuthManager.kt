@@ -19,8 +19,8 @@ class AuthManager(
     private val credentialManager = CredentialManager.create(context)
     private val firebaseAuth = FirebaseAuth.getInstance()
 
-    // Web Client ID from Google Cloud Console / Firebase Console
-    private val serverClientId = "221269328833-s3a664qbbk8ppggmup39jb15u4fo8qjl.apps.googleusercontent.com"
+    // Web Client ID from Google Cloud Console / Firebase Console (ai-prime-studio / 855598524398)
+    private val serverClientId = "855598524398-ljcakleqr4dgknkkhskp4kr9oph8o1a9.apps.googleusercontent.com"
 
     /**
      * Authenticates the user using Android Credential Manager, exchanges the Google OAuth ID Token

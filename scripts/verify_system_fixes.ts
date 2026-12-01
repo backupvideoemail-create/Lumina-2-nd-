@@ -2731,10 +2731,10 @@ async function runSystemVerification() {
   if (fs.existsSync(androidGoogleServicesPath39) || requireAndroidGs39) {
     const androidGoogleServices39 = JSON.parse(fs.readFileSync(androidGoogleServicesPath39, 'utf8'));
     assert(
-      androidGoogleServices39?.project_info?.project_id === 'gen-lang-client-0525281130' &&
-        androidGoogleServices39?.project_info?.project_number === '221269328833' &&
+      androidGoogleServices39?.project_info?.project_id === 'ai-prime-studio' &&
+        androidGoogleServices39?.project_info?.project_number === '855598524398' &&
         androidGoogleServices39?.client?.[0]?.client_info?.android_client_info?.package_name === 'com.aiprimestudio.app',
-      '39.4 Part 5 Android google-services.json preserved untouched on gen-lang-client-0525281130 / 221269328833'
+      '39.4 Part 5 Android google-services.json aligned with canonical ai-prime-studio / 855598524398'
     );
   } else {
     const verifyCfgIdx39 = workflowSrc39.indexOf('Verify Firebase Configuration');
@@ -2742,9 +2742,9 @@ async function runSystemVerification() {
     assert(
       verifyCfgIdx39 > restoreSecIdx39 &&
         workflowSrc39.includes('--verify-android-firebase-config') &&
-        workflowSrc39.includes('EXPECTED_PROJECT_ID = "gen-lang-client-0525281130"') &&
-        workflowSrc39.includes('EXPECTED_PROJECT_NUMBER = "221269328833"'),
-      '39.4 Part 5 Android google-services.json absent pre-secret on CI runner; strict post-secret Verify Firebase Configuration stage verified'
+        workflowSrc39.includes('EXPECTED_PROJECT_ID = "ai-prime-studio"') &&
+        workflowSrc39.includes('EXPECTED_PROJECT_NUMBER = "855598524398"'),
+      '39.4 Part 5 Android google-services.json absent pre-secret on CI runner; strict post-secret Verify Firebase Configuration stage verified on ai-prime-studio / 855598524398'
     );
   }
 
@@ -3139,14 +3139,14 @@ async function runSystemVerification() {
     ? (() => {
         const androidGs42 = JSON.parse(fs.readFileSync(androidGsPath42, 'utf8'));
         return (
-          androidGs42?.project_info?.project_id === 'gen-lang-client-0525281130' &&
-          androidGs42?.project_info?.project_number === '221269328833'
+          androidGs42?.project_info?.project_id === 'ai-prime-studio' &&
+          androidGs42?.project_info?.project_number === '855598524398'
         );
       })()
     : (
         workflowSrc39.includes('--verify-android-firebase-config') &&
-        workflowSrc39.includes('EXPECTED_PROJECT_ID = "gen-lang-client-0525281130"') &&
-        workflowSrc39.includes('EXPECTED_PROJECT_NUMBER = "221269328833"')
+        workflowSrc39.includes('EXPECTED_PROJECT_ID = "ai-prime-studio"') &&
+        workflowSrc39.includes('EXPECTED_PROJECT_NUMBER = "855598524398"')
       );
   const { evaluateDatabaseLock } = await import('../src/services/db/database.ts');
 
@@ -3177,7 +3177,7 @@ async function runSystemVerification() {
       fbClientSrc42.includes('getFirestore(app)') &&
       !dbSrc42.includes('ai-studio-lumina2nd') &&
       androidGsOk42,
-    '42.1 Canonical Firebase config locked (ai-prime-studio/855598524398/(default)), fail-closed guards reject wrong DB/env, Android legacy config untouched'
+    '42.1 Canonical Firebase config locked (ai-prime-studio/855598524398/(default)), fail-closed guards reject wrong DB/env, Android Firebase aligned'
   );
 
   // 42.2 Google-Only auth policy (PHONE_AUTH_ENABLED=false, zero Phone OTP UI/SDK exports, server 403 block)
@@ -5140,11 +5140,11 @@ async function runPostSecretAndroidFirebaseVerification() {
     const projectId = parsed?.project_info?.project_id;
     const projectNumber = String(parsed?.project_info?.project_number || '');
     const pkgResult = validateGoogleServicesPackages(raw);
-    if (projectId !== 'gen-lang-client-0525281130') {
-      throw new Error(`${target.label} google-services.json invalid project_id '${projectId}' (expected 'gen-lang-client-0525281130')`);
+    if (projectId !== 'ai-prime-studio') {
+      throw new Error(`${target.label} google-services.json invalid project_id '${projectId}' (expected 'ai-prime-studio')`);
     }
-    if (projectNumber !== '221269328833') {
-      throw new Error(`${target.label} google-services.json invalid project_number '${projectNumber}' (expected '221269328833')`);
+    if (projectNumber !== '855598524398') {
+      throw new Error(`${target.label} google-services.json invalid project_number '${projectNumber}' (expected '855598524398')`);
     }
     if (!pkgResult.isValid) {
       throw new Error(`${target.label} google-services.json missing required packages (found: ${pkgResult.packages.join(', ')})`);
