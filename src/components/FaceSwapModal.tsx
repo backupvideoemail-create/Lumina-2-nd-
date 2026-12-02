@@ -19,18 +19,23 @@ import {
   ShieldCheck,
   Plus,
   Trash2,
-  Copy
+  Copy,
+  HelpCircle
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { FaceSwapScene, FaceSwapGenerateRequest } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { getRegisteredModelEntry } from '../services/pricing/pricingService';
 import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
+import { FaceSwapHelpModal } from './FaceSwapHelpModal';
 
 export const FaceSwapModal: React.FC = () => {
   const {
     faceSwapModalOpen,
     setFaceSwapModalOpen,
+    faceSwapInitialMode,
+    faceSwapHelpOpen,
+    setFaceSwapHelpOpen,
     faceSwapScenes,
     selectedFaceSwapScene,
     setSelectedFaceSwapScene,
@@ -65,6 +70,14 @@ export const FaceSwapModal: React.FC = () => {
       setSelectedPresetVideo(activeScene.sourceVideoPreview || '');
     }
   }, [activeScene]);
+
+  useEffect(() => {
+    if (!faceSwapModalOpen) return;
+    setVideoSourceMode(faceSwapInitialMode === 'preset' ? 'preset' : 'upload');
+    if (faceSwapInitialMode === 'upload' && !selectedFaceSwapScene) {
+      setSelectedPresetVideo('');
+    }
+  }, [faceSwapModalOpen, faceSwapInitialMode, selectedFaceSwapScene]);
 
   const activeModelEntry = getRegisteredModelEntry(activeScene?.model || 'hf_mult_motion_control_flash');
   const minAllowedDuration = activeModelEntry?.minDurationSeconds ?? 4;
@@ -304,25 +317,37 @@ export const FaceSwapModal: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 bg-[#08080a] flex flex-col justify-between overflow-y-auto no-scrollbar">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[#08080a]/90 backdrop-blur-xl border-b border-white/5">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 px-3 sm:px-4 py-3 bg-[#08080a]/90 backdrop-blur-xl border-b border-white/5">
         <button
           onClick={() => setFaceSwapModalOpen(false)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-stone-300 hover:text-white transition-colors text-xs font-semibold cursor-pointer"
+          className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-stone-300 hover:text-white transition-colors text-xs font-semibold cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back</span>
         </button>
 
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-          <h1 className="text-xs sm:text-sm font-bold text-white font-display tracking-wider uppercase">
-            Face & Character Video (Genjutsu Light v1.0)
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+          <h1 className="text-xs sm:text-sm font-bold text-white font-display tracking-wider uppercase truncate">
+            Face &amp; Character Video
           </h1>
         </div>
 
-        <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1b1914] border border-[#d4af37]/40 text-xs font-bold text-[#f5d77f]">
-          <Sparkles className="w-3.5 h-3.5 fill-[#d4af37]" />
-          <span>{userBalance} ✦</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setFaceSwapHelpOpen(true)}
+            aria-label="How Face Swap works"
+            className="min-h-[36px] flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-amber-200 cursor-pointer transition-colors"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-[#d4af37]" />
+            <span className="hidden xs:inline">How It Works</span>
+          </button>
+
+          <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#1b1914] border border-[#d4af37]/40 text-xs font-bold text-[#f5d77f]">
+            <Sparkles className="w-3.5 h-3.5 fill-[#d4af37]" />
+            <span>{userBalance} ✦</span>
+          </div>
         </div>
       </header>
 
@@ -434,22 +459,13 @@ export const FaceSwapModal: React.FC = () => {
                     }`}
                   >
                     {isVideo ? (
-                      scene.sampleFace && !isVideoMedia(scene.sampleFace) ? (
-                        <img
-                          src={scene.sampleFace}
-                          alt={scene.title}
-                          loading="lazy"
-                          className="w-full h-full object-cover pointer-events-none"
-                        />
-                      ) : (
-                        <video
-                          src={candidateMedia}
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="w-full h-full object-cover pointer-events-none"
-                        />
-                      )
+                      <video
+                        src={candidateMedia}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover pointer-events-none"
+                      />
                     ) : (
                       <img
                         src={candidateMedia}
@@ -508,21 +524,36 @@ export const FaceSwapModal: React.FC = () => {
 
         {/* STEP 2: 1 to 8 Face Reference Images (Recommended 4-5) */}
         <section className="space-y-3 p-4 rounded-3xl bg-[#111116] border border-white/10 shadow-md">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">2</span>
               <span>Upload Face Reference Photos ({referenceImages.length}/8)</span>
             </label>
-            <span className="text-[10px] font-semibold text-amber-300/90">
-              4–5 photos recommended
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-semibold text-amber-300/90">
+                4–5 Photos Recommended
+              </span>
+              <button
+                type="button"
+                onClick={() => setFaceSwapHelpOpen(true)}
+                className="min-h-[30px] px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-bold text-amber-200 flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <HelpCircle className="w-3 h-3 text-[#d4af37]" />
+                <span>How It Works?</span>
+              </button>
+            </div>
           </div>
 
-          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed flex items-start gap-2">
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed flex items-start gap-2">
             <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <span>
-              <strong>Identity Tip:</strong> Upload 4 to 5 clear photos of the <em>same person</em> from different angles (front, side profiles, smiling) for best facial lock. All uploaded photos are sent to the model.
-            </span>
+            <div className="space-y-1">
+              <p>
+                <strong>English:</strong> Upload 4–5 clear photos of the SAME person: Front, Left, Right and 3/4 Angle.
+              </p>
+              <p className="text-amber-100/95">
+                <strong>हिंदी:</strong> एक ही व्यक्ति की 4–5 साफ तस्वीरें दें — सामने से, बाईं ओर से, दाईं ओर से और 3/4 Angle से।
+              </p>
+            </div>
           </div>
 
           <input
@@ -806,6 +837,11 @@ export const FaceSwapModal: React.FC = () => {
           </p>
         </div>
       </footer>
+
+      <FaceSwapHelpModal
+        isOpen={faceSwapHelpOpen}
+        onClose={() => setFaceSwapHelpOpen(false)}
+      />
     </div>
   );
 };

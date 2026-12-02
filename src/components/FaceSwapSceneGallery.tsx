@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, Video, Wand2, Eye } from 'lucide-react';
+import { Sparkles, Video, Wand2, Upload } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { FaceSwapScene, Template } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
@@ -31,8 +31,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
     selectedTemplate,
     setSelectedTemplate,
     selectedFaceSwapScene,
-    setSelectedFaceSwapScene,
-    setFaceSwapModalOpen
+    openFaceSwapModal
   } = useApp();
 
   // Filter only active, published scenes that have a verified real driving video asset (Draft/Inactive/image-only remain Admin-only)
@@ -174,9 +173,12 @@ export const FaceSwapSceneGallery: React.FC = () => {
     }
   };
 
+  const handleCreateOwn = () => {
+    openFaceSwapModal('upload', null);
+  };
+
   const handleUseScene = (scene: FaceSwapScene) => {
-    setSelectedFaceSwapScene(scene);
-    setFaceSwapModalOpen(true);
+    openFaceSwapModal('preset', scene);
   };
 
   return (
@@ -353,17 +355,6 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   <Video className="w-2.5 h-2.5 text-amber-400" />
                   <span>{scene.durationSeconds || 8}s</span>
                 </div>
-
-                {/* Inset Sample Face Portrait */}
-                {scene.sampleFace && (
-                  <div className="absolute bottom-2 right-2 z-[4] flex items-center gap-1 p-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-white/20 pointer-events-none">
-                    <img
-                      src={scene.sampleFace}
-                      alt="Sample Face"
-                      className="w-6 h-6 rounded-md object-cover border border-[#d4af37]/60"
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Card Meta & Controls */}
@@ -377,24 +368,24 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Two Distinct Actions: Preview vs Direct Face Swap */}
+                {/* Two Distinct Actions: Create Own (Upload Video) vs Use This (Preset Scene) */}
                 <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => handlePreviewScene(scene)}
-                    className="py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    onClick={handleCreateOwn}
+                    className="min-h-[36px] py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
                   >
-                    <Eye className="w-3 h-3 text-cyan-400" />
-                    <span>Preview</span>
+                    <Upload className="w-3 h-3 text-cyan-400 shrink-0" />
+                    <span>Create Own</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleUseScene(scene)}
-                    className="py-1.5 px-2 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 text-[10px] font-black flex items-center justify-center gap-1 shadow-sm hover:brightness-110 active:scale-95 transition-all cursor-pointer"
+                    className="min-h-[36px] py-1.5 px-2 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 text-[10px] font-black flex items-center justify-center gap-1 shadow-sm hover:brightness-110 active:scale-95 transition-all cursor-pointer"
                   >
-                    <Wand2 className="w-3 h-3 fill-stone-950" />
-                    <span>Swap Face</span>
+                    <Wand2 className="w-3 h-3 fill-stone-950 shrink-0" />
+                    <span>Use This</span>
                   </button>
                 </div>
               </div>

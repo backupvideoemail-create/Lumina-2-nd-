@@ -19,7 +19,8 @@ import {
   Mail,
   Heart,
   UploadCloud,
-  Cpu
+  Cpu,
+  MessageSquareHeart
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SUPPORT_CONFIG } from '../config/subscriptionConfig.ts';
@@ -34,6 +35,7 @@ export const ProfileView: React.FC = () => {
     setPlansModalOpen,
     setTransactionsModalOpen,
     setSupportModalOpen,
+    setFeedbackModalOpen,
     setLegalModal,
     setAuthModalOpen,
     setTopUpModalOpen,
@@ -453,6 +455,21 @@ export const ProfileView: React.FC = () => {
               <div className="flex items-center gap-3">
                 <RotateCcw className="w-4 h-4 text-stone-400" />
                 <span>Refund Policy & Guarantees</span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-stone-500" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFeedbackModalOpen(true)}
+              className="w-full min-h-[44px] p-3 rounded-2xl hover:bg-white/5 flex items-center justify-between text-xs text-stone-200 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <MessageSquareHeart className="w-4 h-4 text-[#d4af37]" />
+                <div className="text-left">
+                  <span className="block text-white font-medium">Feedback &amp; Suggestions</span>
+                  <span className="block text-[10px] text-stone-400">Report issue or suggest feature</span>
+                </div>
               </div>
               <ChevronRight className="w-4 h-4 text-stone-500" />
             </button>

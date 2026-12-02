@@ -137,6 +137,24 @@
         "badge": { "type": "string", "maxLength": 50 }
       },
       "required": ["id", "title", "type", "category"]
+    },
+    "CustomerFeedback": {
+      "title": "CustomerFeedback",
+      "description": "Authenticated customer feedback, bug reports, and feature suggestions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["feedback", "problem", "feature"] },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["new", "reviewed"] },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "reviewedAt": { "type": "string", "maxLength": 50 },
+        "reviewedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "userId", "type", "message", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -171,6 +189,10 @@
     "/templates/{templateId}": {
       "schema": "Template",
       "description": "Runtime dynamic templates catalog"
+    },
+    "/customer_feedback/{feedbackId}": {
+      "schema": "CustomerFeedback",
+      "description": "Customer feedback and suggestions reviewed by admins"
     }
   }
 }

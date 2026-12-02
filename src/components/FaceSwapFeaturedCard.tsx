@@ -28,8 +28,7 @@ import {
 export const FaceSwapFeaturedCard: React.FC = () => {
   const {
     faceSwapScenes,
-    setSelectedFaceSwapScene,
-    setFaceSwapModalOpen
+    openFaceSwapModal
   } = useApp();
 
   // Mode: 'demo' (Marketing demo video), 'after' (Swapped Face Result), 'before' (Original Driving Video)
@@ -224,8 +223,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
   }, [isCurrentVideo, currentMediaUrl, isMuted, networkProfile.allowAutoPlay]);
 
   const handleOpenFaceSwap = () => {
-    setSelectedFaceSwapScene(activeScene);
-    setFaceSwapModalOpen(true);
+    openFaceSwapModal('upload', null);
   };
 
   const handleScrollToGallery = (e: React.MouseEvent) => {

@@ -142,6 +142,22 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [sceneTitle, setSceneTitle] = useState('');
   const [sceneDescription, setSceneDescription] = useState('');
   const [sceneCategory, setSceneCategory] = useState('Viral & Trending');
+  const [faceSwapCategoryOptions, setFaceSwapCategoryOptions] = useState<string[]>([
+    'Viral & Trending',
+    'Dance & Viral',
+    'Action & Supercar',
+    'Celebrity & Luxury',
+    'Sci-Fi & Cyberpunk',
+    'Royal & Festive',
+    'Travel & Lifestyle',
+    'High Fashion',
+    'Devotional & Festive',
+    'Comedy & Memes',
+    'Couples & Romance'
+  ]);
+  const [showNewFaceSwapCategoryInput, setShowNewFaceSwapCategoryInput] = useState(false);
+  const [newFaceSwapCategoryName, setNewFaceSwapCategoryName] = useState('');
+  const [isCreatingFaceSwapCategory, setIsCreatingFaceSwapCategory] = useState(false);
   const [sceneTags, setSceneTags] = useState('Face Swap, Viral, Reels');
   const [sceneCreditCost, setSceneCreditCost] = useState<number>(45);
   const [sceneDurationSeconds, setSceneDurationSeconds] = useState<number>(8);
@@ -587,6 +603,15 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           if (data.prompts[bulkCategory]) {
             setBulkMasterPrompt(data.prompts[bulkCategory]);
           }
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/admin/faceswap/categories', { headers: getAdminHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.categories && Array.isArray(data.categories)) {
+          setFaceSwapCategoryOptions(data.categories);
         }
       })
       .catch(() => {});
@@ -2728,7 +2753,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const fetchAdminFaceSwapScenes = async (refresh: boolean = false) => {
     try {
       const url = refresh ? '/api/admin/faceswap/scenes?refresh=true' : '/api/admin/faceswap/scenes';
-      const res = await fetch(url, { headers: getAdminHeaders() });
+      const [res, catRes] = await Promise.all([
+        fetch(url, { headers: getAdminHeaders() }),
+        fetch('/api/admin/faceswap/categories', { headers: getAdminHeaders() }).catch(() => null)
+      ]);
+      if (catRes && catRes.ok) {
+        const catData = await catRes.json().catch(() => null);
+        if (catData?.categories && Array.isArray(catData.categories)) {
+          setFaceSwapCategoryOptions(catData.categories);
+        }
+      }
       if (res.ok) {
         const data = await res.json();
         if (data.scenes && Array.isArray(data.scenes)) {
@@ -2740,6 +2774,43 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       console.warn('[Admin] Could not fetch admin scenes:', err);
     }
     setAdminFaceSwapScenes(faceSwapScenes);
+  };
+
+  const handleCreateFaceSwapCategory = async () => {
+    const cleaned = newFaceSwapCategoryName.replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 2 || cleaned.length > 48) {
+      showNotification('Category name must be 2–48 characters', 'error');
+      return;
+    }
+    setIsCreatingFaceSwapCategory(true);
+    try {
+      const res = await fetch('/api/admin/faceswap/categories', {
+        method: 'POST',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ name: cleaned })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        showNotification(data?.error || 'Failed to save custom category', 'error');
+        return;
+      }
+      if (Array.isArray(data.categories)) {
+        setFaceSwapCategoryOptions(data.categories);
+      }
+      const chosen = data.category || cleaned;
+      setSceneCategory(chosen);
+      setNewFaceSwapCategoryName('');
+      setShowNewFaceSwapCategoryInput(false);
+      showNotification(
+        data.alreadyExisted
+          ? `Category "${chosen}" selected`
+          : `Custom category "${chosen}" created & saved`
+      );
+    } catch (err: any) {
+      showNotification(err?.message || 'Network error saving category', 'error');
+    } finally {
+      setIsCreatingFaceSwapCategory(false);
+    }
   };
 
   const handleSelectSampleFace = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -7526,16 +7597,62 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
-                          <label className="text-[11px] font-bold text-stone-300 block mb-1">
-                            Category
-                          </label>
-                          <input
-                            type="text"
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label className="text-[11px] font-bold text-stone-300">
+                              Category
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setShowNewFaceSwapCategoryInput((prev) => !prev)}
+                              className="text-[10px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+                            >
+                              {showNewFaceSwapCategoryInput ? 'Cancel' : '+ Add New Custom Category'}
+                            </button>
+                          </div>
+                          <select
                             value={sceneCategory}
                             onChange={(e) => setSceneCategory(e.target.value)}
-                            placeholder="e.g. Dance & Viral"
-                            className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
-                          />
+                            className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                          >
+                            {Array.from(
+                              new Set([
+                                ...faceSwapCategoryOptions,
+                                ...adminFaceSwapScenes.map((s) => (s.category || '').trim()).filter(Boolean),
+                                ...(sceneCategory ? [sceneCategory.trim()] : [])
+                              ])
+                            ).map((cat) => (
+                              <option key={cat} value={cat} className="bg-stone-900 text-white">
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+
+                          {showNewFaceSwapCategoryInput && (
+                            <div className="mt-2 flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={newFaceSwapCategoryName}
+                                onChange={(e) => setNewFaceSwapCategoryName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleCreateFaceSwapCategory();
+                                  }
+                                }}
+                                placeholder="New category name..."
+                                maxLength={48}
+                                className="flex-1 min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-black/70 border border-amber-400/50 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleCreateFaceSwapCategory}
+                                disabled={isCreatingFaceSwapCategory}
+                                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-stone-950 font-black text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                              >
+                                {isCreatingFaceSwapCategory ? '...' : 'Add'}
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         <div>

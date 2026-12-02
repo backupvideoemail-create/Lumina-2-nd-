@@ -22,6 +22,7 @@ import { FaceSwapModal } from './components/FaceSwapModal';
 import { TemplateManagerModal } from './components/TemplateManagerModal';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
+import { FeedbackModal } from './components/FeedbackModal';
 
 const AppContent: React.FC = () => {
   const { activeTab, templateManagerOpen, setTemplateManagerOpen, diagnosticsModalOpen, setDiagnosticsModalOpen, adminDashboardOpen, setAdminDashboardOpen, selectedTemplate, setLegalModal } = useApp();
@@ -183,6 +184,7 @@ const AppContent: React.FC = () => {
       <TopUpModal />
       <TransactionLedgerModal />
       <SupportModal />
+      <FeedbackModal />
       <LegalModal />
       <ReportModal />
       <AuthModal />

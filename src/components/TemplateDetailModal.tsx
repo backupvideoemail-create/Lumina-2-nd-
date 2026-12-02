@@ -59,8 +59,7 @@ export const TemplateDetailModal: React.FC = () => {
     createGeneration,
     setInsufficientCreditsModal,
     faceSwapScenes,
-    setSelectedFaceSwapScene,
-    setFaceSwapModalOpen,
+    openFaceSwapModal,
     generationGate,
     isAdmin,
     serverAdminVerified
@@ -608,7 +607,26 @@ export const TemplateDetailModal: React.FC = () => {
     reader.readAsDataURL(file);
   };
 
+  const handleOpenFaceSwapStudio = () => {
+    const matchingScene =
+      faceSwapScenes.find(
+        (s) =>
+          s.id === tpl.faceSwapSceneId ||
+          s.id === tpl.id ||
+          s.title.toLowerCase() === tpl.title.toLowerCase()
+      ) ||
+      faceSwapScenes[0] ||
+      null;
+    setSelectedTemplate(null);
+    openFaceSwapModal('preset', matchingScene);
+  };
+
   const handleGenerateClick = async () => {
+    if (tpl.isFaceSwap) {
+      handleOpenFaceSwapStudio();
+      return;
+    }
+
     if (!isAllInputsReady) {
       if (tpl.category === 'Couple') {
         setUploadError(`Couple template requires both photos: "Upload Your Photo" and "Upload Partner Photo". Please add both photos.`);
@@ -1257,27 +1275,24 @@ export const TemplateDetailModal: React.FC = () => {
         {tpl.isFaceSwap && (
           <button
             type="button"
-            onClick={() => {
-              const matchingScene = faceSwapScenes.find(
-                (s) => s.id === tpl.id || s.title.toLowerCase() === tpl.title.toLowerCase()
-              ) || faceSwapScenes[0];
-              if (matchingScene) {
-                setSelectedFaceSwapScene(matchingScene);
-              }
-              setSelectedTemplate(null);
-              setFaceSwapModalOpen(true);
-            }}
-            className="w-full py-2.5 px-3.5 rounded-2xl bg-gradient-to-r from-purple-900/40 to-indigo-900/40 border border-purple-500/40 text-purple-200 hover:text-white hover:border-purple-400/70 text-xs font-bold flex items-center justify-between transition-all cursor-pointer shadow-md"
+            onClick={handleOpenFaceSwapStudio}
+            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-900/40 to-indigo-900/40 border border-purple-500/40 text-purple-200 hover:text-white hover:border-purple-400/70 text-xs font-bold flex items-center justify-between transition-all cursor-pointer shadow-md"
           >
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-purple-400" />
-              <span>Face Swap Studio: Customize angles & presets</span>
+            <div className="flex items-center gap-2 text-left">
+              <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
+              <div>
+                <span className="block">Open Multi-Photo Face Swap Studio (4–5 Photos Recommended)</span>
+                <span className="block text-[10px] text-purple-300/80 font-normal">
+                  Front, Left, Right और 3/4 Angle फोटो के साथ बेहतर रिजल्ट पाएं
+                </span>
+              </div>
             </div>
-            <ChevronRight className="w-4 h-4 text-purple-300" />
+            <ChevronRight className="w-4 h-4 text-purple-300 shrink-0" />
           </button>
         )}
 
-        {/* 3. MULTI-INPUT SLOTS / SELECTION AREA */}
+        {/* 3. MULTI-INPUT SLOTS / SELECTION AREA (Non-FaceSwap templates) */}
+        {!tpl.isFaceSwap && (
         <section className="space-y-2.5">
           <div className="flex items-center justify-between px-1">
             <div className="flex items-center gap-2">
@@ -1742,6 +1757,7 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           )}
         </section>
+        )}
 
         {/* 4. RELATED TEMPLATES SECTION */}
         {relatedTemplates.length > 0 && (
@@ -1799,9 +1815,20 @@ export const TemplateDetailModal: React.FC = () => {
 
           <button
             onClick={handleGenerateClick}
-            disabled={isGenerating || isCustomerPaused || isTemplateBlockedForCustomer || !isAllInputsReady || isQuotePending || liveCreditCost <= 0}
+            disabled={
+              isGenerating ||
+              isCustomerPaused ||
+              isTemplateBlockedForCustomer ||
+              (!tpl.isFaceSwap && !isAllInputsReady) ||
+              isQuotePending ||
+              liveCreditCost <= 0
+            }
             className={`w-full py-3.5 sm:py-4 px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-              !isCustomerPaused && !isTemplateBlockedForCustomer && isAllInputsReady && !isQuotePending && liveCreditCost > 0
+              !isCustomerPaused &&
+              !isTemplateBlockedForCustomer &&
+              (tpl.isFaceSwap || isAllInputsReady) &&
+              !isQuotePending &&
+              liveCreditCost > 0
                 ? 'gold-button shadow-[0_10px_30px_rgba(212,175,55,0.35)]'
                 : 'bg-stone-800 text-stone-400 border border-white/10'
             }`}
@@ -1820,11 +1847,13 @@ export const TemplateDetailModal: React.FC = () => {
                       ? 'Generation Temporarily Paused'
                       : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
                       ? (isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable')
+                      : tpl.isFaceSwap
+                      ? 'Swap Face Now'
                       : isAllInputsReady
-                      ? (tpl.isFaceSwap ? 'Swap Face Now' : (isVideo ? 'Create Video Now' : 'Create Photo Now'))
+                      ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
                       : (tpl.category === 'Couple'
                           ? (filledSlotsCount === 0 ? 'Upload 2 Photos to Continue' : 'Upload Partner Photo to Continue')
-                          : (tpl.isFaceSwap ? 'Add Photo to Swap Face' : `Add ${totalSlots - filledSlotsCount} More ${hasVideoSlots ? 'Video' : 'Photo'}`))}
+                          : `Add ${totalSlots - filledSlotsCount} More ${hasVideoSlots ? 'Video' : 'Photo'}`)}
                   </span>
                 </>
               )}

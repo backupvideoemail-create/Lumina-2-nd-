@@ -530,6 +530,24 @@ export interface OwnerOmniTestRecord {
   createdAt: string;
 }
 
+export type FaceSwapEntryMode = 'upload' | 'preset';
+
+export type CustomerFeedbackType = 'feedback' | 'problem' | 'feature';
+export type CustomerFeedbackStatus = 'new' | 'reviewed';
+
+export interface CustomerFeedback {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  userName?: string;
+  type: CustomerFeedbackType;
+  message: string;
+  status: CustomerFeedbackStatus;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
 export interface FaceSwapGenerateRequest {
   sceneId?: string;
   sourceVideoUrl?: string;

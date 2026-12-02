@@ -9,6 +9,7 @@ import {
   PricingPlan,
   TopUpOption,
   FaceSwapScene,
+  FaceSwapEntryMode,
   FaceSwapGenerateRequest,
   GenerationResult,
   IntroOfferStatus,
@@ -84,6 +85,10 @@ interface AppContextType {
   setSelectedFaceSwapScene: (scene: FaceSwapScene | null) => void;
   faceSwapModalOpen: boolean;
   setFaceSwapModalOpen: (open: boolean) => void;
+  faceSwapInitialMode: FaceSwapEntryMode;
+  openFaceSwapModal: (mode: FaceSwapEntryMode, scene?: FaceSwapScene | null) => void;
+  faceSwapHelpOpen: boolean;
+  setFaceSwapHelpOpen: (open: boolean) => void;
   generateFaceSwapVideo: (
     payloadOrSceneId: string | FaceSwapGenerateRequest,
     legacyFacePhotoUrl?: string
@@ -180,6 +185,8 @@ interface AppContextType {
   setInsufficientCreditsModal: (val: { open: boolean; requiredCredits: number; availableCredits: number } | null) => void;
   supportModalOpen: boolean;
   setSupportModalOpen: (open: boolean) => void;
+  feedbackModalOpen: boolean;
+  setFeedbackModalOpen: (open: boolean) => void;
   legalModal: 'privacy' | 'terms' | 'refund' | 'delete' | null;
   setLegalModal: (modal: 'privacy' | 'terms' | 'refund' | 'delete' | null) => void;
   reportModalGenId: string | null;
@@ -383,6 +390,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [faceSwapScenes, setFaceSwapScenes] = useState<FaceSwapScene[]>(SEED_FACE_SWAP_SCENES);
   const [selectedFaceSwapScene, setSelectedFaceSwapScene] = useState<FaceSwapScene | null>(null);
   const [faceSwapModalOpen, setFaceSwapModalOpen] = useState(false);
+  const [faceSwapInitialMode, setFaceSwapInitialMode] = useState<FaceSwapEntryMode>('upload');
+  const [faceSwapHelpOpen, setFaceSwapHelpOpen] = useState(false);
+
+  const openFaceSwapModal = useCallback((mode: FaceSwapEntryMode, scene: FaceSwapScene | null = null) => {
+    setFaceSwapInitialMode(mode);
+    setSelectedFaceSwapScene(scene);
+    setFaceSwapModalOpen(true);
+  }, []);
 
   // Clean initial user state: starts at NULL for unauthenticated visitors
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -435,6 +450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [topUpModalOpen, setTopUpModalOpen] = useState(false);
   const [insufficientCreditsModal, setInsufficientCreditsModal] = useState<{ open: boolean; requiredCredits: number; availableCredits: number } | null>(null);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | 'refund' | 'delete' | null>(null);
   const [reportModalGenId, setReportModalGenId] = useState<string | null>(null);
   const [transactionsModalOpen, setTransactionsModalOpen] = useState(false);
@@ -1682,6 +1698,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSelectedFaceSwapScene,
         faceSwapModalOpen,
         setFaceSwapModalOpen,
+        faceSwapInitialMode,
+        openFaceSwapModal,
+        faceSwapHelpOpen,
+        setFaceSwapHelpOpen,
         generateFaceSwapVideo,
         templates,
         loadingTemplates,
@@ -1744,6 +1764,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setInsufficientCreditsModal,
         supportModalOpen,
         setSupportModalOpen,
+        feedbackModalOpen,
+        setFeedbackModalOpen,
         legalModal,
         setLegalModal,
         reportModalGenId,

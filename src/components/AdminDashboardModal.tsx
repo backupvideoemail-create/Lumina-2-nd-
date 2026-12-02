@@ -20,9 +20,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Users,
-  Bell
+  Bell,
+  MessageSquareHeart
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { CustomerFeedback } from '../types';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { mediaCacheStorage, MediaCacheTelemetry } from '../services/media/mediaCacheStorage';
 import { getQueueStats, QueueStats } from '../services/media/hdDownloadQueue';
@@ -293,7 +295,7 @@ interface UserActivityData {
   };
 }
 
-type DashboardTab = 'gallery' | 'diagnostics' | 'health_check' | 'system_health' | 'logs' | 'user_activity';
+type DashboardTab = 'gallery' | 'diagnostics' | 'health_check' | 'system_health' | 'logs' | 'user_activity' | 'feedback';
 
 export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen, onClose }) => {
   const {
@@ -344,6 +346,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const [userActivity, setUserActivity] = useState<UserActivityData | null>(null);
   const [userActivityLoading, setUserActivityLoading] = useState(false);
   const [userActivityError, setUserActivityError] = useState<string | null>(null);
+
+  const [customerFeedback, setCustomerFeedback] = useState<CustomerFeedback[]>([]);
+  const [customerFeedbackLoading, setCustomerFeedbackLoading] = useState(false);
+  const [customerFeedbackError, setCustomerFeedbackError] = useState<string | null>(null);
+  const [markingFeedbackId, setMarkingFeedbackId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -552,6 +559,47 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
       setQueueStats(null);
     }
   }, []);
+
+  const fetchCustomerFeedback = useCallback(async () => {
+    setCustomerFeedbackLoading(true);
+    try {
+      const res = await fetch('/api/admin/feedback', { headers: getHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setCustomerFeedback(Array.isArray(data.feedback) ? data.feedback : []);
+        setCustomerFeedbackError(null);
+      } else {
+        setCustomerFeedbackError(data?.error || `HTTP ${res.status}`);
+      }
+    } catch (err: any) {
+      setCustomerFeedbackError(err?.message || 'Network error loading feedback');
+    } finally {
+      setCustomerFeedbackLoading(false);
+    }
+  }, [getHeaders]);
+
+  const handleMarkFeedbackReviewed = useCallback(async (feedbackId: string) => {
+    setMarkingFeedbackId(feedbackId);
+    try {
+      const res = await fetch(`/api/admin/feedback/${encodeURIComponent(feedbackId)}/review`, {
+        method: 'PATCH',
+        headers: getHeaders()
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.feedback) {
+        setCustomerFeedback((prev) =>
+          prev.map((item) => (item.id === feedbackId ? data.feedback : item))
+        );
+        setCustomerFeedbackError(null);
+      } else {
+        setCustomerFeedbackError(data?.error || `Failed to update feedback (${res.status})`);
+      }
+    } catch (err: any) {
+      setCustomerFeedbackError(err?.message || 'Network error updating feedback');
+    } finally {
+      setMarkingFeedbackId(null);
+    }
+  }, [getHeaders]);
 
   const fetchUserActivity = useCallback(async () => {
     setUserActivityLoading(true);
@@ -1313,6 +1361,24 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
           >
             <Users className={`w-4 h-4 ${activeTab === 'user_activity' ? 'text-pink-400' : 'text-pink-400/75'}`} />
             <span>User Activity</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'feedback'}
+            onClick={() => {
+              setActiveTab('feedback');
+              fetchCustomerFeedback();
+            }}
+            className={`min-h-[44px] px-3.5 py-2 rounded-t-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 border-x border-t-2 ${
+              activeTab === 'feedback'
+                ? 'bg-[#191510] text-amber-300 border-t-amber-400 border-x-amber-500/30 shadow-inner'
+                : 'text-stone-300 bg-white/[0.03] hover:bg-white/[0.07] hover:text-white border-transparent'
+            }`}
+          >
+            <MessageSquareHeart className={`w-4 h-4 ${activeTab === 'feedback' ? 'text-amber-300' : 'text-amber-400/75'}`} />
+            <span>Customer Feedback</span>
           </button>
         </div>
 
@@ -2362,6 +2428,140 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {/* TAB 7: Customer Feedback & Suggestions Inbox */}
+          {activeTab === 'feedback' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-[#191510] to-[#100f14] border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-base font-bold text-white flex items-center gap-2">
+                    <MessageSquareHeart className="w-4 h-4 text-amber-400" />
+                    <span>Customer Feedback &amp; Suggestions Inbox</span>
+                  </h4>
+                  <p className="text-xs text-stone-300 mt-0.5">
+                    Review customer feedback, problem reports, and feature ideas persisted in Firestore.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2.5 py-1 rounded-xl bg-black/40 border border-white/10 text-[11px] font-mono text-amber-300">
+                    {customerFeedback.filter((f) => f.status !== 'reviewed').length} New · {customerFeedback.length} Total
+                  </span>
+                  <button
+                    type="button"
+                    onClick={fetchCustomerFeedback}
+                    disabled={customerFeedbackLoading}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-stone-200 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${customerFeedbackLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {customerFeedbackError && (
+                <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{customerFeedbackError}</span>
+                </div>
+              )}
+
+              {customerFeedbackLoading && customerFeedback.length === 0 ? (
+                <div className="py-12 text-center text-stone-400 text-xs">
+                  Loading customer feedback...
+                </div>
+              ) : customerFeedback.length === 0 ? (
+                <div className="py-12 text-center rounded-2xl border border-white/10 bg-black/30 space-y-1.5">
+                  <MessageSquareHeart className="w-8 h-8 text-stone-600 mx-auto" />
+                  <p className="text-sm font-semibold text-stone-300">No customer feedback yet</p>
+                  <p className="text-xs text-stone-500">Customer feedback, problems, and feature suggestions will appear here.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {customerFeedback.map((item) => {
+                    const isReviewed = item.status === 'reviewed';
+                    const typeLabel =
+                      item.type === 'problem'
+                        ? 'Report a Problem'
+                        : item.type === 'feature'
+                        ? 'Suggest a New Feature'
+                        : 'Application Feedback';
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-4 rounded-2xl border transition-colors ${
+                          isReviewed
+                            ? 'bg-black/30 border-white/10 opacity-80'
+                            : 'bg-[#17141f] border-amber-500/35'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border ${
+                                  item.type === 'problem'
+                                    ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                                    : item.type === 'feature'
+                                    ? 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                                    : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                }`}
+                              >
+                                {typeLabel}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase ${
+                                  isReviewed
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                    : 'bg-amber-400 text-stone-950'
+                                }`}
+                              >
+                                {isReviewed ? 'Reviewed' : 'New'}
+                              </span>
+                              <span className="text-[11px] font-mono text-stone-400">
+                                {item.createdAt ? new Date(item.createdAt).toLocaleString() : 'N/A'}
+                              </span>
+                            </div>
+
+                            <div className="text-xs text-stone-200 font-semibold">
+                              {item.userName || 'Customer'}{' '}
+                              {item.userEmail && (
+                                <span className="text-amber-200/90 font-mono text-[11px]">
+                                  ({item.userEmail})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0">
+                            {isReviewed ? (
+                              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Reviewed</span>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkFeedbackReviewed(item.id)}
+                                disabled={markingFeedbackId === item.id}
+                                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-stone-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{markingFeedbackId === item.id ? 'Saving...' : 'Mark Reviewed'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="mt-3 p-3 rounded-xl bg-black/45 border border-white/5 text-xs sm:text-[13px] text-stone-100 whitespace-pre-wrap leading-relaxed">
+                          {item.message}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

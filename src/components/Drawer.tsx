@@ -16,7 +16,8 @@ import {
   ChevronRight,
   ExternalLink,
   Cpu,
-  UploadCloud
+  UploadCloud,
+  MessageSquareHeart
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useApp } from '../context/AppContext';
@@ -35,6 +36,7 @@ export const Drawer: React.FC = () => {
     isIntroEligible,
     introOfferState,
     setSupportModalOpen,
+    setFeedbackModalOpen,
     setLegalModal,
     setAuthModalOpen,
     setTemplateManagerOpen,
@@ -251,6 +253,21 @@ export const Drawer: React.FC = () => {
                   <div className="flex items-center gap-3">
                     <HelpCircle className="w-4 h-4 text-stone-400" />
                     <span>Support & FAQs</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-stone-600" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    setFeedbackModalOpen(true);
+                  }}
+                  className="w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium text-stone-300 hover:bg-white/5 hover:text-white transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <MessageSquareHeart className="w-4 h-4 text-[#d4af37]" />
+                    <span>Feedback &amp; Suggestions</span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-stone-600" />
                 </button>

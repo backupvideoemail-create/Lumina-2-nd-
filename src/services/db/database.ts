@@ -30,7 +30,9 @@ import type {
   IntroOfferState,
   PendingIntroPaymentSummary,
   FaceSwapScene,
-  OwnerOmniTestRecord
+  OwnerOmniTestRecord,
+  CustomerFeedback,
+  CustomerFeedbackType
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -932,7 +934,23 @@ export interface ProductionDatabaseSchema {
   fxCache?: { rate: number; source: string; fetchedAt: string; expiresAt: string } | null;
   ownerOmniTests?: OwnerOmniTestRecord[];
   generationGate?: CustomerGenerationGateConfig;
+  customFaceSwapCategories?: string[];
+  customerFeedback?: CustomerFeedback[];
 }
+
+export const DEFAULT_FACESWAP_CATEGORIES: string[] = [
+  'Viral & Trending',
+  'Dance & Viral',
+  'Action & Supercar',
+  'Celebrity & Luxury',
+  'Sci-Fi & Cyberpunk',
+  'Royal & Festive',
+  'Travel & Lifestyle',
+  'High Fashion',
+  'Devotional & Festive',
+  'Comedy & Memes',
+  'Couples & Romance'
+];
 
 export interface CustomerGenerationGateConfig {
   customerGenerationPaused: boolean;
@@ -1187,6 +1205,8 @@ export class ProductionDatabase {
         adminLogs: [],
         fxCache: null,
         ownerOmniTests: [],
+        customFaceSwapCategories: [],
+        customerFeedback: [],
         generationGate: {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1243,7 +1263,9 @@ export class ProductionDatabase {
         pricingBannerDoc,
         gateDoc,
         logsSnap,
-        metaDoc
+        metaDoc,
+        faceSwapCatsDoc,
+        feedbackSnap
       ] = await Promise.all([
         fsDb.collection('wallets').get(),
         fsDb.collection('users').get(),
@@ -1264,7 +1286,9 @@ export class ProductionDatabase {
         optionalGet(fsDb.collection('config').doc('pricing_banner').get()),
         optionalGet(fsDb.collection('config').doc('generation_gate').get()),
         optionalGet(fsDb.collection('admin_logs').get()),
-        optionalGet(fsDb.collection('config').doc('catalog_metadata').get())
+        optionalGet(fsDb.collection('config').doc('catalog_metadata').get()),
+        optionalGet(fsDb.collection('config').doc('faceswap_categories').get()),
+        optionalGet(fsDb.collection('customer_feedback').orderBy('createdAt', 'desc').limit(150).get())
       ]);
 
       // 1. Wallets
@@ -1447,6 +1471,22 @@ export class ProductionDatabase {
       // 14. Hydrate Catalog Metadata Revision on startup
       if (metaDoc?.exists && typeof metaDoc.data()?.revision === 'number') {
         this.catalogRevision = metaDoc.data()!.revision;
+      }
+
+      // 15. Hydrate Custom FaceSwap Categories & Customer Feedback
+      if (faceSwapCatsDoc?.exists && Array.isArray(faceSwapCatsDoc.data()?.categories)) {
+        this.db.customFaceSwapCategories = faceSwapCatsDoc.data()!.categories.filter(
+          (c: any) => typeof c === 'string' && c.trim().length > 0
+        );
+      }
+      if (feedbackSnap && !feedbackSnap.empty) {
+        const loadedFeedback: CustomerFeedback[] = [];
+        feedbackSnap.forEach((d: any) => {
+          loadedFeedback.push(d.data() as CustomerFeedback);
+        });
+        this.db.customerFeedback = loadedFeedback.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
       }
 
       if (!isIsolatedTestEnv) {
@@ -1662,6 +1702,8 @@ export class ProductionDatabase {
         parsed.adminLogs = parsed.adminLogs || [];
         parsed.fxCache = parsed.fxCache || null;
         parsed.ownerOmniTests = parsed.ownerOmniTests || [];
+        parsed.customFaceSwapCategories = Array.isArray(parsed.customFaceSwapCategories) ? parsed.customFaceSwapCategories : [];
+        parsed.customerFeedback = Array.isArray(parsed.customerFeedback) ? parsed.customerFeedback : [];
         parsed.generationGate = parsed.generationGate || {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1697,6 +1739,8 @@ export class ProductionDatabase {
       adminLogs: [],
       fxCache: null,
       ownerOmniTests: [],
+      customFaceSwapCategories: [],
+      customerFeedback: [],
       generationGate: {
         customerGenerationPaused: false,
         reason: 'Customer generation is active.',
@@ -5457,6 +5501,265 @@ export class ProductionDatabase {
     this.db.generationGate = updated;
     this.save();
     return updated;
+  }
+
+  /* =========================================================================
+     CUSTOM FACESWAP CATEGORIES (Admin Create-Only, Firestore Authoritative)
+  ========================================================================= */
+  public getFaceSwapCategories(): {
+    categories: string[];
+    customCategories: string[];
+    defaultCategories: string[];
+  } {
+    const custom = Array.isArray(this.db.customFaceSwapCategories) ? this.db.customFaceSwapCategories : [];
+    const sceneCats = (this.db.faceSwapScenes || [])
+      .map((s) => (s.category || '').trim())
+      .filter(Boolean);
+
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const raw of [...DEFAULT_FACESWAP_CATEGORIES, ...custom, ...sceneCats]) {
+      const clean = raw.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(clean);
+      }
+    }
+    return {
+      categories: merged,
+      customCategories: [...custom],
+      defaultCategories: [...DEFAULT_FACESWAP_CATEGORIES]
+    };
+  }
+
+  public async getFaceSwapCategoriesAuthoritative(): Promise<{
+    categories: string[];
+    customCategories: string[];
+    defaultCategories: string[];
+  }> {
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const docSnap = await fsDb.collection('config').doc('faceswap_categories').get();
+        if (docSnap?.exists && Array.isArray(docSnap.data()?.categories)) {
+          this.db.customFaceSwapCategories = docSnap
+            .data()!
+            .categories.filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+            .map((c: string) => c.trim());
+        }
+      } catch (err: any) {
+        console.warn('[Database] getFaceSwapCategoriesAuthoritative note:', err?.message || err);
+      }
+    }
+    return this.getFaceSwapCategories();
+  }
+
+  public async addCustomFaceSwapCategory(
+    name: string,
+    actorEmail?: string
+  ): Promise<{
+    category: string;
+    alreadyExisted: boolean;
+    categories: string[];
+    customCategories: string[];
+  }> {
+    const cleaned = (name || '').replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 2 || cleaned.length > 48) {
+      throw new Error('Category name must be between 2 and 48 characters.');
+    }
+
+    const fsDb = this.firestoreDb;
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to save custom FaceSwap category.');
+    }
+
+    // Hydrate latest custom categories first if Firestore is active
+    if (fsDb) {
+      try {
+        const existingDoc = await fsDb.collection('config').doc('faceswap_categories').get();
+        if (existingDoc?.exists && Array.isArray(existingDoc.data()?.categories)) {
+          this.db.customFaceSwapCategories = existingDoc
+            .data()!
+            .categories.filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+            .map((c: string) => c.trim());
+        }
+      } catch (err: any) {
+        throw new AuthoritativeDatabaseError(`Failed to read FaceSwap categories from Firestore: ${err?.message || err}`);
+      }
+    }
+
+    const existingList = this.getFaceSwapCategories();
+    const existingMatch = existingList.categories.find(
+      (c) => c.toLowerCase() === cleaned.toLowerCase()
+    );
+    if (existingMatch) {
+      return {
+        category: existingMatch,
+        alreadyExisted: true,
+        categories: existingList.categories,
+        customCategories: existingList.customCategories
+      };
+    }
+
+    const nextCustom = Array.from(
+      new Set([...(this.db.customFaceSwapCategories || []), cleaned])
+    );
+
+    if (fsDb) {
+      await fsDb.collection('config').doc('faceswap_categories').set(
+        JSON.parse(
+          JSON.stringify({
+            categories: nextCustom,
+            updatedAt: new Date().toISOString(),
+            updatedBy: actorEmail || 'authorized_admin'
+          })
+        ),
+        { merge: true }
+      );
+    } else if (!isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database connection is required to persist custom FaceSwap categories.');
+    }
+
+    this.db.customFaceSwapCategories = nextCustom;
+    this.save();
+    const updated = this.getFaceSwapCategories();
+    return {
+      category: cleaned,
+      alreadyExisted: false,
+      categories: updated.categories,
+      customCategories: updated.customCategories
+    };
+  }
+
+  /* =========================================================================
+     CUSTOMER FEEDBACK & SUGGESTIONS (Authenticated Firestore Inbox)
+  ========================================================================= */
+  public async submitCustomerFeedback(params: {
+    userId: string;
+    userEmail?: string;
+    userName?: string;
+    type: CustomerFeedbackType;
+    message: string;
+  }): Promise<CustomerFeedback> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to save customer feedback.');
+    }
+    const cleanMessage = (params.message || '').trim();
+    if (cleanMessage.length < 5 || cleanMessage.length > 2000) {
+      throw new Error('Feedback message must be between 5 and 2000 characters.');
+    }
+
+    const validType: CustomerFeedbackType =
+      params.type === 'problem' || params.type === 'feature' ? params.type : 'feedback';
+
+    const record: CustomerFeedback = {
+      id: `fb_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      userId: params.userId,
+      userEmail: params.userEmail?.trim() || undefined,
+      userName: params.userName?.trim() || undefined,
+      type: validType,
+      message: cleanMessage,
+      status: 'new',
+      createdAt: new Date().toISOString()
+    };
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const payload = JSON.parse(JSON.stringify(record));
+      assertValidFirestoreEntity(payload);
+      await fsDb.collection('customer_feedback').doc(record.id).set(payload, { merge: true });
+    } else if (!isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database connection is required to save feedback.');
+    }
+
+    if (!Array.isArray(this.db.customerFeedback)) {
+      this.db.customerFeedback = [];
+    }
+    this.db.customerFeedback.unshift(record);
+    if (this.db.customerFeedback.length > 250) {
+      this.db.customerFeedback = this.db.customerFeedback.slice(0, 250);
+    }
+    this.save();
+    return record;
+  }
+
+  public async getCustomerFeedbackAuthoritative(limit = 150): Promise<CustomerFeedback[]> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to list customer feedback.');
+    }
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const snap = await fsDb
+        .collection('customer_feedback')
+        .orderBy('createdAt', 'desc')
+        .limit(limit)
+        .get();
+      const items: CustomerFeedback[] = [];
+      if (snap && !snap.empty) {
+        snap.forEach((doc: any) => {
+          items.push(doc.data() as CustomerFeedback);
+        });
+      }
+      items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      this.db.customerFeedback = items;
+      return items.slice(0, limit);
+    }
+    return [...(this.db.customerFeedback || [])]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
+  }
+
+  public async markCustomerFeedbackReviewed(
+    feedbackId: string,
+    adminEmail: string
+  ): Promise<CustomerFeedback | null> {
+    if (!feedbackId || typeof feedbackId !== 'string') return null;
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to update feedback.');
+    }
+
+    const fsDb = this.firestoreDb;
+    const nowIso = new Date().toISOString();
+
+    if (fsDb) {
+      const docRef = fsDb.collection('customer_feedback').doc(feedbackId.trim());
+      const docSnap = await docRef.get();
+      if (!docSnap.exists) {
+        return null;
+      }
+      const existing = docSnap.data() as CustomerFeedback;
+      const updated: CustomerFeedback = {
+        ...existing,
+        status: 'reviewed',
+        reviewedAt: nowIso,
+        reviewedBy: adminEmail || 'authorized_admin'
+      };
+      const payload = JSON.parse(JSON.stringify(updated));
+      assertValidFirestoreEntity(payload);
+      await docRef.set(payload, { merge: true });
+
+      const list = Array.isArray(this.db.customerFeedback) ? this.db.customerFeedback : [];
+      const idx = list.findIndex((f) => f.id === updated.id);
+      if (idx >= 0) {
+        list[idx] = updated;
+      } else {
+        list.unshift(updated);
+      }
+      this.db.customerFeedback = list;
+      this.save();
+      return updated;
+    }
+
+    const list = Array.isArray(this.db.customerFeedback) ? this.db.customerFeedback : [];
+    const target = list.find((f) => f.id === feedbackId.trim());
+    if (!target) return null;
+    target.status = 'reviewed';
+    target.reviewedAt = nowIso;
+    target.reviewedBy = adminEmail || 'authorized_admin';
+    this.save();
+    return target;
   }
 }
 

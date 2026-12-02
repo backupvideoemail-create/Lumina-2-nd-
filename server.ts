@@ -4643,6 +4643,43 @@ const handleFaceSwapConfig = (req: express.Request, res: express.Response) => {
 app.put('/api/admin/faceswap/config', requireAdmin, handleFaceSwapConfig);
 app.post('/api/admin/faceswap/config', requireAdmin, handleFaceSwapConfig);
 
+// Face Swap Custom Categories API (Admin create-only, Firestore persisted)
+app.get('/api/admin/faceswap/categories', requireAdmin, async (_req, res) => {
+  try {
+    const result = await prodDb.getFaceSwapCategoriesAuthoritative();
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to load FaceSwap categories' });
+  }
+});
+
+app.post('/api/admin/faceswap/categories', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
+    const cleaned = rawName.replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 2 || cleaned.length > 48) {
+      return res.status(400).json({
+        error: 'Category name must be between 2 and 48 characters.',
+        code: 'INVALID_CATEGORY_NAME'
+      });
+    }
+    const saved = await prodDb.addCustomFaceSwapCategory(cleaned, adminUser?.email || 'authorized_admin');
+    return res.status(saved.alreadyExisted ? 200 : 201).json({
+      success: true,
+      ...saved
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(400).json({ error: err?.message || 'Failed to add custom FaceSwap category' });
+  }
+});
+
 // Face Swap Individual Scenes API
 app.get('/api/faceswap/scenes', (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -6608,6 +6645,102 @@ app.post('/api/reports', requireAuth, rateLimit(60000, 30), async (req, res) => 
     return res.status(500).json({ error: 'Failed to persist safety report' });
   }
 });
+
+// Customer Feedback & Suggestions API (Authenticated, rate-limited + anti-spam cooldown, Firestore persisted)
+const feedbackCooldownMap = new Map<string, number>();
+const FEEDBACK_COOLDOWN_MS = 15_000;
+
+app.post('/api/feedback', requireAuth, rateLimit(60000, 5), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const rawType = typeof req.body?.type === 'string' ? req.body.type.trim().toLowerCase() : '';
+  const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+
+  if (rawType !== 'feedback' && rawType !== 'problem' && rawType !== 'feature') {
+    return res.status(400).json({
+      error: 'Please select a valid feedback category (feedback, problem, or feature).',
+      code: 'INVALID_FEEDBACK_TYPE'
+    });
+  }
+
+  if (rawMessage.length < 5 || rawMessage.length > 2000) {
+    return res.status(400).json({
+      error: 'Please enter between 5 and 2000 characters in your message.',
+      code: 'INVALID_FEEDBACK_MESSAGE'
+    });
+  }
+
+  if (!isIsolatedTestEnv) {
+    const lastSentAt = feedbackCooldownMap.get(user.id) || 0;
+    const elapsed = Date.now() - lastSentAt;
+    if (elapsed < FEEDBACK_COOLDOWN_MS) {
+      const waitSec = Math.ceil((FEEDBACK_COOLDOWN_MS - elapsed) / 1000);
+      return res.status(429).json({
+        error: `Please wait ${waitSec}s before sending another feedback submission.`,
+        code: 'FEEDBACK_COOLDOWN'
+      });
+    }
+  }
+
+  try {
+    const saved = await prodDb.submitCustomerFeedback({
+      userId: user.id,
+      userEmail: user.email,
+      userName: user.name,
+      type: rawType,
+      message: rawMessage
+    });
+    if (!isIsolatedTestEnv) {
+      feedbackCooldownMap.set(user.id, Date.now());
+    }
+    return res.status(201).json({ success: true, feedback: saved });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    console.error('[Feedback API Error]:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to submit feedback right now.' });
+  }
+});
+
+app.get('/api/admin/feedback', requireAdmin, async (_req, res) => {
+  try {
+    const items = await prodDb.getCustomerFeedbackAuthoritative(150);
+    return res.json({ success: true, feedback: items });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    console.error('[Admin Feedback Fetch Error]:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to load customer feedback.' });
+  }
+});
+
+const handleReviewFeedback = async (req: express.Request, res: express.Response) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const feedbackId = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+    if (!feedbackId) {
+      return res.status(400).json({ error: 'Missing feedback ID' });
+    }
+    const updated = await prodDb.markCustomerFeedbackReviewed(
+      feedbackId,
+      adminUser?.email || 'authorized_admin'
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Feedback entry not found' });
+    }
+    return res.json({ success: true, feedback: updated });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    console.error('[Admin Feedback Review Error]:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to mark feedback as reviewed.' });
+  }
+};
+
+app.patch('/api/admin/feedback/:id/review', requireAdmin, handleReviewFeedback);
+app.post('/api/admin/feedback/:id/review', requireAdmin, handleReviewFeedback);
 
 /* =========================================================================
    6. AI GENERATION PIPELINE (ATOMIC RESERVE & 100% FAILURE REFUND)
