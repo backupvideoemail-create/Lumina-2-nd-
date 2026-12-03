@@ -155,6 +155,21 @@
         "reviewedBy": { "type": "string", "maxLength": 200 }
       },
       "required": ["id", "userId", "type", "message", "status", "createdAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Server-managed app configuration documents including banners, FaceSwap tutorial video, scenes, and categories",
+      "type": "object",
+      "properties": {
+        "videoUrl": { "type": "string", "maxLength": 2000 },
+        "isPublished": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 160 },
+        "storageProvider": { "type": "string", "enum": ["cloudflare_r2"] },
+        "r2Key": { "type": "string", "maxLength": 500 },
+        "fileId": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "maxLength": 50 },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      }
     }
   },
   "firestore": {
@@ -189,6 +204,10 @@
     "/templates/{templateId}": {
       "schema": "Template",
       "description": "Runtime dynamic templates catalog"
+    },
+    "/config/{configId}": {
+      "schema": "AppConfig",
+      "description": "App configuration docs (banners, faceswap_demo, faceswap_tutorial, faceswap_scenes, faceswap_categories)"
     },
     "/customer_feedback/{feedbackId}": {
       "schema": "CustomerFeedback",

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, CheckCircle2, AlertTriangle, Video, Camera, Sparkles, ShieldCheck } from 'lucide-react';
+import { useApp } from '../context/AppContext';
 
 interface FaceSwapHelpModalProps {
   isOpen: boolean;
@@ -7,11 +8,15 @@ interface FaceSwapHelpModalProps {
 }
 
 export const FaceSwapHelpModal: React.FC<FaceSwapHelpModalProps> = ({ isOpen, onClose }) => {
+  const { faceSwapTutorialVideo } = useApp();
   const [lang, setLang] = useState<'hi' | 'en'>('hi');
 
   if (!isOpen) return null;
 
   const isHi = lang === 'hi';
+  const hasPublishedTutorial = Boolean(
+    faceSwapTutorialVideo?.isPublished && faceSwapTutorialVideo?.videoUrl
+  );
 
   return (
     <div
@@ -20,7 +25,11 @@ export const FaceSwapHelpModal: React.FC<FaceSwapHelpModalProps> = ({ isOpen, on
       aria-modal="true"
       aria-label={isHi ? 'Face Swap गाइड' : 'Face Swap How It Works'}
     >
-      <div className="relative w-full max-w-3xl bg-[#0e0d13] border border-[#d4af37]/35 rounded-3xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+      <div
+        className={`relative w-full ${
+          hasPublishedTutorial ? 'max-w-5xl' : 'max-w-3xl'
+        } bg-[#0e0d13] border border-[#d4af37]/35 rounded-3xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden`}
+      >
         {/* Header */}
         <div className="px-4 py-3.5 sm:px-6 border-b border-white/10 bg-[#14121b] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -69,9 +78,47 @@ export const FaceSwapHelpModal: React.FC<FaceSwapHelpModalProps> = ({ isOpen, on
         </div>
 
         {/* Independent Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-          {/* STEP 1: Choose or Upload Video */}
-          <section className="p-4 rounded-2xl bg-[#15141c] border border-white/10 space-y-3">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className={hasPublishedTutorial ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start' : ''}>
+            {hasPublishedTutorial && faceSwapTutorialVideo?.videoUrl && (
+              <section className="lg:col-span-5 p-4 rounded-2xl bg-[#15141c] border border-[#d4af37]/35 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-lg bg-[#d4af37]/20 border border-[#d4af37]/40 text-[#f5d77f] flex items-center justify-center shrink-0">
+                      <Video className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-xs sm:text-sm font-extrabold text-white truncate">
+                        {faceSwapTutorialVideo.title || (isHi ? 'Create Own ट्यूटोरियल वीडियो' : 'Create Own Tutorial Video')}
+                      </h3>
+                      <span className="text-[10px] text-amber-300/90 font-semibold block">
+                        {isHi ? 'देखकर सीखें · Play दबाएँ' : 'Tap Play to Watch'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative rounded-xl overflow-hidden bg-black border border-white/10 aspect-[9/14] max-h-[420px] w-full flex items-center justify-center">
+                  <video
+                    src={faceSwapTutorialVideo.videoUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+
+                <p className="text-[11px] text-stone-300 leading-relaxed">
+                  {isHi
+                    ? 'अपना वीडियो और 4–5 अलग एंगल की साफ फोटो कैसे चुनें — इस छोटे वीडियो में देखें।'
+                    : 'Watch how to select your own source video and 4–5 clear multi-angle face photos.'}
+                </p>
+              </section>
+            )}
+
+            <div className={`${hasPublishedTutorial ? 'lg:col-span-7' : ''} space-y-5`}>
+              {/* STEP 1: Choose or Upload Video */}
+              <section className="p-4 rounded-2xl bg-[#15141c] border border-white/10 space-y-3">
             <div className="flex items-center gap-2.5">
               <span className="w-7 h-7 rounded-full bg-[#d4af37] text-stone-950 font-black text-xs flex items-center justify-center shrink-0">
                 1
@@ -199,15 +246,17 @@ export const FaceSwapHelpModal: React.FC<FaceSwapHelpModalProps> = ({ isOpen, on
                 ? 'चाहें तो अतिरिक्त निर्देश लिखें और "Generate Face Video" दबाएं। तैयार वीडियो सीधे "My Creations" में सेव होगा।'
                 : 'Optionally add styling notes and tap "Generate Face Video". Your finished video saves straight to My Creations.'}
             </p>
-            <div className="flex items-center gap-2 text-[11px] text-emerald-300 pt-1">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>
-                {isHi
-                  ? 'यदि किसी तकनीकी कारण से वीडियो नहीं बनता है, तो आपके 100% क्रेडिट ऑटोमेटिक वापस हो जाते हैं।'
-                  : 'If generation fails for any reason, 100% of credits are automatically refunded.'}
-              </span>
+              <div className="flex items-center gap-2 text-[11px] text-emerald-300 pt-1">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>
+                  {isHi
+                    ? 'यदि किसी तकनीकी कारण से वीडियो नहीं बनता है, तो आपके 100% क्रेडिट ऑटोमेटिक वापस हो जाते हैं।'
+                    : 'If generation fails for any reason, 100% of credits are automatically refunded.'}
+                </span>
+              </div>
+            </section>
             </div>
-          </section>
+          </div>
         </div>
 
         {/* Footer */}

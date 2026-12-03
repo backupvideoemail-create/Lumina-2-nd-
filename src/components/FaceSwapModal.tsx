@@ -15,7 +15,6 @@ import {
   RotateCw,
   Clock,
   Layers,
-  Info,
   ShieldCheck,
   Plus,
   Trash2,
@@ -23,7 +22,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { FaceSwapScene, FaceSwapGenerateRequest } from '../types';
+import { FaceSwapScene, FaceSwapGenerateRequest, Template } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { getRegisteredModelEntry } from '../services/pricing/pricingService';
 import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
@@ -37,6 +36,8 @@ export const FaceSwapModal: React.FC = () => {
     faceSwapHelpOpen,
     setFaceSwapHelpOpen,
     faceSwapScenes,
+    templates,
+    setSelectedTemplate,
     selectedFaceSwapScene,
     setSelectedFaceSwapScene,
     generateFaceSwapVideo,
@@ -252,6 +253,60 @@ export const FaceSwapModal: React.FC = () => {
     setReferenceImages((prev) => prev.filter((_, i) => i !== index));
   };
 
+  // Route Preset Scene click directly to that selected template's full-screen TemplateDetailModal
+  const handleOpenPresetDetail = (scene: FaceSwapScene) => {
+    const existingTemplate = templates.find(
+      (t) => t.faceSwapSceneId === scene.id || t.id === scene.id
+    );
+    const sceneCover =
+      scene.coverSource === 'original'
+        ? scene.sourceVideoPreview
+        : (scene.resultVideoPreview || scene.sourceVideoPreview);
+
+    const targetTemplate: Template = existingTemplate || {
+      id: scene.id,
+      title: scene.title,
+      type: 'video',
+      category: 'Trending',
+      cover: sceneCover,
+      preview: sceneCover,
+      sampleFaceThumbnail: scene.sampleFace,
+      sampleBefore: scene.sourceVideoPreview,
+      sampleResult: scene.resultVideoPreview,
+      sampleAfter: scene.resultVideoPreview,
+      description: scene.description,
+      aspectRatio: scene.aspectRatio || '9:16',
+      inputType: 'IMAGE_OR_VIDEO',
+      requiredInputs: [
+        {
+          id: 'user_face',
+          label: 'Upload Your Photo',
+          type: 'image',
+          description: 'Clear front-facing portrait photo'
+        }
+      ],
+      creditCost: scene.creditCost || 45,
+      durationSeconds: scene.durationSeconds || 4,
+      resolutionLabel: scene.resolution || '480p',
+      engine: 'AI_GENERATION',
+      provider: scene.provider || 'higgsfield',
+      adapter: scene.adapter || 'faceSwapAdapter',
+      model: scene.model || 'hf_mult_motion_control_flash',
+      workflow: scene.workflow || 'MOTION_TRANSFER',
+      drivingVideoUrl: scene.sourceVideoPreview,
+      sortOrder: 1,
+      isFeatured: false,
+      isActive: true,
+      tags: scene.tags || ['Face Swap', 'Viral'],
+      isFaceSwap: true,
+      faceSwapSceneId: scene.id
+    };
+
+    setSelectedFaceSwapScene(scene);
+    setFaceSwapModalOpen(false);
+    setSelectedTemplate(targetTemplate);
+  };
+
   // Execute Generation
   const handleGenerate = async () => {
     setErrorMessage(null);
@@ -352,7 +407,7 @@ export const FaceSwapModal: React.FC = () => {
       </header>
 
       {/* Main Form Body */}
-      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-6 pb-36 flex-1">
+      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-6 pb-40 flex-1">
         {/* Architecture & Specs Banner */}
         <section className="p-4 rounded-3xl bg-gradient-to-r from-amber-950/30 via-[#18161f] to-stone-900 border border-[#d4af37]/30 shadow-lg space-y-2">
           <div className="flex items-center justify-between">
@@ -448,10 +503,7 @@ export const FaceSwapModal: React.FC = () => {
                 return (
                   <div
                     key={scene.id}
-                    onClick={() => {
-                      setSelectedPresetVideo(scene.sourceVideoPreview);
-                      setSelectedFaceSwapScene(scene);
-                    }}
+                    onClick={() => handleOpenPresetDetail(scene)}
                     className={`relative rounded-xl overflow-hidden aspect-[9/16] cursor-pointer border transition-all ${
                       isSelected
                         ? 'border-[#d4af37] ring-2 ring-[#d4af37]/30 shadow-lg'
@@ -515,8 +567,8 @@ export const FaceSwapModal: React.FC = () => {
               </>
             ) : (
               <div className="flex items-center justify-between text-[10px] text-stone-400 font-mono pt-0.5">
-                <span>Genjutsu Light Verified Output: {minAllowedDuration}s</span>
-                <span>Source preprocessed ≤ 15s</span>
+                <span>Verified Output: {minAllowedDuration}s (API Fixed · Source ≤ 15s)</span>
+                <span>Server Verified</span>
               </div>
             )}
           </div>
@@ -541,18 +593,6 @@ export const FaceSwapModal: React.FC = () => {
                 <HelpCircle className="w-3 h-3 text-[#d4af37]" />
                 <span>How It Works?</span>
               </button>
-            </div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed flex items-start gap-2">
-            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p>
-                <strong>English:</strong> Upload 4–5 clear photos of the SAME person: Front, Left, Right and 3/4 Angle.
-              </p>
-              <p className="text-amber-100/95">
-                <strong>हिंदी:</strong> एक ही व्यक्ति की 4–5 साफ तस्वीरें दें — सामने से, बाईं ओर से, दाईं ओर से और 3/4 Angle से।
-              </p>
             </div>
           </div>
 

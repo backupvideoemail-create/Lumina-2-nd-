@@ -11,6 +11,7 @@ import {
   FaceSwapScene,
   FaceSwapEntryMode,
   FaceSwapGenerateRequest,
+  FaceSwapTutorialVideoConfig,
   GenerationResult,
   IntroOfferStatus,
   PendingIntroPaymentSummary
@@ -89,6 +90,8 @@ interface AppContextType {
   openFaceSwapModal: (mode: FaceSwapEntryMode, scene?: FaceSwapScene | null) => void;
   faceSwapHelpOpen: boolean;
   setFaceSwapHelpOpen: (open: boolean) => void;
+  faceSwapTutorialVideo: FaceSwapTutorialVideoConfig | null;
+  refreshFaceSwapConfig: () => Promise<void>;
   generateFaceSwapVideo: (
     payloadOrSceneId: string | FaceSwapGenerateRequest,
     legacyFacePhotoUrl?: string
@@ -214,6 +217,7 @@ export async function safeParseJsonResponse<T = any>(
   data: T | null;
   error?: string;
   isHtml?: boolean;
+  isStartupHtml?: boolean;
   isRetryable?: boolean;
   contentType?: string;
   finalUrl?: string;
@@ -230,22 +234,29 @@ export async function safeParseJsonResponse<T = any>(
   const buildHtmlResult = (rawText: string) => {
     const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
     const htmlTitle = titleMatch?.[1]?.trim();
+    const isServerStartupHtml =
+      /starting\s*server|warming\s*up|server\s*is\s*starting|starting\s*dev\s*server/i.test(htmlTitle || '') ||
+      /starting\s+server\.\.\./i.test(rawText);
     const isAuthOrSsoHtml =
-      redirected ||
-      /accounts\.google\.com|sign\s*in|oauth|sso|session/i.test(rawText) ||
-      /accounts\.google\.com/i.test(finalUrl || '');
+      !isServerStartupHtml &&
+      (redirected ||
+        /accounts\.google\.com|sign\s*in|oauth|sso|session/i.test(rawText) ||
+        /accounts\.google\.com/i.test(finalUrl || ''));
     return {
       ok: false,
       status: res.status,
       data: null,
       isHtml: true,
-      isRetryable: res.status === 200 || res.status >= 500,
+      isStartupHtml: isServerStartupHtml,
+      isRetryable: res.status === 200 || res.status >= 500 || isServerStartupHtml,
       contentType: contentType || 'text/html',
       finalUrl,
       redirected,
       correlationId,
       htmlTitle,
-      error: isAuthOrSsoHtml
+      error: isServerStartupHtml
+        ? `Preview server is finishing startup (${htmlTitle || 'Starting Server...'}, HTTP ${res.status || 0}). Retrying automatically — 0 credits were deducted.`
+        : isAuthOrSsoHtml
         ? `Preview/gateway proxy intercepted the API request with an HTML login/auth page (${htmlTitle || 'HTML Proxy'}, HTTP ${res.status || 0}). Reload preview and retry — 0 credits were deducted.`
         : htmlTitle
         ? `Server/proxy returned HTML (${htmlTitle}, HTTP ${res.status || 0}) instead of JSON. Please retry — 0 credits were deducted.`
@@ -392,6 +403,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [faceSwapModalOpen, setFaceSwapModalOpen] = useState(false);
   const [faceSwapInitialMode, setFaceSwapInitialMode] = useState<FaceSwapEntryMode>('upload');
   const [faceSwapHelpOpen, setFaceSwapHelpOpen] = useState(false);
+  const [faceSwapTutorialVideo, setFaceSwapTutorialVideo] = useState<FaceSwapTutorialVideoConfig | null>(null);
 
   const openFaceSwapModal = useCallback((mode: FaceSwapEntryMode, scene: FaceSwapScene | null = null) => {
     setFaceSwapInitialMode(mode);
@@ -548,8 +560,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLoadingTemplates(true);
       let res = await fetch('/api/templates');
       let parsed = await safeParseJsonResponse<any>(res);
-      if (parsed.isRetryable) {
-        await new Promise((r) => setTimeout(r, 900));
+      for (let retryIdx = 0; retryIdx < 3 && parsed.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, parsed.isStartupHtml ? 1500 * (retryIdx + 1) : 900));
         res = await fetch('/api/templates');
         parsed = await safeParseJsonResponse<any>(res);
       }
@@ -604,8 +616,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Fetch Face Swap Scenes (Dynamic from server)
   const fetchFaceSwapScenes = useCallback(async () => {
     try {
-      const res = await fetch('/api/faceswap/scenes');
-      const parsed = await safeParseJsonResponse<any>(res);
+      let res = await fetch('/api/faceswap/scenes');
+      let parsed = await safeParseJsonResponse<any>(res);
+      for (let retryIdx = 0; retryIdx < 2 && parsed.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, 1200 * (retryIdx + 1)));
+        res = await fetch('/api/faceswap/scenes');
+        parsed = await safeParseJsonResponse<any>(res);
+      }
       if (parsed.ok && parsed.data?.scenes && Array.isArray(parsed.data.scenes) && parsed.data.scenes.length > 0) {
         setFaceSwapScenes(parsed.data.scenes);
       }
@@ -614,9 +631,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const fetchFaceSwapConfig = useCallback(async () => {
+    try {
+      let res = await fetch('/api/faceswap/config');
+      let parsed = await safeParseJsonResponse<any>(res);
+      for (let retryIdx = 0; retryIdx < 2 && parsed.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, 1200 * (retryIdx + 1)));
+        res = await fetch('/api/faceswap/config');
+        parsed = await safeParseJsonResponse<any>(res);
+      }
+      if (parsed.ok && parsed.data?.createOwnTutorial) {
+        const tut = parsed.data.createOwnTutorial as FaceSwapTutorialVideoConfig;
+        if (tut.isPublished && tut.videoUrl) {
+          setFaceSwapTutorialVideo(tut);
+        } else {
+          setFaceSwapTutorialVideo(null);
+        }
+      }
+    } catch {
+      // Optional tutorial config
+    }
+  }, []);
+
   useEffect(() => {
     fetchFaceSwapScenes();
-  }, [fetchFaceSwapScenes]);
+    fetchFaceSwapConfig();
+  }, [fetchFaceSwapScenes, fetchFaceSwapConfig]);
+
+  useEffect(() => {
+    const onFocusConfig = () => {
+      fetchFaceSwapConfig();
+    };
+    window.addEventListener('focus', onFocusConfig);
+    return () => window.removeEventListener('focus', onFocusConfig);
+  }, [fetchFaceSwapConfig]);
 
   // Privacy-Safe Per-Session Activity Counter (Asia/Kolkata IST · Zero PII/IP/Fingerprints)
   useEffect(() => {
@@ -1702,6 +1750,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openFaceSwapModal,
         faceSwapHelpOpen,
         setFaceSwapHelpOpen,
+        faceSwapTutorialVideo,
+        refreshFaceSwapConfig: fetchFaceSwapConfig,
         generateFaceSwapVideo,
         templates,
         loadingTemplates,

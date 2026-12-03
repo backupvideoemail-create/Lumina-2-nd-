@@ -558,6 +558,17 @@ export interface FaceSwapGenerateRequest {
   customInstructions?: string;
 }
 
+export interface FaceSwapTutorialVideoConfig {
+  videoUrl: string;
+  isPublished: boolean;
+  title?: string;
+  storageProvider?: 'cloudflare_r2';
+  r2Key?: string;
+  fileId?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface GenerationResult {
   success: boolean;
   error?: string;

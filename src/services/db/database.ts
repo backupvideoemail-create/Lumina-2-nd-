@@ -32,7 +32,8 @@ import type {
   FaceSwapScene,
   OwnerOmniTestRecord,
   CustomerFeedback,
-  CustomerFeedbackType
+  CustomerFeedbackType,
+  FaceSwapTutorialVideoConfig
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -936,6 +937,7 @@ export interface ProductionDatabaseSchema {
   generationGate?: CustomerGenerationGateConfig;
   customFaceSwapCategories?: string[];
   customerFeedback?: CustomerFeedback[];
+  faceSwapTutorial?: FaceSwapTutorialVideoConfig;
 }
 
 export const DEFAULT_FACESWAP_CATEGORIES: string[] = [
@@ -1207,6 +1209,7 @@ export class ProductionDatabase {
         ownerOmniTests: [],
         customFaceSwapCategories: [],
         customerFeedback: [],
+        faceSwapTutorial: undefined,
         generationGate: {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1265,7 +1268,8 @@ export class ProductionDatabase {
         logsSnap,
         metaDoc,
         faceSwapCatsDoc,
-        feedbackSnap
+        feedbackSnap,
+        tutorialDoc
       ] = await Promise.all([
         fsDb.collection('wallets').get(),
         fsDb.collection('users').get(),
@@ -1288,7 +1292,8 @@ export class ProductionDatabase {
         optionalGet(fsDb.collection('admin_logs').get()),
         optionalGet(fsDb.collection('config').doc('catalog_metadata').get()),
         optionalGet(fsDb.collection('config').doc('faceswap_categories').get()),
-        optionalGet(fsDb.collection('customer_feedback').orderBy('createdAt', 'desc').limit(150).get())
+        optionalGet(fsDb.collection('customer_feedback').orderBy('createdAt', 'desc').limit(150).get()),
+        optionalGet(fsDb.collection('config').doc('faceswap_tutorial').get())
       ]);
 
       // 1. Wallets
@@ -1425,6 +1430,19 @@ export class ProductionDatabase {
       }
       if (demoDoc?.exists && demoDoc.data()?.demoVideoUrl) {
         this.db.faceSwapDemoVideoUrl = demoDoc.data().demoVideoUrl;
+      }
+      if (tutorialDoc?.exists && tutorialDoc.data()) {
+        const td = tutorialDoc.data() as Partial<FaceSwapTutorialVideoConfig>;
+        this.db.faceSwapTutorial = {
+          videoUrl: typeof td.videoUrl === 'string' ? td.videoUrl.trim() : '',
+          isPublished: Boolean(td.isPublished && td.videoUrl),
+          ...(td.title ? { title: td.title } : {}),
+          ...(td.storageProvider === 'cloudflare_r2' ? { storageProvider: 'cloudflare_r2' as const } : {}),
+          ...(td.r2Key ? { r2Key: td.r2Key } : {}),
+          ...(td.fileId ? { fileId: td.fileId } : {}),
+          ...(td.updatedAt ? { updatedAt: td.updatedAt } : {}),
+          ...(td.updatedBy ? { updatedBy: td.updatedBy } : {})
+        };
       }
       if (scenesDoc?.exists && scenesDoc.data()?.scenes) {
         const firestoreScenes: FaceSwapScene[] = scenesDoc.data().scenes;
@@ -1594,11 +1612,27 @@ export class ProductionDatabase {
         this.db.banners = bannerDoc.data().banners;
       }
 
-      // 4. Face Swap Demo Video
+      // 4. Face Swap Demo Video & Create Own Tutorial Video
       const demoDoc = await adminFirestoreDb.collection('config').doc('faceswap_demo').get();
       if (demoDoc.exists && demoDoc.data()?.demoVideoUrl) {
         this.db.faceSwapDemoVideoUrl = demoDoc.data().demoVideoUrl;
       }
+      try {
+        const tutorialDoc = await adminFirestoreDb.collection('config').doc('faceswap_tutorial').get();
+        if (tutorialDoc.exists && tutorialDoc.data()) {
+          const td = tutorialDoc.data() as Partial<FaceSwapTutorialVideoConfig>;
+          this.db.faceSwapTutorial = {
+            videoUrl: typeof td.videoUrl === 'string' ? td.videoUrl.trim() : '',
+            isPublished: Boolean(td.isPublished && td.videoUrl),
+            ...(td.title ? { title: td.title } : {}),
+            ...(td.storageProvider === 'cloudflare_r2' ? { storageProvider: 'cloudflare_r2' as const } : {}),
+            ...(td.r2Key ? { r2Key: td.r2Key } : {}),
+            ...(td.fileId ? { fileId: td.fileId } : {}),
+            ...(td.updatedAt ? { updatedAt: td.updatedAt } : {}),
+            ...(td.updatedBy ? { updatedBy: td.updatedBy } : {})
+          };
+        }
+      } catch {}
 
       // 5. Pricing Banner Pool
       const pricingBannerDoc = await adminFirestoreDb.collection('config').doc('pricing_banner').get();
@@ -1704,6 +1738,7 @@ export class ProductionDatabase {
         parsed.ownerOmniTests = parsed.ownerOmniTests || [];
         parsed.customFaceSwapCategories = Array.isArray(parsed.customFaceSwapCategories) ? parsed.customFaceSwapCategories : [];
         parsed.customerFeedback = Array.isArray(parsed.customerFeedback) ? parsed.customerFeedback : [];
+        parsed.faceSwapTutorial = parsed.faceSwapTutorial || undefined;
         parsed.generationGate = parsed.generationGate || {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1741,6 +1776,7 @@ export class ProductionDatabase {
       ownerOmniTests: [],
       customFaceSwapCategories: [],
       customerFeedback: [],
+      faceSwapTutorial: undefined,
       generationGate: {
         customerGenerationPaused: false,
         reason: 'Customer generation is active.',
@@ -4273,6 +4309,94 @@ export class ProductionDatabase {
     this.db.faceSwapDemoVideoUrl = url;
     this.save();
     this.syncToFirestore('config', 'faceswap_demo', { demoVideoUrl: url, updatedAt: new Date().toISOString() });
+  }
+
+  public getFaceSwapTutorialConfig(publishedOnly: boolean = true): FaceSwapTutorialVideoConfig {
+    const cfg = this.db.faceSwapTutorial;
+    if (!cfg || !cfg.videoUrl) {
+      return {
+        videoUrl: '',
+        isPublished: false,
+        ...(cfg?.title ? { title: cfg.title } : {}),
+        ...(cfg?.updatedAt ? { updatedAt: cfg.updatedAt } : {})
+      };
+    }
+    if (publishedOnly && !cfg.isPublished) {
+      return {
+        videoUrl: '',
+        isPublished: false,
+        ...(cfg.updatedAt ? { updatedAt: cfg.updatedAt } : {})
+      };
+    }
+    return { ...cfg };
+  }
+
+  public async getFaceSwapTutorialConfigAuthoritative(): Promise<FaceSwapTutorialVideoConfig> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to read tutorial video configuration.');
+    }
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const docSnap = await fsDb.collection('config').doc('faceswap_tutorial').get();
+      if (docSnap?.exists && docSnap.data()) {
+        const td = docSnap.data() as Partial<FaceSwapTutorialVideoConfig>;
+        this.db.faceSwapTutorial = {
+          videoUrl: typeof td.videoUrl === 'string' ? td.videoUrl.trim() : '',
+          isPublished: Boolean(td.isPublished && td.videoUrl),
+          ...(td.title ? { title: td.title } : {}),
+          ...(td.storageProvider === 'cloudflare_r2' ? { storageProvider: 'cloudflare_r2' as const } : {}),
+          ...(td.r2Key ? { r2Key: td.r2Key } : {}),
+          ...(td.fileId ? { fileId: td.fileId } : {}),
+          ...(td.updatedAt ? { updatedAt: td.updatedAt } : {}),
+          ...(td.updatedBy ? { updatedBy: td.updatedBy } : {})
+        };
+        this.save();
+      }
+    }
+    return this.getFaceSwapTutorialConfig(false);
+  }
+
+  public async setFaceSwapTutorialConfigAuthoritative(
+    next: FaceSwapTutorialVideoConfig
+  ): Promise<FaceSwapTutorialVideoConfig> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to save tutorial video configuration.');
+    }
+    const cleanUrl = (next.videoUrl || '').trim();
+    const record: FaceSwapTutorialVideoConfig = {
+      videoUrl: cleanUrl,
+      isPublished: Boolean(next.isPublished && cleanUrl),
+      ...(next.title?.trim() ? { title: next.title.trim().slice(0, 120) } : {}),
+      ...(next.storageProvider === 'cloudflare_r2' ? { storageProvider: 'cloudflare_r2' as const } : {}),
+      ...(next.r2Key ? { r2Key: next.r2Key } : {}),
+      ...(next.fileId ? { fileId: next.fileId } : {}),
+      updatedAt: next.updatedAt || new Date().toISOString(),
+      ...(next.updatedBy ? { updatedBy: next.updatedBy } : {})
+    };
+    const payload = JSON.parse(JSON.stringify(record));
+    assertValidFirestoreEntity(payload);
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      await fsDb.collection('config').doc('faceswap_tutorial').set(payload, { merge: false });
+    } else if (!isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database connection is required to persist tutorial video configuration.');
+    }
+
+    this.db.faceSwapTutorial = record;
+    this.save();
+    return { ...record };
+  }
+
+  public async clearFaceSwapTutorialConfigAuthoritative(
+    actorEmail?: string
+  ): Promise<FaceSwapTutorialVideoConfig> {
+    return this.setFaceSwapTutorialConfigAuthoritative({
+      videoUrl: '',
+      isPublished: false,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorEmail || 'authorized_admin'
+    });
   }
 
   /* =========================================================================

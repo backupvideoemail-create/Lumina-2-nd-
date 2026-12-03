@@ -21,7 +21,8 @@ import {
   RefreshCw,
   Wallet,
   Trash2,
-  Users
+  Users,
+  Video as VideoIcon
 } from 'lucide-react';
 import { Template, TemplateInputDef, FxRateStatus } from '../types';
 import {
@@ -60,6 +61,7 @@ export const TemplateDetailModal: React.FC = () => {
     setInsufficientCreditsModal,
     faceSwapScenes,
     openFaceSwapModal,
+    generateFaceSwapVideo,
     generationGate,
     isAdmin,
     serverAdminVerified
@@ -101,6 +103,8 @@ export const TemplateDetailModal: React.FC = () => {
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const videoPlayerRef = useRef<HTMLVideoElement>(null);
+  const [faceRefPhotos, setFaceRefPhotos] = useState<string[]>([]);
+  const faceSwapMultiInputRef = useRef<HTMLInputElement>(null);
 
   // Fetch live USD/INR FX status when modal opens
   useEffect(() => {
@@ -136,6 +140,7 @@ export const TemplateDetailModal: React.FC = () => {
     setSliderPosition(50);
     setIsDraggingSlider(false);
     setCopiedError(false);
+    setFaceRefPhotos([]);
   }, [selectedTemplate?.id]);
 
   const pointerStartRef = useRef<{ x: number; y: number; isHorizontalDrag: boolean } | null>(null);
@@ -541,6 +546,54 @@ export const TemplateDetailModal: React.FC = () => {
   const filledSlotsCount = Object.keys(inputSlots).filter((k) => Boolean(inputSlots[k])).length;
   const isAllInputsReady = filledSlotsCount >= totalSlots;
 
+  const isCoupleTemplate = tpl.category === 'Couple' || Boolean((tpl as any).isCouple);
+  const isSinglePersonFaceSwap = Boolean(tpl.isFaceSwap && !isCoupleTemplate);
+  const isCatalogFaceSwapTemplate = templates.some((t) => t.id === tpl.id);
+  const isReadyForSubmit = isSinglePersonFaceSwap
+    ? faceRefPhotos.length >= 1 && faceRefPhotos.length <= 8
+    : isAllInputsReady;
+
+  const handleSinglePersonFaceSwapUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setUploadError(null);
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const remainingSlots = 8 - faceRefPhotos.length;
+    if (remainingSlots <= 0) {
+      setUploadError('Maximum 8 reference photos already selected.');
+      e.target.value = '';
+      return;
+    }
+
+    const filesToProcess = files.slice(0, remainingSlots);
+    filesToProcess.forEach((file) => {
+      if (!file.type.startsWith('image/')) {
+        setUploadError('Please select valid photo files (JPG, PNG, WEBP).');
+        return;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        setUploadError('One or more photos exceed the 20MB limit.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const result = ev.target?.result;
+        if (typeof result === 'string' && result.startsWith('data:')) {
+          setFaceRefPhotos((prev) => {
+            if (prev.length >= 8) return prev;
+            return [...prev, result];
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = '';
+  };
+
+  const removeFaceRefPhoto = (index: number) => {
+    setFaceRefPhotos((prev) => prev.filter((_, i) => i !== index));
+  };
+
   // Media picker handlers
   const handleOpenPicker = (slot: TemplateInputDef) => {
     setActivePickingSlot(slot);
@@ -607,28 +660,19 @@ export const TemplateDetailModal: React.FC = () => {
     reader.readAsDataURL(file);
   };
 
-  const handleOpenFaceSwapStudio = () => {
-    const matchingScene =
-      faceSwapScenes.find(
-        (s) =>
-          s.id === tpl.faceSwapSceneId ||
-          s.id === tpl.id ||
-          s.title.toLowerCase() === tpl.title.toLowerCase()
-      ) ||
-      faceSwapScenes[0] ||
-      null;
+  const handleOpenCreateOwnStudio = () => {
     setSelectedTemplate(null);
-    openFaceSwapModal('preset', matchingScene);
+    openFaceSwapModal('upload', null);
   };
 
   const handleGenerateClick = async () => {
-    if (tpl.isFaceSwap) {
-      handleOpenFaceSwapStudio();
-      return;
-    }
-
-    if (!isAllInputsReady) {
-      if (tpl.category === 'Couple') {
+    if (isSinglePersonFaceSwap) {
+      if (faceRefPhotos.length < 1 || faceRefPhotos.length > 8) {
+        setUploadError('Please upload 1 to 8 clear face photos of the same person (4–5 photos recommended).');
+        return;
+      }
+    } else if (!isAllInputsReady) {
+      if (isCoupleTemplate) {
         setUploadError(`Couple template requires both photos: "Upload Your Photo" and "Upload Partner Photo". Please add both photos.`);
       } else {
         setUploadError(`Please add all required inputs (${filledSlotsCount}/${totalSlots} added).`);
@@ -636,28 +680,39 @@ export const TemplateDetailModal: React.FC = () => {
       return;
     }
 
-    // Pack media: send both delimited string (for legacy backends) and structured array
-    const slotValues = requiredSlots.map((s) => inputSlots[s.id]).filter(Boolean);
+    // Pack media: single-person FaceSwap sends 1–8 face reference photos; Couple/Photo/Video keep exact slot contract
+    const slotValues = isSinglePersonFaceSwap
+      ? faceRefPhotos
+      : requiredSlots.map((s) => inputSlots[s.id]).filter(Boolean);
     const combinedPayload = slotValues.join('|||');
-    const isCoupleTemplate = tpl.category === 'Couple' || Boolean((tpl as any).isCouple);
-    const structuredMedia = {
-      inputMediaUrls: slotValues,
-      inputMedia: requiredSlots.map((s, idx) => {
-        const inferredRole = (s as any).role || (
-          isCoupleTemplate
-            ? (s.id === 'partner_1' || s.id === 'slot_1' || idx === 0 ? 'person_a' : 'person_b')
-            : s.type === 'video'
-            ? 'user_video'
-            : 'user_photo'
-        );
-        return {
-          slotId: s.id,
-          role: inferredRole,
-          type: s.type,
-          media: inputSlots[s.id] || ''
+    const structuredMedia = isSinglePersonFaceSwap
+      ? {
+          inputMediaUrls: faceRefPhotos,
+          inputMedia: faceRefPhotos.map((media, idx) => ({
+            slotId: `face_ref_${idx + 1}`,
+            role: 'user_photo',
+            type: 'image',
+            media
+          }))
+        }
+      : {
+          inputMediaUrls: slotValues,
+          inputMedia: requiredSlots.map((s, idx) => {
+            const inferredRole = (s as any).role || (
+              isCoupleTemplate
+                ? (s.id === 'partner_1' || s.id === 'slot_1' || idx === 0 ? 'person_a' : 'person_b')
+                : s.type === 'video'
+                ? 'user_video'
+                : 'user_photo'
+            );
+            return {
+              slotId: s.id,
+              role: inferredRole,
+              type: s.type,
+              media: inputSlots[s.id] || ''
+            };
+          }).filter((m) => Boolean(m.media))
         };
-      }).filter((m) => Boolean(m.media))
-    };
 
     let finalPrompt = customPrompt.trim();
     if (tpl.allowWardrobeChoice) {
@@ -725,20 +780,24 @@ export const TemplateDetailModal: React.FC = () => {
     setIsGenerating(true);
     setUploadError(null);
     setDiagnosticDetails(null);
-    const res = await createGeneration(
-      tpl.id,
-      combinedPayload,
-      finalPrompt || undefined,
-      structuredMedia,
-      {
-        resolution: selectedResolution,
-        durationSeconds: selectedDuration,
-        model: tpl.model,
-        wardrobeSource,
-        wardrobeSourceA,
-        wardrobeSourceB
-      }
-    );
+
+    const res =
+      isSinglePersonFaceSwap && !isCatalogFaceSwapTemplate
+        ? await generateFaceSwapVideo({
+            sceneId: tpl.faceSwapSceneId || tpl.id,
+            sourceVideoUrl: matchingScene?.sourceVideoPreview || tpl.drivingVideoUrl || tpl.sampleBefore,
+            durationSeconds: selectedDuration || tpl.durationSeconds || 4,
+            faceReferenceBase64List: faceRefPhotos,
+            customInstructions: finalPrompt ? finalPrompt.slice(0, 300) : undefined
+          })
+        : await createGeneration(
+            tpl.id,
+            combinedPayload,
+            finalPrompt || undefined,
+            structuredMedia,
+            generationOptions
+          );
+
     setIsGenerating(false);
 
     if (res.success) {
@@ -889,7 +948,7 @@ export const TemplateDetailModal: React.FC = () => {
       />
 
       {/* 2. MAIN SCROLL CONTAINER */}
-      <main className="max-w-lg w-full mx-auto px-4 py-3 space-y-4 pb-36 flex-1">
+      <main className="max-w-lg w-full mx-auto px-4 py-3 space-y-4 pb-40 flex-1">
         {/* VIDEO TEMPLATE PREVIEW: NEAR FULL-SCREEN MOBILE HEIGHT WITH BEFORE/AFTER TABS */}
         {isVideo ? (
           <section className="space-y-2">
@@ -1271,46 +1330,89 @@ export const TemplateDetailModal: React.FC = () => {
           </section>
         )}
 
-        {/* FACE SWAP STUDIO SHORTCUT IF APPLICABLE */}
-        {tpl.isFaceSwap && (
-          <button
-            type="button"
-            onClick={handleOpenFaceSwapStudio}
-            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-900/40 to-indigo-900/40 border border-purple-500/40 text-purple-200 hover:text-white hover:border-purple-400/70 text-xs font-bold flex items-center justify-between transition-all cursor-pointer shadow-md"
-          >
-            <div className="flex items-center gap-2 text-left">
-              <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
-              <div>
-                <span className="block">Open Multi-Photo Face Swap Studio (4–5 Photos Recommended)</span>
-                <span className="block text-[10px] text-purple-300/80 font-normal">
-                  Front, Left, Right और 3/4 Angle फोटो के साथ बेहतर रिजल्ट पाएं
+        {/* 3. MULTI-INPUT SLOTS / DIRECT FACE SWAP PHOTOS AREA */}
+        <section className="space-y-2.5">
+          {isSinglePersonFaceSwap ? (
+            <>
+              <div className="flex items-center justify-between px-1 gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-white">
+                    Upload Face Reference Photos
+                  </span>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-amber-300 border border-white/10 tabular-nums">
+                    {faceRefPhotos.length}/8
+                  </span>
+                </div>
+                <span className="text-[10px] font-semibold text-amber-300/95">
+                  4–5 Photos Recommended
                 </span>
               </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-purple-300 shrink-0" />
-          </button>
-        )}
 
-        {/* 3. MULTI-INPUT SLOTS / SELECTION AREA (Non-FaceSwap templates) */}
-        {!tpl.isFaceSwap && (
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-black uppercase tracking-wider text-white">
-                {hasVideoSlots ? 'Select Video' : 'Add User Face Photo'}
-              </span>
-              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-amber-300 border border-white/10">
-                {filledSlotsCount}/{totalSlots} {hasVideoSlots ? (totalSlots === 1 ? 'video' : 'videos') : (totalSlots === 1 ? 'photo' : 'photos')} added
-              </span>
-            </div>
+              <p className="text-[11px] text-stone-300 px-1 leading-relaxed">
+                एक ही व्यक्ति की 1–8 साफ तस्वीरें दें (Front, Left, Right, 3/4 Angle) — Upload 1–8 clear photos of the same person.
+              </p>
 
-            <span className="text-[10px] text-stone-400 font-medium">
-              {tpl.aspectRatio} Portrait
-            </span>
-          </div>
+              <input
+                ref={faceSwapMultiInputRef}
+                type="file"
+                multiple
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={handleSinglePersonFaceSwapUpload}
+              />
 
-          {/* DYNAMIC UPLOAD SLOTS GENERATED FROM CONTRACT */}
-          <div className={`grid gap-2.5 ${totalSlots > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              <div className="grid grid-cols-4 gap-2 pt-0.5">
+                {faceRefPhotos.map((imgUrl, idx) => (
+                  <div
+                    key={idx}
+                    className="relative rounded-xl overflow-hidden aspect-square border border-[#d4af37]/60 group shadow-md bg-black"
+                  >
+                    <img src={imgUrl} alt={`Face Ref ${idx + 1}`} className="w-full h-full object-cover" />
+                    <span className="absolute bottom-1 left-1 px-1 rounded bg-black/80 text-[8px] font-bold text-amber-300">
+                      #{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeFaceRefPhoto(idx)}
+                      aria-label={`Remove face photo ${idx + 1}`}
+                      className="absolute top-1 right-1 p-1 rounded-full bg-black/75 hover:bg-rose-900 text-white transition-colors cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+
+                {faceRefPhotos.length < 8 && (
+                  <button
+                    type="button"
+                    onClick={() => faceSwapMultiInputRef.current?.click()}
+                    className="rounded-xl border-2 border-dashed border-white/25 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-300 hover:text-white transition-colors cursor-pointer bg-white/[0.03]"
+                  >
+                    <Plus className="w-5 h-5 mb-0.5 text-amber-300" />
+                    <span className="text-[9px] font-bold uppercase">Add Photo</span>
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-white">
+                    {hasVideoSlots ? 'Select Video' : 'Add User Face Photo'}
+                  </span>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-amber-300 border border-white/10">
+                    {filledSlotsCount}/{totalSlots} {hasVideoSlots ? (totalSlots === 1 ? 'video' : 'videos') : (totalSlots === 1 ? 'photo' : 'photos')} added
+                  </span>
+                </div>
+
+                <span className="text-[10px] text-stone-400 font-medium">
+                  {tpl.aspectRatio} Portrait
+                </span>
+              </div>
+
+              {/* DYNAMIC UPLOAD SLOTS GENERATED FROM CONTRACT */}
+              <div className={`grid gap-2.5 ${totalSlots > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
             {requiredSlots.map((slot, index) => {
               const uploadedData = inputSlots[slot.id];
               const isFilled = Boolean(uploadedData);
@@ -1405,7 +1507,9 @@ export const TemplateDetailModal: React.FC = () => {
                 </div>
               );
             })}
-          </div>
+              </div>
+            </>
+          )}
 
           {/* VIDEO RESOLUTION & DURATION CONTROLS (IF VIDEO TEMPLATE) */}
           {tpl.type === 'video' && (
@@ -1757,7 +1861,6 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           )}
         </section>
-        )}
 
         {/* 4. RELATED TEMPLATES SECTION */}
         {relatedTemplates.length > 0 && (
@@ -1797,6 +1900,28 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           </section>
         )}
+
+        {/* 5. SECONDARY CREATE OWN CTA FOR FACE SWAP TEMPLATES ONLY */}
+        {tpl.isFaceSwap && (
+          <section className="pt-3 border-t border-white/10">
+            <button
+              type="button"
+              onClick={handleOpenCreateOwnStudio}
+              className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-stone-200 hover:text-white text-xs font-bold flex items-center justify-between transition-all cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 text-left">
+                <VideoIcon className="w-4 h-4 text-cyan-400 shrink-0" />
+                <div>
+                  <span className="block">Create Own (Upload Your Video)</span>
+                  <span className="block text-[10px] text-stone-400 font-normal">
+                    अपना खुद का वीडियो अपलोड करके Face Swap बनाने के लिए Studio खोलें
+                  </span>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+            </button>
+          </section>
+        )}
       </main>
 
       {/* 5. STICKY BOTTOM GENERATION CTA */}
@@ -1819,14 +1944,14 @@ export const TemplateDetailModal: React.FC = () => {
               isGenerating ||
               isCustomerPaused ||
               isTemplateBlockedForCustomer ||
-              (!tpl.isFaceSwap && !isAllInputsReady) ||
+              !isReadyForSubmit ||
               isQuotePending ||
               liveCreditCost <= 0
             }
             className={`w-full py-3.5 sm:py-4 px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               !isCustomerPaused &&
               !isTemplateBlockedForCustomer &&
-              (tpl.isFaceSwap || isAllInputsReady) &&
+              isReadyForSubmit &&
               !isQuotePending &&
               liveCreditCost > 0
                 ? 'gold-button shadow-[0_10px_30px_rgba(212,175,55,0.35)]'
@@ -1847,8 +1972,10 @@ export const TemplateDetailModal: React.FC = () => {
                       ? 'Generation Temporarily Paused'
                       : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
                       ? (isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable')
+                      : isSinglePersonFaceSwap
+                      ? (isReadyForSubmit ? 'Swap Face Now' : 'Add Face Photos (4–5 Recommended)')
                       : tpl.isFaceSwap
-                      ? 'Swap Face Now'
+                      ? (isAllInputsReady ? 'Swap Face Now' : 'Upload Couple Photos to Continue')
                       : isAllInputsReady
                       ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
                       : (tpl.category === 'Couple'

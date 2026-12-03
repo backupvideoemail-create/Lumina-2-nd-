@@ -396,6 +396,11 @@ export class MediaStorageService {
     };
   }
 
+  public isR2Configured(): boolean {
+    const status = this.getStatus();
+    return Boolean(this.s3Client && this.r2Config.bucketName && status.r2Configured);
+  }
+
   /**
    * Performs an actual live authenticated check against the Cloudflare R2 bucket.
    */
@@ -555,8 +560,16 @@ export class MediaStorageService {
     prefix: string = 'media',
     customFileName?: string,
     ownerUserId?: string,
-    isPublic: boolean = false
+    isPublic: boolean = false,
+    options?: { requireR2?: boolean }
   ): Promise<StoredMediaMetadata> {
+    const requireR2 = Boolean(options?.requireR2);
+    if (requireR2 && (!this.s3Client || !this.r2Config.bucketName)) {
+      throw new Error(
+        'Cloudflare R2 storage is unavailable or not configured. Permanent Cloudflare R2 upload is required and local fallback is disabled.'
+      );
+    }
+
     this.ensureDirectory();
 
     if (typeof payload === 'string' && (payload.startsWith('http://') || payload.startsWith('https://'))) {
@@ -594,6 +607,11 @@ export class MediaStorageService {
       if (fetchedBuffer) {
         payload = fetchedBuffer;
       } else {
+        if (requireR2) {
+          throw new Error(
+            'Cloudflare R2 upload required: unable to download external media URL for permanent R2 persistence.'
+          );
+        }
         // Fallback: Return remote URL labeled accurately as 'local' (external remote), never fake 'cloudflare_r2'
         return {
           fileId: path.basename(payload.split('?')[0]) || `${prefix}_${Date.now()}`,
@@ -705,6 +723,13 @@ export class MediaStorageService {
     const filename = `${fileId}.${ext}`;
     const filePath = path.join(UPLOADS_DIR, filename);
 
+    // Strict R2 check BEFORE touching local disk when R2 is mandatory
+    if (requireR2 && (!this.s3Client || !this.r2Config.bucketName)) {
+      throw new Error(
+        'Cloudflare R2 storage is unavailable or not configured. Tutorial video upload requires Cloudflare R2 (local fallback disabled).'
+      );
+    }
+
     // Save local copy for rapid response or backup
     fs.writeFileSync(filePath, buffer);
 
@@ -772,6 +797,11 @@ export class MediaStorageService {
         console.error('[MediaStorage] R2 PutObject/read-back warning:', err.message);
         r2UploadError = err.message;
         provider = 'local';
+        if (requireR2) {
+          try {
+            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          } catch {}
+        }
         storageMonitoringReporter?.('ERROR', `Cloudflare R2 upload or read-back failed on bucket '${this.r2Config.bucketName}'`, {
           source: 'storage_r2',
           errorStage: 'r2_put_object',
@@ -783,6 +813,12 @@ export class MediaStorageService {
         throw new Error(`Cloudflare R2 PutObject/read-back failed on bucket '${this.r2Config.bucketName}': ${err.message}`);
       }
     } else {
+      if (requireR2) {
+        try {
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        } catch {}
+        throw new Error('Cloudflare R2 storage is unavailable or not configured. Local disk fallback is disabled.');
+      }
       if (prefix.startsWith('tpl_') && process.env.NODE_ENV !== 'test' && !process.env.IS_ISOLATED_TEST) {
         throw new Error(`Cloudflare R2 storage is not configured. Template media assets require verified permanent R2 storage.`);
       }

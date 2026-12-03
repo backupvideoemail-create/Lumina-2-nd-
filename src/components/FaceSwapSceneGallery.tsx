@@ -178,7 +178,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
   };
 
   const handleUseScene = (scene: FaceSwapScene) => {
-    openFaceSwapModal('preset', scene);
+    handlePreviewScene(scene);
   };
 
   return (
@@ -246,14 +246,14 @@ export const FaceSwapSceneGallery: React.FC = () => {
               transition={{ type: 'spring', stiffness: 400, damping: 25 }}
               className={`flex-shrink-0 w-[210px] sm:w-auto rounded-2xl overflow-hidden bg-gradient-to-b from-[#16141a] to-[#0c0b10] border transition-all shadow-lg flex flex-col justify-between ${
                 isSelected
-                  ? 'border-[#d4af37] shadow-[0_0_16px_rgba(212,175,55,0.35)] ring-1 ring-[#d4af37]/60'
+                  ? 'border-[#d4af37] faceswap-card-selected-glow ring-1 ring-[#d4af37]/60'
                   : 'border-white/10 hover:border-white/20'
               }`}
             >
               {/* Media Card Preview: Automatic muted inline loop for all visible FaceSwap scenes + guaranteed poster/frame fallback */}
               <div
                 onClick={() => handlePreviewScene(scene)}
-                className="relative aspect-[9/13] w-full bg-[#16141d] overflow-hidden cursor-pointer group"
+                className="relative aspect-[9/12.7] w-full bg-[#16141d] overflow-hidden cursor-pointer group"
               >
                 {isVideo ? (
                   <>
@@ -358,7 +358,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
               </div>
 
               {/* Card Meta & Controls */}
-              <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
+              <div className="p-2.5 space-y-1.5 flex-1 flex flex-col justify-between">
                 <div>
                   <h4 className="text-xs font-bold text-white line-clamp-1 leading-snug">
                     {scene.title}
@@ -368,12 +368,12 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Two Distinct Actions: Create Own (Upload Video) vs Use This (Preset Scene) */}
+                {/* Two Distinct Actions: Create Own (Upload Video) vs Use This (Template Detail) */}
                 <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <button
                     type="button"
                     onClick={handleCreateOwn}
-                    className="min-h-[36px] py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    className="min-h-[40px] py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
                   >
                     <Upload className="w-3 h-3 text-cyan-400 shrink-0" />
                     <span>Create Own</span>
@@ -382,7 +382,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleUseScene(scene)}
-                    className="min-h-[36px] py-1.5 px-2 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 text-[10px] font-black flex items-center justify-center gap-1 shadow-sm hover:brightness-110 active:scale-95 transition-all cursor-pointer"
+                    className="min-h-[40px] py-1.5 px-2 rounded-xl gold-button text-stone-950 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Wand2 className="w-3 h-3 fill-stone-950 shrink-0" />
                     <span>Use This</span>

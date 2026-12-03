@@ -86,45 +86,64 @@ export function clearStoredSessionToken(): void {
  */
 export async function exchangeFirebaseSessionWithRetry(
   payload: Record<string, any>,
-  maxRetries: number = 4
+  maxRetries: number = 6
 ): Promise<{
   ok: boolean;
   status: number;
   data: any;
   error?: string;
+  isHtml?: boolean;
+  isStartupHtml?: boolean;
 }> {
   let attempt = 0;
   while (attempt <= maxRetries) {
-    const res = await fetch('/api/auth/firebase-session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const parsed = await safeParseJsonResponse<any>(res);
-    if (res.ok && parsed.data?.success && parsed.data?.cloudPersisted === true) {
-      return { ok: true, status: res.status, data: parsed.data };
+    try {
+      const res = await fetch('/api/auth/firebase-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await safeParseJsonResponse<any>(res);
+      if (res.ok && parsed.data?.success && parsed.data?.cloudPersisted === true) {
+        return { ok: true, status: res.status, data: parsed.data };
+      }
+      const isRetryableTransient =
+        Boolean(parsed.isRetryable) ||
+        Boolean(parsed.isStartupHtml) ||
+        res.status === 502 ||
+        res.status === 504 ||
+        (res.status === 503 &&
+          Boolean(parsed.data?.retryable || parsed.data?.code === 'SESSION_PERSISTENCE_FAILED' || parsed.isHtml));
+      if (isRetryableTransient && attempt < maxRetries) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, Math.min(3500, 800 * attempt)));
+        continue;
+      }
+      const cleanErr =
+        parsed.error && !/^<!doctype|<html/i.test(parsed.error.trimStart())
+          ? parsed.error
+          : `Server returned invalid non-JSON response (HTTP ${res.status}). Please retry.`;
+      return {
+        ok: false,
+        status: res.status,
+        data: parsed.data,
+        isHtml: Boolean(parsed.isHtml),
+        isStartupHtml: Boolean(parsed.isStartupHtml),
+        error: parsed.data?.error || cleanErr || 'Authentication session mapping failed.'
+      };
+    } catch (networkErr: any) {
+      if (attempt < maxRetries) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, Math.min(3500, 800 * attempt)));
+        continue;
+      }
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: networkErr?.message || 'Network error while connecting to server.'
+      };
     }
-    const isRetryableTransient =
-      Boolean(parsed.isRetryable) ||
-      res.status === 502 ||
-      res.status === 504 ||
-      (res.status === 503 &&
-        Boolean(parsed.data?.retryable || parsed.data?.code === 'SESSION_PERSISTENCE_FAILED' || parsed.isHtml));
-    if (isRetryableTransient && attempt < maxRetries) {
-      attempt += 1;
-      await new Promise((r) => setTimeout(r, Math.min(2500, 750 * attempt)));
-      continue;
-    }
-    const cleanErr =
-      parsed.error && !/^<!doctype|<html/i.test(parsed.error.trimStart())
-        ? parsed.error
-        : `Server returned invalid non-JSON response (HTTP ${res.status}). Please retry.`;
-    return {
-      ok: false,
-      status: res.status,
-      data: parsed.data,
-      error: parsed.data?.error || cleanErr || 'Authentication session mapping failed.'
-    };
   }
   return { ok: false, status: 503, data: null, error: 'Session synchronization timed out.' };
 }

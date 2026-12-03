@@ -216,6 +216,8 @@ export const AuthModal: React.FC = () => {
         setTimeout(() => {
           onAuthSuccess(sessionRes.data.user, sessionRes.data.token, activeMode);
         }, 1200);
+      } else if (sessionRes.isStartupHtml) {
+        setErrorMessage('Preview server is finishing startup. Please tap Continue with Google again in a moment.');
       } else {
         const errMsg = sessionRes.error || 'Google authentication mapping failed.';
         setErrorMessage(errMsg);

@@ -2182,15 +2182,20 @@ app.post('/api/errors/report', rateLimit(60000, 30), (req, res) => {
       ? `Client received HTML response instead of JSON (${endpoint || 'unknown_endpoint'})`
       : rawMsg;
 
+    const isPreviewWarmupHtml = /starting\s*server|warming\s*up/i.test(rawMsg);
+    const effectiveSeverity: 'CRITICAL' | 'ERROR' | 'WARNING' =
+      isPreviewWarmupHtml && severity === 'ERROR' ? 'WARNING' : severity;
+    const effectiveStage = isPreviewWarmupHtml ? 'preview_server_warmup' : errorStage;
+
     const clientHttpStatus =
       typeof req.body?.httpStatus === 'number' || (typeof req.body?.httpStatus === 'string' && req.body.httpStatus.trim())
         ? req.body.httpStatus
         : undefined;
 
-    emitCloudMonitoringEvent(vector, severity, sanitizeMonitoringString(normalizedMsg.slice(0, 240)), {
+    emitCloudMonitoringEvent(vector, effectiveSeverity, sanitizeMonitoringString(normalizedMsg.slice(0, 240)), {
       source,
       templateId,
-      errorStage,
+      errorStage: effectiveStage,
       correlationId,
       endpoint,
       ...(clientHttpStatus !== undefined ? { httpStatus: clientHttpStatus } : {})
@@ -4626,9 +4631,13 @@ app.post('/api/admin/pricing-banner', requireAdmin, async (req, res) => {
   }
 });
 
-// Face Swap Demo Video Config API
+// Face Swap Demo Video & Create Own Tutorial Video Config API
 app.get('/api/faceswap/config', (_req, res) => {
-  res.json({ demoVideoUrl: prodDb.getFaceSwapDemoVideoUrl() });
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.json({
+    demoVideoUrl: prodDb.getFaceSwapDemoVideoUrl(),
+    createOwnTutorial: prodDb.getFaceSwapTutorialConfig(true)
+  });
 });
 
 const handleFaceSwapConfig = (req: express.Request, res: express.Response) => {
@@ -4642,6 +4651,157 @@ const handleFaceSwapConfig = (req: express.Request, res: express.Response) => {
 
 app.put('/api/admin/faceswap/config', requireAdmin, handleFaceSwapConfig);
 app.post('/api/admin/faceswap/config', requireAdmin, handleFaceSwapConfig);
+
+// Admin FaceSwap Create Own Tutorial Video API (Strictly Admin RBAC + Cloudflare R2 + Firestore config/faceswap_tutorial)
+app.get('/api/admin/faceswap/tutorial-video', requireAdmin, async (_req, res) => {
+  try {
+    const tutorial = await prodDb.getFaceSwapTutorialConfigAuthoritative();
+    return res.json({
+      success: true,
+      tutorial,
+      r2Configured: mediaStorage.isR2Configured()
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to load FaceSwap tutorial video config' });
+  }
+});
+
+const handleSaveFaceSwapTutorialVideo = async (req: express.Request, res: express.Response) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const rawVideoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
+    const isPublished = Boolean(req.body?.isPublished);
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : undefined;
+
+    if (rawVideoUrl.startsWith('data:')) {
+      return res.status(400).json({
+        error: 'Inline data URI tutorial videos are not allowed. Upload the MP4 directly to Cloudflare R2 first.',
+        code: 'INVALID_TUTORIAL_VIDEO_URI'
+      });
+    }
+
+    if (isPublished && !rawVideoUrl) {
+      return res.status(400).json({
+        error: 'Upload a Cloudflare R2 tutorial video or provide a valid video URL before publishing.',
+        code: 'MISSING_TUTORIAL_VIDEO'
+      });
+    }
+
+    let effectiveVideoUrl = rawVideoUrl;
+    let storageProvider: 'cloudflare_r2' | undefined;
+    let r2Key: string | undefined;
+    let fileId: string | undefined;
+
+    if (rawVideoUrl) {
+      const isLocalProxyRef = rawVideoUrl.startsWith('/api/media/');
+      const isHttpsUrl = /^https:\/\//i.test(rawVideoUrl);
+
+      if (!isLocalProxyRef && !isHttpsUrl) {
+        return res.status(400).json({
+          error: 'Tutorial video must be uploaded to Cloudflare R2 or use a valid https:// video URL.',
+          code: 'INVALID_TUTORIAL_VIDEO_URL'
+        });
+      }
+
+      if (isLocalProxyRef) {
+        const refId = rawVideoUrl.replace(/^\/api\/media\//, '').split('?')[0].trim();
+        const meta = refId ? await mediaStorage.getMetadata(refId) : null;
+        if (!meta || meta.provider !== 'cloudflare_r2') {
+          return res.status(503).json({
+            error: 'Cloudflare R2 storage is unavailable or asset is not persisted in R2. Tutorial video upload requires verified Cloudflare R2 storage (local fallback is disabled).',
+            code: 'CLOUDFLARE_R2_REQUIRED'
+          });
+        }
+        storageProvider = 'cloudflare_r2';
+        r2Key = meta.r2Key || undefined;
+        fileId = meta.fileId;
+      } else {
+        // Direct HTTPS URL: check if it matches configured R2 public base URL or external HTTPS CDN
+        const r2PubBase = (process.env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/$/, '');
+        if (r2PubBase && rawVideoUrl.startsWith(r2PubBase)) {
+          storageProvider = 'cloudflare_r2';
+          r2Key = rawVideoUrl.slice(r2PubBase.length + 1);
+          fileId = rawVideoUrl.split('/').pop()?.split('?')[0];
+        } else {
+          if (!mediaStorage.isR2Configured()) {
+            return res.status(503).json({
+              error: 'Cloudflare R2 storage is not configured on this server. Tutorial video storage requires pre-configured Cloudflare R2.',
+              code: 'CLOUDFLARE_R2_REQUIRED'
+            });
+          }
+          const persisted = await mediaStorage.saveMedia(
+            rawVideoUrl,
+            'tutorial_faceswap',
+            `faceswap_tutorial_${Date.now()}`,
+            undefined,
+            true,
+            { requireR2: true }
+          );
+          if (persisted.provider !== 'cloudflare_r2') {
+            return res.status(503).json({
+              error: 'Failed to store tutorial video in Cloudflare R2.',
+              code: 'CLOUDFLARE_R2_REQUIRED'
+            });
+          }
+          effectiveVideoUrl = persisted.publicUrl;
+          storageProvider = 'cloudflare_r2';
+          r2Key = persisted.r2Key || undefined;
+          fileId = persisted.fileId;
+        }
+      }
+    }
+
+    const saved = await prodDb.setFaceSwapTutorialConfigAuthoritative({
+      videoUrl: effectiveVideoUrl,
+      isPublished: Boolean(isPublished && effectiveVideoUrl),
+      title: title || 'Create Own Tutorial Video',
+      ...(storageProvider ? { storageProvider } : {}),
+      ...(r2Key ? { r2Key } : {}),
+      ...(fileId ? { fileId } : {}),
+      updatedAt: new Date().toISOString(),
+      updatedBy: adminUser?.email || 'authorized_admin'
+    });
+
+    return res.json({
+      success: true,
+      tutorial: saved,
+      r2Configured: mediaStorage.isR2Configured()
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    const msg = String(err?.message || 'Failed to save FaceSwap tutorial video');
+    if (/cloudflare r2/i.test(msg)) {
+      return res.status(503).json({ error: msg, code: 'CLOUDFLARE_R2_REQUIRED' });
+    }
+    return res.status(500).json({ error: msg });
+  }
+};
+
+app.put('/api/admin/faceswap/tutorial-video', requireAdmin, handleSaveFaceSwapTutorialVideo);
+app.post('/api/admin/faceswap/tutorial-video', requireAdmin, handleSaveFaceSwapTutorialVideo);
+
+app.delete('/api/admin/faceswap/tutorial-video', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const cleared = await prodDb.clearFaceSwapTutorialConfigAuthoritative(
+      adminUser?.email || 'authorized_admin'
+    );
+    return res.json({
+      success: true,
+      tutorial: cleared
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to clear FaceSwap tutorial video' });
+  }
+});
 
 // Face Swap Custom Categories API (Admin create-only, Firestore persisted)
 app.get('/api/admin/faceswap/categories', requireAdmin, async (_req, res) => {
@@ -5202,13 +5362,25 @@ app.post(
   requireAdmin,
   express.raw({ type: 'application/octet-stream', limit: '28mb' }),
   async (req, res) => {
+    const isBinaryUpload = Buffer.isBuffer(req.body);
+    const requireR2 =
+      req.query.requireR2 === 'true' ||
+      String(req.headers['x-require-r2'] || '').toLowerCase() === 'true' ||
+      (!isBinaryUpload && req.body?.requireR2 === true);
     try {
+      if (requireR2 && !mediaStorage.isR2Configured()) {
+        return res.status(503).json({
+          error: 'Cloudflare R2 storage is not configured or unavailable on the server. Upload rejected because local ephemeral fallback is disabled.',
+          code: 'CLOUDFLARE_R2_REQUIRED',
+          r2Required: true
+        });
+      }
+
       const rawFilenameHeader = Array.isArray(req.headers['x-filename']) ? req.headers['x-filename'][0] : req.headers['x-filename'];
       const rawMimeHeader = Array.isArray(req.headers['x-mime-type']) ? req.headers['x-mime-type'][0] : req.headers['x-mime-type'];
       const queryFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
       const queryMime = typeof req.query.mimeType === 'string' ? req.query.mimeType : '';
 
-      const isBinaryUpload = Buffer.isBuffer(req.body);
       const filename =
         (queryFilename || rawFilenameHeader || (!isBinaryUpload && req.body?.filename) || 'asset')
           .toString()
@@ -5281,16 +5453,26 @@ app.post(
 
       const stored = await mediaStorage.saveMedia(
         payloadToSave,
-        'admin_upload',
+        requireR2 ? 'tutorial_r2' : 'admin_upload',
         `${filename}_${Date.now()}`,
         undefined,
-        true
+        true,
+        requireR2 ? { requireR2: true } : undefined
       );
+
+      if (requireR2 && stored.provider !== 'cloudflare_r2') {
+        return res.status(503).json({
+          error: 'Cloudflare R2 upload could not be verified. Local ephemeral fallback is blocked.',
+          code: 'CLOUDFLARE_R2_REQUIRED',
+          r2Required: true
+        });
+      }
 
       res.json({
         success: true,
         url: stored.publicUrl,
         fileId: stored.fileId,
+        r2Key: stored.r2Key,
         provider: stored.provider, // 'cloudflare_r2' | 'local'
         sizeBytes: stored.sizeBytes,
         mimeType: stored.mimeType,
@@ -5298,6 +5480,13 @@ app.post(
       });
     } catch (err: any) {
       console.error('[Admin Upload Media Error]:', err.message);
+      if (requireR2 || /cloudflare r2/i.test(String(err?.message || ''))) {
+        return res.status(503).json({
+          error: err.message || 'Cloudflare R2 upload failed (local fallback disabled)',
+          code: 'CLOUDFLARE_R2_REQUIRED',
+          r2Required: true
+        });
+      }
       res.status(500).json({
         error: err.message || 'Media upload failed',
         code: 'UPLOAD_FAILED'
@@ -6912,6 +7101,24 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     return res.status(404).json({ error: 'Template not found', code: 'TEMPLATE_NOT_FOUND', stage: 'validation' });
   }
 
+  if (!isExplicitCoupleTemplate(template) && template.isFaceSwap) {
+    const preRawCount =
+      Array.isArray(req.body?.inputMedia) && req.body.inputMedia.length > 0
+        ? req.body.inputMedia.length
+        : Array.isArray(req.body?.inputMediaUrls) && req.body.inputMediaUrls.length > 0
+        ? req.body.inputMediaUrls.length
+        : typeof req.body?.inputMediaUrl === 'string' && req.body.inputMediaUrl.trim()
+        ? req.body.inputMediaUrl.split('|||').filter((u: string) => u.trim()).length
+        : 0;
+    if (preRawCount > 8) {
+      return res.status(400).json({
+        error: 'Maximum 8 face reference photos are supported for FaceSwap templates.',
+        code: 'TOO_MANY_FACE_REFERENCES',
+        stage: 'validation'
+      });
+    }
+  }
+
   if (isIterativeEditRequested) {
     const iterativeCapability = supportsIterativeChanges(template);
     if (!iterativeCapability.supported) {
@@ -7268,6 +7475,12 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
         stage: 'validation'
       });
     }
+  } else if (template.isFaceSwap && rawStructuredInput.length > 8) {
+    return res.status(400).json({
+      error: 'Maximum 8 face reference photos are supported for FaceSwap templates.',
+      code: 'TOO_MANY_FACE_REFERENCES',
+      stage: 'validation'
+    });
   }
 
   // Convert customer inputs to persistent storage and generate short-lived signed HTTPS URLs (fail closed)
@@ -8243,6 +8456,17 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       error: 'Please upload at least 1 face reference photo (4–5 recommended from different angles). No credits were deducted.',
       code: 'MISSING_FACE_REFERENCE',
       stage: 'readiness_validation'
+    });
+  }
+
+  const rawFaceRefCount =
+    (Array.isArray(faceReferenceUrls) ? faceReferenceUrls.filter((u: any) => typeof u === 'string' && u.trim().length > 0).length : 0) +
+    (Array.isArray(faceReferenceBase64List) ? faceReferenceBase64List.filter((b: any) => typeof b === 'string' && b.trim().length > 0).length : 0);
+  if (rawFaceRefCount > 8) {
+    return res.status(400).json({
+      error: 'Maximum 8 face reference photos are supported.',
+      code: 'TOO_MANY_FACE_REFERENCES',
+      stage: 'validation'
     });
   }
 
