@@ -1,11 +1,21 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+:root {
+    --lux-bg: #08080a;
+    --lux-surface: #0e0e13;
+    --lux-card: #121118;
+    --gold-champagne: #f5d77f;
+    --gold-metallic-hex: #d4af37;
+    --gold-amber: #b8860b;
+    --irid-violet: #8b5cf6;
+    --irid-cyan: #22d3ee;
+    --irid-teal: #14b8a6;
     --gold-metallic: linear-gradient(135deg, #f7d070 0%, #d4af37 40%, #aa7c11 100%);
     --gold-subtle: linear-gradient(135deg, rgba(212, 175, 55, 0.15) 0%, rgba(170, 124, 17, 0.05) 100%);
     --surface-glass: rgba(18, 18, 22, 0.72);
     --border-glass: rgba(255, 255, 255, 0.08);
+    --luxury-angle: 135deg;
   }
 
   body {
@@ -226,12 +236,211 @@
   animation: faceswapSelectedGlow 3.2s ease-in-out infinite;
 }
 
+/* ============================================================================
+   3-LEVEL PREMIUM LUXURY GLOW SYSTEM (BLACK + GOLD + SUBTLE IRIDESCENT)
+   ============================================================================ */
+
+@property --luxury-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 135deg;
+}
+
+@keyframes luxuryBorderSpin {
+  0% {
+    --luxury-angle: 0deg;
+  }
+  100% {
+    --luxury-angle: 360deg;
+  }
+}
+
+@keyframes luxurySpecularSweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  32%, 100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+/* LEVEL 1 — Primary Generate CTA (Enabled): Thick 3.5px rotating gold-iridescent outline + aura */
+.luxury-cta-primary {
+  position: relative;
+  overflow: hidden;
+  border: 3.5px solid transparent;
+  background-image:
+    linear-gradient(135deg, #1b1710 0%, #2a210f 45%, #16120c 100%),
+    conic-gradient(
+      from var(--luxury-angle),
+      #f5d77f 0deg,
+      #d4af37 72deg,
+      #b8860b 125deg,
+      #8b5cf6 185deg,
+      #22d3ee 235deg,
+      #14b8a6 280deg,
+      #f5d77f 360deg
+    );
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  color: #f5d77f;
+  box-shadow:
+    0 0 22px -4px rgba(212, 175, 55, 0.52),
+    0 0 36px -10px rgba(34, 211, 238, 0.25),
+    inset 0 1px 0 rgba(245, 215, 127, 0.25);
+  animation: luxuryBorderSpin 5.5s linear infinite;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, filter 0.2s ease;
+}
+
+.luxury-cta-primary:hover {
+  filter: brightness(1.09);
+  box-shadow:
+    0 0 28px -2px rgba(245, 215, 127, 0.68),
+    0 0 42px -8px rgba(139, 92, 246, 0.32),
+    inset 0 1px 0 rgba(245, 215, 127, 0.35);
+}
+
+.luxury-cta-primary:active {
+  transform: scale(0.98);
+}
+
+/* LEVEL 1 — Primary Generate CTA (Disabled): Dark luxury interior + high-contrast champagne text + SAME 3.5px rotating iridescent border */
+.luxury-cta-disabled,
+.luxury-cta-primary:disabled {
+  position: relative;
+  overflow: hidden;
+  border: 3.5px solid transparent;
+  background-image:
+    linear-gradient(135deg, #0b0a10 0%, #100f17 100%),
+    conic-gradient(
+      from var(--luxury-angle),
+      #f5d77f 0deg,
+      #d4af37 72deg,
+      #b8860b 125deg,
+      #8b5cf6 185deg,
+      #22d3ee 235deg,
+      #14b8a6 280deg,
+      #f5d77f 360deg
+    );
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  color: #f5d77f;
+  opacity: 1;
+  cursor: not-allowed;
+  box-shadow:
+    0 0 18px -4px rgba(212, 175, 55, 0.42),
+    0 0 28px -10px rgba(34, 211, 238, 0.22),
+    inset 0 1px 0 rgba(245, 215, 127, 0.14);
+  animation: luxuryBorderSpin 6.5s linear infinite;
+  transition: box-shadow 0.25s ease;
+}
+
+.luxury-cta-disabled:active,
+.luxury-cta-primary:disabled:active {
+  transform: none;
+}
+
+.luxury-sheen {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 45%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(245, 215, 127, 0.14) 50%,
+    transparent 100%
+  );
+  animation: luxurySpecularSweep 6.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+/* LEVEL 2 — Important Cards, Help & Play Buttons: Thin 1.5px rotating gold/iridescent edge + ambient glow */
+.luxury-irid-thin {
+  border: 1.5px solid transparent;
+  background-image:
+    linear-gradient(160deg, rgba(18, 17, 25, 0.96) 0%, rgba(11, 10, 16, 0.98) 100%),
+    conic-gradient(
+      from var(--luxury-angle),
+      rgba(245, 215, 127, 0.9) 0deg,
+      rgba(212, 175, 55, 0.72) 85deg,
+      rgba(139, 92, 246, 0.48) 165deg,
+      rgba(34, 211, 238, 0.55) 235deg,
+      rgba(20, 184, 166, 0.48) 295deg,
+      rgba(245, 215, 127, 0.9) 360deg
+    );
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  box-shadow:
+    0 0 16px -4px rgba(212, 175, 55, 0.34),
+    0 0 24px -10px rgba(34, 211, 238, 0.18);
+  animation: luxuryBorderSpin 7.5s linear infinite;
+  transition: transform 0.18s ease, box-shadow 0.25s ease, filter 0.2s ease;
+}
+
+.luxury-irid-thin:hover {
+  filter: brightness(1.08);
+  box-shadow:
+    0 0 20px -2px rgba(245, 215, 127, 0.48),
+    0 0 28px -8px rgba(34, 211, 238, 0.26);
+}
+
+.luxury-irid-thin-selected {
+  border: 1.5px solid transparent;
+  background-image:
+    linear-gradient(160deg, rgba(26, 22, 14, 0.96) 0%, rgba(13, 12, 18, 0.98) 100%),
+    conic-gradient(
+      from var(--luxury-angle),
+      #f5d77f 0deg,
+      #d4af37 90deg,
+      #8b5cf6 180deg,
+      #22d3ee 245deg,
+      #14b8a6 300deg,
+      #f5d77f 360deg
+    );
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  box-shadow:
+    0 0 22px -2px rgba(245, 215, 127, 0.52),
+    0 0 30px -8px rgba(34, 211, 238, 0.25);
+  animation: luxuryBorderSpin 6s linear infinite;
+}
+
+/* LEVEL 3 — Normal Containers, Surface Cards & Focus-Only Inputs */
+.luxury-surface-card {
+  background: linear-gradient(180deg, rgba(18, 17, 24, 0.92) 0%, rgba(11, 10, 15, 0.96) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.75);
+}
+
+.luxury-input-focus {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(12, 11, 17, 0.9);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.luxury-input-focus:focus,
+.luxury-input-focus:focus-visible {
+  outline: none;
+  border-color: rgba(245, 215, 127, 0.68);
+  box-shadow:
+    0 0 0 3px rgba(212, 175, 55, 0.16),
+    0 0 18px -4px rgba(245, 215, 127, 0.36);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .faceswap-card-selected-glow,
   .laser-light-border,
   .subtle-reflection-sheen,
   .laser-spin,
-  .laser-glow-box {
+  .laser-glow-box,
+  .luxury-cta-primary,
+  .luxury-cta-disabled,
+  .luxury-cta-primary:disabled,
+  .luxury-irid-thin,
+  .luxury-irid-thin-selected,
+  .luxury-sheen {
     animation: none !important;
   }
 }

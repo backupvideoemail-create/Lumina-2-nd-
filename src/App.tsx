@@ -23,9 +23,10 @@ import { TemplateManagerModal } from './components/TemplateManagerModal';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { FeedbackModal } from './components/FeedbackModal';
+import { FaceSwapHelpModal } from './components/FaceSwapHelpModal';
 
 const AppContent: React.FC = () => {
-  const { activeTab, templateManagerOpen, setTemplateManagerOpen, diagnosticsModalOpen, setDiagnosticsModalOpen, adminDashboardOpen, setAdminDashboardOpen, selectedTemplate, setLegalModal } = useApp();
+  const { activeTab, templateManagerOpen, setTemplateManagerOpen, diagnosticsModalOpen, setDiagnosticsModalOpen, adminDashboardOpen, setAdminDashboardOpen, selectedTemplate, setLegalModal, faceSwapHelpOpen, setFaceSwapHelpOpen, faceSwapHelpPlacement, faceSwapModalOpen } = useApp();
   const [screenshotWarning, setScreenshotWarning] = useState(false);
   const [isWindowBlurred, setIsWindowBlurred] = useState(false);
 
@@ -189,6 +190,11 @@ const AppContent: React.FC = () => {
       <ReportModal />
       <AuthModal />
       <FaceSwapModal />
+      <FaceSwapHelpModal
+        isOpen={faceSwapHelpOpen && !faceSwapModalOpen}
+        placement={faceSwapHelpPlacement}
+        onClose={() => setFaceSwapHelpOpen(false)}
+      />
       <TemplateManagerModal isOpen={templateManagerOpen} onClose={() => setTemplateManagerOpen(false)} />
       <DiagnosticsModal isOpen={diagnosticsModalOpen} onClose={() => setDiagnosticsModalOpen(false)} />
       <AdminDashboardModal isOpen={adminDashboardOpen} onClose={() => setAdminDashboardOpen(false)} />

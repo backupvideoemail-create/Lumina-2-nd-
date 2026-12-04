@@ -244,10 +244,10 @@ export const FaceSwapSceneGallery: React.FC = () => {
               }}
               whileHover={{ y: -3 }}
               transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-              className={`flex-shrink-0 w-[210px] sm:w-auto rounded-2xl overflow-hidden bg-gradient-to-b from-[#16141a] to-[#0c0b10] border transition-all shadow-lg flex flex-col justify-between ${
+              className={`flex-shrink-0 w-[210px] sm:w-auto rounded-2xl overflow-hidden transition-all shadow-lg flex flex-col justify-between ${
                 isSelected
-                  ? 'border-[#d4af37] faceswap-card-selected-glow ring-1 ring-[#d4af37]/60'
-                  : 'border-white/10 hover:border-white/20'
+                  ? 'luxury-irid-thin-selected faceswap-card-selected-glow'
+                  : 'luxury-surface-card hover:brightness-110'
               }`}
             >
               {/* Media Card Preview: Automatic muted inline loop for all visible FaceSwap scenes + guaranteed poster/frame fallback */}
@@ -373,7 +373,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleCreateOwn}
-                    className="min-h-[40px] py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    className="min-h-[44px] py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
                   >
                     <Upload className="w-3 h-3 text-cyan-400 shrink-0" />
                     <span>Create Own</span>
@@ -382,7 +382,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleUseScene(scene)}
-                    className="min-h-[40px] py-1.5 px-2 rounded-xl gold-button text-stone-950 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                    className="min-h-[44px] py-1.5 px-2 rounded-xl gold-button text-stone-950 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Wand2 className="w-3 h-3 fill-stone-950 shrink-0" />
                     <span>Use This</span>

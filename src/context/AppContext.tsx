@@ -14,8 +14,83 @@ import {
   FaceSwapTutorialVideoConfig,
   GenerationResult,
   IntroOfferStatus,
-  PendingIntroPaymentSummary
+  PendingIntroPaymentSummary,
+  TutorialPlacementId,
+  TutorialsByPlacement,
+  TutorialGuidesByPlacement
 } from '../types';
+
+const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
+  'faceswap_create_own',
+  'faceswap_reference_photos',
+  'template_detail_help',
+  'profile_support',
+  'photo_generation',
+  'video_generation',
+  'faceswap_studio'
+];
+
+const EMPTY_TUTORIALS_BY_PLACEMENT: TutorialsByPlacement = {
+  faceswap_create_own: [],
+  faceswap_reference_photos: [],
+  template_detail_help: [],
+  profile_support: [],
+  photo_generation: [],
+  video_generation: [],
+  faceswap_studio: []
+};
+
+const DEFAULT_GUIDES_BY_PLACEMENT: TutorialGuidesByPlacement = {
+  faceswap_create_own: {
+    placement: 'faceswap_create_own',
+    titleHi: 'अपना वीडियो FaceSwap कैसे बनाएँ',
+    titleEn: 'How to Create Your Own Video FaceSwap',
+    guideTextHi: '1) साफ चेहरा और अच्छी रोशनी वाला MP4/MOV वीडियो (अधिकतम 25MB) अपलोड करें।\n2) 1–5 स्पष्ट चेहरे की फोटो जोड़ें।\n3) Advanced Settings में Start/End ट्रिम व 480p/720p चुनें।\n4) सहमति चुनकर Generate दबाएँ।',
+    guideTextEn: '1) Upload a clean MP4/MOV clip (max 25MB).\n2) Add 1–5 clear face reference photos.\n3) Use Advanced Settings to trim Start/End and pick 480p/720p.\n4) Confirm likeness consent and tap Generate.'
+  },
+  faceswap_reference_photos: {
+    placement: 'faceswap_reference_photos',
+    titleHi: 'चेहरे की 4–5 फोटो लेने का तरीका',
+    titleEn: 'Reference Face Photos Guide',
+    guideTextHi: '1) बिना चश्मे/मास्क के सीधी रोशनी में फ्रंट फोटो लें।\n2) थोड़ा बाएँ, थोड़ा दाएँ और हल्की मुस्कान की 3–4 अतिरिक्त फोटो जोड़ें।\n3) धुंधली या भारी फ़िल्टर फोटो से बचें।',
+    guideTextEn: '1) Capture 1 sharp front photo in even light.\n2) Add 3–4 slight left/right/smile angles.\n3) Avoid blur, sunglasses, or heavy filters.'
+  },
+  template_detail_help: {
+    placement: 'template_detail_help',
+    titleHi: 'टेम्पलेट इस्तेमाल करने का तरीका',
+    titleEn: 'How This AI Template Works',
+    guideTextHi: '1) Before/After उदाहरण देखें।\n2) आवश्यक फोटो/वीडियो स्लॉट भरें।\n3) चाहें तो हल्का कस्टम निर्देश जोड़कर Generate दबाएँ।',
+    guideTextEn: '1) Check the Before & After preview.\n2) Upload clear required photos or video.\n3) Add optional styling notes and tap Generate.'
+  },
+  profile_support: {
+    placement: 'profile_support',
+    titleHi: 'स्टूडियो सहायता और ट्यूटोरियल केंद्र',
+    titleEn: 'Studio Help & Support Desk Guide',
+    guideTextHi: '• असफल जनरेशन के क्रेडिट 100% स्वचालित रूप से वापस होते हैं।\n• भुगतान समस्या के लिए Plans → Verify Pending Payment या Support का उपयोग करें।',
+    guideTextEn: '• Failed generation credits are 100% auto-refunded.\n• For pending payments, use Verify Pending Payment in Plans or contact Support.'
+  },
+  photo_generation: {
+    placement: 'photo_generation',
+    titleHi: 'AI फोटो जनरेशन व एडिटिंग गाइड',
+    titleEn: 'Photo Generation & Editing Guide',
+    guideTextHi: '1) साफ पोर्ट्रेट फोटो अपलोड करें।\n2) कस्टम स्टाइल नोट्स जोड़ें और Generate दबाएँ।',
+    guideTextEn: '1) Upload a sharp subject photo.\n2) Add optional custom style notes and tap Generate.'
+  },
+  video_generation: {
+    placement: 'video_generation',
+    titleHi: 'AI वीडियो जनरेशन गाइड',
+    titleEn: 'AI Video Generation Guide',
+    guideTextHi: '1) साफ फोटो या MP4/MOV वीडियो अपलोड करें।\n2) डिफ़ॉल्ट 7s अवधि कम क्रेडिट में तेज़ आउटपुट देती है।',
+    guideTextEn: '1) Upload a clear photo or MP4/MOV clip.\n2) The default 7s duration optimizes speed and credits.'
+  },
+  faceswap_studio: {
+    placement: 'faceswap_studio',
+    titleHi: 'Face & Character Video स्टूडियो गाइड',
+    titleEn: 'Face & Character Video Studio Guide',
+    guideTextHi: '1) तैयार Preset चुनें या Create Own में वीडियो अपलोड करें।\n2) चेहरे की फोटो जोड़कर Start/End ट्रिम करें और Generate दबाएँ।',
+    guideTextEn: '1) Pick a Preset or upload your own video in Create Own.\n2) Add face photos, trim Start/End if desired, and tap Generate.'
+  }
+};
 import { SEED_FACE_SWAP_SCENES } from '../data/faceSwapData';
 import { SEED_TEMPLATES, INITIAL_PLANS, INITIAL_TOP_UPS } from '../data/templatesData';
 import { isAuthorizedAdminEmail } from '../config/adminConfig';
@@ -55,6 +130,11 @@ export type PendingAction =
       options?: {
         resolution?: string;
         durationSeconds?: number;
+        startSeconds?: number;
+        endSeconds?: number;
+        longVideoPreference?: 'auto_multipart' | 'single_continuous';
+        confirmedCreditCost?: number;
+        likenessConsentAccepted?: boolean;
         model?: string;
         wardrobeSource?: string;
         wardrobeSourceA?: string;
@@ -90,7 +170,13 @@ interface AppContextType {
   openFaceSwapModal: (mode: FaceSwapEntryMode, scene?: FaceSwapScene | null) => void;
   faceSwapHelpOpen: boolean;
   setFaceSwapHelpOpen: (open: boolean) => void;
+  faceSwapHelpPlacement: TutorialPlacementId;
+  setFaceSwapHelpPlacement: (placement: TutorialPlacementId) => void;
+  openFaceSwapHelp: (placement?: TutorialPlacementId) => void;
   faceSwapTutorialVideo: FaceSwapTutorialVideoConfig | null;
+  tutorialsByPlacement: TutorialsByPlacement;
+  tutorialGuidesByPlacement: TutorialGuidesByPlacement;
+  refreshTutorials: () => Promise<void>;
   refreshFaceSwapConfig: () => Promise<void>;
   generateFaceSwapVideo: (
     payloadOrSceneId: string | FaceSwapGenerateRequest,
@@ -143,6 +229,11 @@ interface AppContextType {
     options?: {
       resolution?: string;
       durationSeconds?: number;
+      startSeconds?: number;
+      endSeconds?: number;
+      longVideoPreference?: 'auto_multipart' | 'single_continuous';
+      confirmedCreditCost?: number;
+      likenessConsentAccepted?: boolean;
       model?: string;
       wardrobeSource?: string;
       wardrobeSourceA?: string;
@@ -403,7 +494,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [faceSwapModalOpen, setFaceSwapModalOpen] = useState(false);
   const [faceSwapInitialMode, setFaceSwapInitialMode] = useState<FaceSwapEntryMode>('upload');
   const [faceSwapHelpOpen, setFaceSwapHelpOpen] = useState(false);
+  const [faceSwapHelpPlacement, setFaceSwapHelpPlacement] = useState<TutorialPlacementId>('faceswap_studio');
   const [faceSwapTutorialVideo, setFaceSwapTutorialVideo] = useState<FaceSwapTutorialVideoConfig | null>(null);
+  const [tutorialsByPlacement, setTutorialsByPlacement] = useState<TutorialsByPlacement>(
+    EMPTY_TUTORIALS_BY_PLACEMENT
+  );
+  const [tutorialGuidesByPlacement, setTutorialGuidesByPlacement] = useState<TutorialGuidesByPlacement>(
+    DEFAULT_GUIDES_BY_PLACEMENT
+  );
+
+  const openFaceSwapHelp = useCallback((placement: TutorialPlacementId = 'faceswap_studio') => {
+    setFaceSwapHelpPlacement(placement);
+    setFaceSwapHelpOpen(true);
+  }, []);
 
   const openFaceSwapModal = useCallback((mode: FaceSwapEntryMode, scene: FaceSwapScene | null = null) => {
     setFaceSwapInitialMode(mode);
@@ -631,6 +734,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const applyTutorialsPayload = useCallback((rawTutorials: any, rawGuides?: any) => {
+    if (rawTutorials && typeof rawTutorials === 'object') {
+      const next = { ...EMPTY_TUTORIALS_BY_PLACEMENT };
+      for (const p of ALL_TUTORIAL_PLACEMENTS) {
+        next[p] = Array.isArray(rawTutorials[p]) ? rawTutorials[p] : [];
+      }
+      setTutorialsByPlacement(next);
+    }
+    if (rawGuides && typeof rawGuides === 'object') {
+      const nextGuides = { ...DEFAULT_GUIDES_BY_PLACEMENT };
+      for (const p of ALL_TUTORIAL_PLACEMENTS) {
+        if (rawGuides[p] && typeof rawGuides[p] === 'object') {
+          nextGuides[p] = { ...DEFAULT_GUIDES_BY_PLACEMENT[p], ...rawGuides[p], placement: p };
+        }
+      }
+      setTutorialGuidesByPlacement(nextGuides);
+    }
+  }, []);
+
+  const fetchTutorials = useCallback(async () => {
+    try {
+      const res = await fetch('/api/tutorials');
+      const parsed = await safeParseJsonResponse<any>(res);
+      if (parsed.ok && parsed.data) {
+        applyTutorialsPayload(
+          parsed.data.tutorialsByPlacement || parsed.data.tutorials,
+          parsed.data.guides || parsed.data.tutorialGuidesByPlacement
+        );
+      }
+    } catch {
+      // Optional tutorial catalog
+    }
+  }, [applyTutorialsPayload]);
+
   const fetchFaceSwapConfig = useCallback(async () => {
     try {
       let res = await fetch('/api/faceswap/config');
@@ -648,23 +785,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setFaceSwapTutorialVideo(null);
         }
       }
+      if (parsed.ok && parsed.data) {
+        applyTutorialsPayload(
+          parsed.data.tutorialsByPlacement || parsed.data.tutorials,
+          parsed.data.tutorialGuidesByPlacement || parsed.data.guides
+        );
+      }
     } catch {
       // Optional tutorial config
     }
-  }, []);
+  }, [applyTutorialsPayload]);
 
   useEffect(() => {
     fetchFaceSwapScenes();
     fetchFaceSwapConfig();
-  }, [fetchFaceSwapScenes, fetchFaceSwapConfig]);
+    fetchTutorials();
+  }, [fetchFaceSwapScenes, fetchFaceSwapConfig, fetchTutorials]);
 
   useEffect(() => {
     const onFocusConfig = () => {
       fetchFaceSwapConfig();
+      fetchTutorials();
     };
     window.addEventListener('focus', onFocusConfig);
     return () => window.removeEventListener('focus', onFocusConfig);
-  }, [fetchFaceSwapConfig]);
+  }, [fetchFaceSwapConfig, fetchTutorials]);
 
   // Privacy-Safe Per-Session Activity Counter (Asia/Kolkata IST · Zero PII/IP/Fingerprints)
   useEffect(() => {
@@ -1262,6 +1407,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     options?: {
       resolution?: string;
       durationSeconds?: number;
+      startSeconds?: number;
+      endSeconds?: number;
+      longVideoPreference?: 'auto_multipart' | 'single_continuous';
+      confirmedCreditCost?: number;
+      likenessConsentAccepted?: boolean;
       model?: string;
       wardrobeSource?: string;
       wardrobeSourceA?: string;
@@ -1299,6 +1449,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           inputMedia: mediaDetails?.inputMedia,
           resolution: options?.resolution,
           durationSeconds: options?.durationSeconds,
+          startSeconds: options?.startSeconds,
+          endSeconds: options?.endSeconds,
+          longVideoPreference: options?.longVideoPreference,
+          confirmedCreditCost: options?.confirmedCreditCost,
+          likenessConsentAccepted: options?.likenessConsentAccepted,
           model: options?.model,
           wardrobeSource: options?.wardrobeSource,
           wardrobeSourceA: options?.wardrobeSourceA,
@@ -1311,17 +1466,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const parsed = await safeParseJsonResponse<any>(res);
       const data = parsed.data || {};
-      if (parsed.ok && data.generation) {
-        setActiveGeneration(data.generation);
-        setGenerations((prev) => [data.generation, ...prev.filter((g) => g.id !== data.generation.id)]);
+      if (parsed.ok && (data.generation || (Array.isArray(data.generations) && data.generations.length > 0))) {
+        const createdList: Generation[] = Array.isArray(data.generations) && data.generations.length > 0
+          ? data.generations
+          : [data.generation];
+        const primaryGen = data.generation || createdList[0];
+        setActiveGeneration(primaryGen);
+        setGenerations((prev) => {
+          const createdIds = new Set(createdList.map((g) => g.id));
+          return [...createdList, ...prev.filter((g) => !createdIds.has(g.id))];
+        });
         if (data.remainingCredits !== undefined && wallet) {
           setWallet({ ...wallet, balance: data.remainingCredits });
         }
         await refreshUserData();
         return {
           success: true,
-          correlationId: data.generation.id,
-          timestamp: data.generation.createdAt
+          generations: createdList,
+          correlationId: primaryGen.id,
+          timestamp: primaryGen.createdAt
         };
       } else {
         if (parsed.isHtml || !parsed.data) {
@@ -1339,6 +1502,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             redirected: parsed.redirected,
             correlationId: parsed.correlationId || `req_${Date.now()}`,
             timestamp: new Date().toISOString(),
+            refunded: false
+          };
+        }
+        if (res.status === 409 && data.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED') {
+          return {
+            success: false,
+            error: data.error || 'Credit total updated. Please confirm to proceed.',
+            errorCode: 'PRICE_INCREASE_CONFIRMATION_REQUIRED',
+            httpStatus: 409,
+            stage: 'pricing_confirmation',
+            priceIncrease: {
+              previousCredits: Number(data.previousCredits || 0),
+              newRequiredCredits: Number(data.newRequiredCredits || 0),
+              quote: data.quote
+            },
+            correlationId: data.correlationId || `req_${Date.now()}`,
+            timestamp: data.timestamp || new Date().toISOString(),
             refunded: false
           };
         }
@@ -1402,7 +1582,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requestBody = {
           sourceVideoUrl: payloadOrSceneId,
           faceReferenceUrls: legacyFacePhotoUrl ? [legacyFacePhotoUrl] : [],
-          durationSeconds: 5
+          durationSeconds: 7
         };
       } else {
         requestBody = payloadOrSceneId;
@@ -1419,17 +1599,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const parsed = await safeParseJsonResponse<any>(res);
       const data = parsed.data || {};
-      if (parsed.ok && data.generation) {
-        setActiveGeneration(data.generation);
-        setGenerations((prev) => [data.generation, ...prev.filter((g) => g.id !== data.generation.id)]);
+      if (parsed.ok && (data.generation || (Array.isArray(data.generations) && data.generations.length > 0))) {
+        const createdList: Generation[] = Array.isArray(data.generations) && data.generations.length > 0
+          ? data.generations
+          : [data.generation];
+        const primaryGen = data.generation || createdList[0];
+        setActiveGeneration(primaryGen);
+        setGenerations((prev) => {
+          const createdIds = new Set(createdList.map((g) => g.id));
+          return [...createdList, ...prev.filter((g) => !createdIds.has(g.id))];
+        });
         if (data.remainingCredits !== undefined && wallet) {
           setWallet({ ...wallet, balance: data.remainingCredits });
         }
         await refreshUserData();
         return {
           success: true,
-          correlationId: data.generation.id,
-          timestamp: data.generation.createdAt
+          generations: createdList,
+          correlationId: primaryGen.id,
+          timestamp: primaryGen.createdAt
         };
       } else {
         if (parsed.isHtml || !parsed.data) {
@@ -1447,6 +1635,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             redirected: parsed.redirected,
             correlationId: parsed.correlationId || `fsv_${Date.now()}`,
             timestamp: new Date().toISOString(),
+            refunded: false
+          };
+        }
+        if (res.status === 409 && data.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED') {
+          return {
+            success: false,
+            error: data.error || 'Credit total updated. Please confirm to proceed.',
+            errorCode: 'PRICE_INCREASE_CONFIRMATION_REQUIRED',
+            httpStatus: 409,
+            stage: 'pricing_confirmation',
+            priceIncrease: {
+              previousCredits: Number(data.previousCredits || 0),
+              newRequiredCredits: Number(data.newRequiredCredits || 0),
+              quote: data.quote
+            },
+            correlationId: data.correlationId || `fsv_${Date.now()}`,
+            timestamp: data.timestamp || new Date().toISOString(),
             refunded: false
           };
         }
@@ -1750,7 +1955,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openFaceSwapModal,
         faceSwapHelpOpen,
         setFaceSwapHelpOpen,
+        faceSwapHelpPlacement,
+        setFaceSwapHelpPlacement,
+        openFaceSwapHelp,
         faceSwapTutorialVideo,
+        tutorialsByPlacement,
+        tutorialGuidesByPlacement,
+        refreshTutorials: fetchTutorials,
         refreshFaceSwapConfig: fetchFaceSwapConfig,
         generateFaceSwapVideo,
         templates,

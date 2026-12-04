@@ -329,7 +329,7 @@ export const TemplatesView: React.FC = () => {
 
         {/* Search Bar */}
         <div className="max-w-4xl mx-auto mt-3">
-          <div className="relative flex items-center rounded-xl bg-stone-900/90 border border-white/10 p-1">
+          <div className="relative flex items-center rounded-xl luxury-surface-card luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_18px_-4px_rgba(245,215,127,0.36)]">
             <Search className="w-4 h-4 text-stone-400 ml-2.5" />
             <input
               type="text"

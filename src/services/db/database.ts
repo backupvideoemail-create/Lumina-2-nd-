@@ -33,7 +33,12 @@ import type {
   OwnerOmniTestRecord,
   CustomerFeedback,
   CustomerFeedbackType,
-  FaceSwapTutorialVideoConfig
+  FaceSwapTutorialVideoConfig,
+  TutorialPlacementId,
+  TutorialVideoItem,
+  TutorialsByPlacement,
+  TutorialPlacementGuide,
+  TutorialGuidesByPlacement
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -938,6 +943,197 @@ export interface ProductionDatabaseSchema {
   customFaceSwapCategories?: string[];
   customerFeedback?: CustomerFeedback[];
   faceSwapTutorial?: FaceSwapTutorialVideoConfig;
+  tutorialsByPlacement?: TutorialsByPlacement;
+  tutorialGuidesByPlacement?: TutorialGuidesByPlacement;
+}
+
+export const TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
+  'faceswap_create_own',
+  'faceswap_reference_photos',
+  'template_detail_help',
+  'profile_support',
+  'photo_generation',
+  'video_generation',
+  'faceswap_studio'
+];
+
+export const DEFAULT_TUTORIAL_GUIDES: TutorialGuidesByPlacement = {
+  faceswap_create_own: {
+    placement: 'faceswap_create_own',
+    titleHi: 'अपना वीडियो FaceSwap कैसे बनाएँ',
+    titleEn: 'How to Create Your Own Video FaceSwap',
+    guideTextHi:
+      '1) साफ चेहरा और अच्छी रोशनी वाला 4–30 सेकंड का MP4/MOV वीडियो (अधिकतम 25MB) अपलोड करें।\n2) 1 से 5 स्पष्ट चेहरे की फोटो अलग-अलग एंगल से अपलोड करें।\n3) Advanced Settings में Start/End ट्रिम और 480p/720p चुनें — डिफ़ॉल्ट 7s क्लिप सबसे कम क्रेडिट में बनती है।\n4) सहमति चेकबॉक्स चुनकर Generate दबाएँ।',
+    guideTextEn:
+      '1) Upload a clean MP4/MOV clip (max 25MB, 4–30s).\n2) Add 1 to 5 clear face photos from front and side angles without sunglasses or heavy filters.\n3) Use Advanced Settings for Start/End trimming or 480p/720p quality (7s default saves credits).\n4) Confirm likeness consent and tap Generate.'
+  },
+  faceswap_reference_photos: {
+    placement: 'faceswap_reference_photos',
+    titleHi: 'चेहरे की 4–5 फोटो लेने का सही तरीका',
+    titleEn: 'How to Capture 4–5 Reference Face Photos',
+    guideTextHi:
+      '1) सीधी रोशनी में बिना चश्मे या मास्क के 1 सीधी फ्रंट फोटो लें।\n2) थोड़ा बाएँ (Left 30°), थोड़ा दाएँ (Right 30°), हल्की मुस्कान और ऊपर/नीचे के एंगल की 3–4 अतिरिक्त फोटो जोड़ें।\n3) धुंधली, कम रोशनी या भारी फ़िल्टर वाली फोटो से बचें — साफ फोटो से चेहरे की पहचान बहुत बेहतर आती है।',
+    guideTextEn:
+      '1) Take 1 sharp front-facing photo in even lighting with no sunglasses or face obstruction.\n2) Add 3–4 photos from slight left (30°), slight right (30°), natural smile, and subtle tilt angles.\n3) Avoid blurry, dark, or heavily filtered selfies for the sharpest likeness.'
+  },
+  template_detail_help: {
+    placement: 'template_detail_help',
+    titleHi: 'टेम्पलेट इस्तेमाल करने का तरीका',
+    titleEn: 'How This AI Template Works',
+    guideTextHi:
+      '1) Before और After उदाहरण देखकर समझें कि अंतिम आउटपुट कैसा दिखेगा।\n2) आवश्यक फोटो या वीडियो स्लॉट में अपनी साफ मीडिया अपलोड करें (कपल टेम्पलेट में Person A और Person B अलग-अलग भरें)।\n3) चाहें तो हल्का कस्टम निर्देश लिखें और फिर Generate दबाएँ।',
+    guideTextEn:
+      '1) Review the Before and After samples to see the target scene and lighting.\n2) Upload your clear photo(s) or video in the required slot(s) (fill Person A & Person B separately for couple templates).\n3) Optionally add light custom styling notes, then tap Generate.'
+  },
+  profile_support: {
+    placement: 'profile_support',
+    titleHi: 'स्टूडियो सहायता और ट्यूटोरियल केंद्र',
+    titleEn: 'Studio Help & Support Desk Guide',
+    guideTextHi:
+      '• किसी असफल जनरेशन के क्रेडिट 100% स्वचालित रूप से वॉलेट में वापस (Refund) हो जाते हैं।\n• भुगतान के बाद वॉलेट अपडेट न हो तो Plans पेज से Verify Pending Payment या Support से संपर्क करें।\n• सहायता के लिए AI Prime Support टीम हर रोज़ उपलब्ध है।',
+    guideTextEn:
+      '• Credits from failed generations are 100% automatically refunded back to your wallet.\n• If a recent payment looks pending, use Verify Pending Payment in Plans or contact Support Desk.\n• You can also watch step-by-step video tutorials directly from this help center.'
+  },
+  photo_generation: {
+    placement: 'photo_generation',
+    titleHi: 'AI फोटो जनरेशन व एडिटिंग गाइड',
+    titleEn: 'Photo Generation & Editing Guide',
+    guideTextHi:
+      '1) सीधी रोशनी वाली साफ पोर्ट्रेट या फुल-बॉडी फोटो अपलोड करें।\n2) कपड़ों, बैकग्राउंड या मूड के लिए कस्टम निर्देश चुनें या लिखें।\n3) Generate दबाने पर कुछ ही सेकंड में HD फोटो तैयार होकर My Creations में सेव हो जाएगी।',
+    guideTextEn:
+      '1) Upload a sharp, well-lit portrait or subject photo.\n2) Choose style options or type brief custom instructions.\n3) Tap Generate to create your high-resolution AI image in seconds inside My Creations.'
+  },
+  video_generation: {
+    placement: 'video_generation',
+    titleHi: 'AI वीडियो जनरेशन गाइड',
+    titleEn: 'AI Video Generation Guide',
+    guideTextHi:
+      '1) उच्च गुणवत्ता वाला फोटो या MP4/MOV क्लिप अपलोड करें।\n2) डिफ़ॉल्ट 7s अवधि कम क्रेडिट में तेज़ परिणाम देती है; Advanced Settings में 480p/720p चुनें।\n3) वीडियो बनने में 1–3 मिनट लग सकते हैं — तैयार होने पर तुरंत प्ले और डाउनलोड करें।',
+    guideTextEn:
+      '1) Upload a clear photo or MP4/MOV video clip.\n2) The default 7s duration balances speed and credit efficiency; choose 480p or 720p in Advanced Settings.\n3) Generation takes 1–3 minutes and saves directly to My Creations.'
+  },
+  faceswap_studio: {
+    placement: 'faceswap_studio',
+    titleHi: 'Face & Character Video स्टूडियो गाइड',
+    titleEn: 'Face & Character Video Studio Guide',
+    guideTextHi:
+      '1) तैयार Viral Preset चुनें या Upload Video (Create Own) से अपना वीडियो लगाएँ।\n2) अपनी 1–5 साफ चेहरे की फोटो जोड़ें।\n3) Start/End ट्रिमर से अपना पसंदीदा हिस्सा चुनें और केवल चुने हुए सेकंड के लिए क्रेडिट दें।',
+    guideTextEn:
+      '1) Pick a Viral Preset scene or switch to Create Own to upload your own MP4/MOV video.\n2) Add 1–5 clear face reference photos.\n3) Trim the exact Start and End range in Advanced Settings so you only pay credits for the selected clip.'
+  }
+};
+
+export function createEmptyTutorialsByPlacement(): TutorialsByPlacement {
+  return {
+    faceswap_create_own: [],
+    faceswap_reference_photos: [],
+    template_detail_help: [],
+    profile_support: [],
+    photo_generation: [],
+    video_generation: [],
+    faceswap_studio: []
+  };
+}
+
+export function createEmptyTutorialGuidesByPlacement(): TutorialGuidesByPlacement {
+  return {
+    faceswap_create_own: { ...DEFAULT_TUTORIAL_GUIDES.faceswap_create_own },
+    faceswap_reference_photos: { ...DEFAULT_TUTORIAL_GUIDES.faceswap_reference_photos },
+    template_detail_help: { ...DEFAULT_TUTORIAL_GUIDES.template_detail_help },
+    profile_support: { ...DEFAULT_TUTORIAL_GUIDES.profile_support },
+    photo_generation: { ...DEFAULT_TUTORIAL_GUIDES.photo_generation },
+    video_generation: { ...DEFAULT_TUTORIAL_GUIDES.video_generation },
+    faceswap_studio: { ...DEFAULT_TUTORIAL_GUIDES.faceswap_studio }
+  };
+}
+
+function normalizeTutorialGuidesByPlacement(raw: any): TutorialGuidesByPlacement {
+  const out = createEmptyTutorialGuidesByPlacement();
+  for (const placement of TUTORIAL_PLACEMENTS) {
+    const incoming = raw?.[placement];
+    const def = DEFAULT_TUTORIAL_GUIDES[placement];
+    if (incoming && typeof incoming === 'object') {
+      out[placement] = {
+        placement,
+        titleHi:
+          typeof incoming.titleHi === 'string' && incoming.titleHi.trim()
+            ? incoming.titleHi.trim().slice(0, 140)
+            : def.titleHi,
+        titleEn:
+          typeof incoming.titleEn === 'string' && incoming.titleEn.trim()
+            ? incoming.titleEn.trim().slice(0, 140)
+            : def.titleEn,
+        guideTextHi:
+          typeof incoming.guideTextHi === 'string' && incoming.guideTextHi.trim()
+            ? incoming.guideTextHi.trim().slice(0, 2000)
+            : def.guideTextHi,
+        guideTextEn:
+          typeof incoming.guideTextEn === 'string' && incoming.guideTextEn.trim()
+            ? incoming.guideTextEn.trim().slice(0, 2000)
+            : def.guideTextEn,
+        ...(typeof incoming.updatedAt === 'string' && incoming.updatedAt ? { updatedAt: incoming.updatedAt } : {}),
+        ...(typeof incoming.updatedBy === 'string' && incoming.updatedBy ? { updatedBy: incoming.updatedBy } : {})
+      };
+    }
+  }
+  return out;
+}
+
+function normalizeTutorialsByPlacement(
+  raw: any,
+  legacyTutorial?: FaceSwapTutorialVideoConfig
+): TutorialsByPlacement {
+  const result = createEmptyTutorialsByPlacement();
+  for (const placement of TUTORIAL_PLACEMENTS) {
+    const arr = Array.isArray(raw?.[placement]) ? raw[placement] : [];
+    const seen = new Set<string>();
+    const normalized: TutorialVideoItem[] = [];
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      if (!item || typeof item !== 'object') continue;
+      const videoUrl = typeof item.videoUrl === 'string' ? item.videoUrl.trim() : '';
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `tut_${placement}_${i + 1}`;
+      if (!videoUrl || seen.has(id)) continue;
+      seen.add(id);
+      normalized.push({
+        id,
+        placement,
+        title: (typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'Tutorial Video').slice(0, 120),
+        description: typeof item.description === 'string' ? item.description.trim().slice(0, 300) : undefined,
+        videoUrl,
+        isPublished: Boolean(item.isPublished),
+        order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : i,
+        ...(typeof item.durationLabel === 'string' && item.durationLabel ? { durationLabel: item.durationLabel } : {}),
+        ...(item.storageProvider === 'cloudflare_r2' ? { storageProvider: 'cloudflare_r2' as const } : {}),
+        ...(typeof item.r2Key === 'string' && item.r2Key ? { r2Key: item.r2Key } : {}),
+        ...(typeof item.fileId === 'string' && item.fileId ? { fileId: item.fileId } : {}),
+        ...(typeof item.durationSeconds === 'number' ? { durationSeconds: item.durationSeconds } : {}),
+        ...(typeof item.sizeBytes === 'number' ? { sizeBytes: item.sizeBytes } : {}),
+        updatedAt: typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : new Date().toISOString(),
+        ...(typeof item.updatedBy === 'string' && item.updatedBy ? { updatedBy: item.updatedBy } : {})
+      });
+    }
+    normalized.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    result[placement] = normalized;
+  }
+
+  // Backward-compatible backfill of legacy config/faceswap_tutorial into faceswap_create_own if empty
+  if (result.faceswap_create_own.length === 0 && legacyTutorial?.videoUrl) {
+    result.faceswap_create_own.push({
+      id: 'tut_legacy_faceswap_create_own',
+      placement: 'faceswap_create_own',
+      title: legacyTutorial.title || 'Create Own Tutorial Video',
+      videoUrl: legacyTutorial.videoUrl,
+      isPublished: Boolean(legacyTutorial.isPublished),
+      order: 0,
+      ...(legacyTutorial.storageProvider === 'cloudflare_r2' ? { storageProvider: 'cloudflare_r2' as const } : {}),
+      ...(legacyTutorial.r2Key ? { r2Key: legacyTutorial.r2Key } : {}),
+      ...(legacyTutorial.fileId ? { fileId: legacyTutorial.fileId } : {}),
+      updatedAt: legacyTutorial.updatedAt || new Date().toISOString(),
+      ...(legacyTutorial.updatedBy ? { updatedBy: legacyTutorial.updatedBy } : {})
+    });
+  }
+  return result;
 }
 
 export const DEFAULT_FACESWAP_CATEGORIES: string[] = [
@@ -1210,6 +1406,8 @@ export class ProductionDatabase {
         customFaceSwapCategories: [],
         customerFeedback: [],
         faceSwapTutorial: undefined,
+        tutorialsByPlacement: createEmptyTutorialsByPlacement(),
+        tutorialGuidesByPlacement: createEmptyTutorialGuidesByPlacement(),
         generationGate: {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1269,7 +1467,8 @@ export class ProductionDatabase {
         metaDoc,
         faceSwapCatsDoc,
         feedbackSnap,
-        tutorialDoc
+        tutorialDoc,
+        tutorialsMapDoc
       ] = await Promise.all([
         fsDb.collection('wallets').get(),
         fsDb.collection('users').get(),
@@ -1293,7 +1492,8 @@ export class ProductionDatabase {
         optionalGet(fsDb.collection('config').doc('catalog_metadata').get()),
         optionalGet(fsDb.collection('config').doc('faceswap_categories').get()),
         optionalGet(fsDb.collection('customer_feedback').orderBy('createdAt', 'desc').limit(150).get()),
-        optionalGet(fsDb.collection('config').doc('faceswap_tutorial').get())
+        optionalGet(fsDb.collection('config').doc('faceswap_tutorial').get()),
+        optionalGet(fsDb.collection('config').doc('tutorials_by_placement').get())
       ]);
 
       // 1. Wallets
@@ -1444,6 +1644,13 @@ export class ProductionDatabase {
           ...(td.updatedBy ? { updatedBy: td.updatedBy } : {})
         };
       }
+      this.db.tutorialsByPlacement = normalizeTutorialsByPlacement(
+        tutorialsMapDoc?.exists ? tutorialsMapDoc.data()?.placements || tutorialsMapDoc.data() : undefined,
+        this.db.faceSwapTutorial
+      );
+      this.db.tutorialGuidesByPlacement = normalizeTutorialGuidesByPlacement(
+        tutorialsMapDoc?.exists ? tutorialsMapDoc.data()?.guides : undefined
+      );
       if (scenesDoc?.exists && scenesDoc.data()?.scenes) {
         const firestoreScenes: FaceSwapScene[] = scenesDoc.data().scenes;
         const sceneMap = new Map<string, FaceSwapScene>();
@@ -1633,6 +1840,16 @@ export class ProductionDatabase {
           };
         }
       } catch {}
+      try {
+        const tutorialsMapDoc = await adminFirestoreDb.collection('config').doc('tutorials_by_placement').get();
+        this.db.tutorialsByPlacement = normalizeTutorialsByPlacement(
+          tutorialsMapDoc?.exists ? tutorialsMapDoc.data()?.placements || tutorialsMapDoc.data() : undefined,
+          this.db.faceSwapTutorial
+        );
+        this.db.tutorialGuidesByPlacement = normalizeTutorialGuidesByPlacement(
+          tutorialsMapDoc?.exists ? tutorialsMapDoc.data()?.guides : undefined
+        );
+      } catch {}
 
       // 5. Pricing Banner Pool
       const pricingBannerDoc = await adminFirestoreDb.collection('config').doc('pricing_banner').get();
@@ -1739,6 +1956,7 @@ export class ProductionDatabase {
         parsed.customFaceSwapCategories = Array.isArray(parsed.customFaceSwapCategories) ? parsed.customFaceSwapCategories : [];
         parsed.customerFeedback = Array.isArray(parsed.customerFeedback) ? parsed.customerFeedback : [];
         parsed.faceSwapTutorial = parsed.faceSwapTutorial || undefined;
+        parsed.tutorialsByPlacement = normalizeTutorialsByPlacement(parsed.tutorialsByPlacement, parsed.faceSwapTutorial);
         parsed.generationGate = parsed.generationGate || {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -3154,6 +3372,103 @@ export class ProductionDatabase {
     );
   }
 
+  public async getGenerationByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string
+  ): Promise<Generation | null> {
+    const cleanKey = (idempotencyKey || '').trim();
+    if (!cleanKey || !userId) return null;
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const snap = await fsDb
+          .collection('generations')
+          .where('userId', '==', userId)
+          .where('idempotencyKey', '==', cleanKey)
+          .limit(1)
+          .get();
+        if (snap && !snap.empty && snap.docs?.[0]) {
+          const remoteGen = snap.docs[0].data() as Generation;
+          const idx = this.db.generations.findIndex((g) => g.id === remoteGen.id);
+          if (idx === -1) this.db.generations.unshift(remoteGen);
+          else this.db.generations[idx] = { ...this.db.generations[idx], ...remoteGen };
+          return remoteGen;
+        }
+      } catch (err: any) {
+        console.warn('[Firestore] getGenerationByIdempotencyKey note:', err?.message || err);
+      }
+    }
+
+    return (
+      this.db.generations.find(
+        (g) => g.userId === userId && g.idempotencyKey === cleanKey
+      ) || null
+    );
+  }
+
+  public async getGenerationsByPartGroup(
+    userIdOrPartGroup: string,
+    maybePartGroupId?: string
+  ): Promise<Generation[]> {
+    const hasExplicitUser = typeof maybePartGroupId === 'string' && maybePartGroupId.trim().length > 0;
+    const filterUserId = hasExplicitUser ? (userIdOrPartGroup || '').trim() : '';
+    const cleanGroup = (hasExplicitUser ? maybePartGroupId! : userIdOrPartGroup || '').trim();
+    if (!cleanGroup) return [];
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const snap = await fsDb
+          .collection('generations')
+          .where('partGroupId', '==', cleanGroup)
+          .get();
+        if (snap && !snap.empty && snap.docs?.length) {
+          for (const d of snap.docs) {
+            const remoteGen = d.data() as Generation;
+            if (!remoteGen?.id) continue;
+            const idx = this.db.generations.findIndex((g) => g.id === remoteGen.id);
+            if (idx === -1) this.db.generations.push(remoteGen);
+            else this.db.generations[idx] = { ...this.db.generations[idx], ...remoteGen };
+          }
+        }
+      } catch (err: any) {
+        console.warn('[Firestore] getGenerationsByPartGroup note:', err?.message || err);
+      }
+    }
+
+    return this.db.generations
+      .filter((g) => g.partGroupId === cleanGroup && (!filterUserId || g.userId === filterUserId))
+      .sort((a, b) => (a.partIndex ?? 0) - (b.partIndex ?? 0));
+  }
+
+  public async getSubmissionUnknownGenerationsAuthoritative(): Promise<Generation[]> {
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const snap = await fsDb
+          .collection('generations')
+          .where('status', '==', 'submission_unknown')
+          .get();
+        if (snap && !snap.empty && snap.docs?.length) {
+          for (const d of snap.docs) {
+            const remoteGen = d.data() as Generation;
+            if (!remoteGen?.id) continue;
+            const idx = this.db.generations.findIndex((g) => g.id === remoteGen.id);
+            if (idx === -1) this.db.generations.push(remoteGen);
+            else this.db.generations[idx] = { ...this.db.generations[idx], ...remoteGen };
+          }
+        }
+      } catch (err: any) {
+        console.warn('[Firestore] getSubmissionUnknownGenerations note:', err?.message || err);
+      }
+    }
+
+    return this.db.generations
+      .filter((g) => g.status === 'submission_unknown' || g.submissionState === 'SUBMISSION_UNKNOWN')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
   public async claimGenerationPollLease(
     genId: string,
     leaseOwner: string,
@@ -4397,6 +4712,223 @@ export class ProductionDatabase {
       updatedAt: new Date().toISOString(),
       updatedBy: actorEmail || 'authorized_admin'
     });
+  }
+
+  /* =========================================================================
+     MULTI-PLACEMENT TUTORIAL VIDEOS (4 Placements x N Videos, Cloudflare R2)
+  ========================================================================= */
+  public getTutorialsByPlacement(publishedOnly: boolean = true): TutorialsByPlacement {
+    const normalized = normalizeTutorialsByPlacement(
+      this.db.tutorialsByPlacement,
+      this.db.faceSwapTutorial
+    );
+    this.db.tutorialsByPlacement = normalized;
+    const out = createEmptyTutorialsByPlacement();
+    for (const placement of TUTORIAL_PLACEMENTS) {
+      const items = (normalized[placement] || []).filter((item) =>
+        publishedOnly ? Boolean(item.isPublished && item.videoUrl) : true
+      );
+      out[placement] = items.map((i) => ({ ...i })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    }
+    return out;
+  }
+
+  public getTutorialGuidesByPlacement(): TutorialGuidesByPlacement {
+    const normalized = normalizeTutorialGuidesByPlacement(this.db.tutorialGuidesByPlacement);
+    this.db.tutorialGuidesByPlacement = normalized;
+    const out = createEmptyTutorialGuidesByPlacement();
+    for (const placement of TUTORIAL_PLACEMENTS) {
+      out[placement] = { ...normalized[placement] };
+    }
+    return out;
+  }
+
+  public async getTutorialsByPlacementAuthoritative(
+    publishedOnly: boolean = false
+  ): Promise<TutorialsByPlacement> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to read tutorial videos.');
+    }
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const docSnap = await fsDb.collection('config').doc('tutorials_by_placement').get();
+      if (docSnap?.exists && docSnap.data()) {
+        this.db.tutorialsByPlacement = normalizeTutorialsByPlacement(
+          docSnap.data()?.placements || docSnap.data(),
+          this.db.faceSwapTutorial
+        );
+        this.db.tutorialGuidesByPlacement = normalizeTutorialGuidesByPlacement(
+          docSnap.data()?.guides
+        );
+        this.save();
+      }
+    }
+    return this.getTutorialsByPlacement(publishedOnly);
+  }
+
+  private async persistTutorialsByPlacementMap(
+    map: TutorialsByPlacement,
+    actorEmail?: string,
+    guidesOverride?: TutorialGuidesByPlacement
+  ): Promise<TutorialsByPlacement> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to persist tutorial videos.');
+    }
+    const sanitized = normalizeTutorialsByPlacement(map);
+    const sanitizedGuides = normalizeTutorialGuidesByPlacement(
+      guidesOverride ?? this.db.tutorialGuidesByPlacement
+    );
+    const nowIso = new Date().toISOString();
+    const payload = JSON.parse(
+      JSON.stringify({
+        placements: sanitized,
+        guides: sanitizedGuides,
+        updatedAt: nowIso,
+        updatedBy: actorEmail || 'authorized_admin'
+      })
+    );
+    assertValidFirestoreEntity(payload);
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      await fsDb.collection('config').doc('tutorials_by_placement').set(payload, { merge: false });
+    } else if (!isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database connection is required to persist tutorial videos.');
+    }
+
+    this.db.tutorialsByPlacement = sanitized;
+    this.db.tutorialGuidesByPlacement = sanitizedGuides;
+    // Keep legacy config/faceswap_tutorial synced with first published (or first) item of faceswap_create_own
+    const primaryCreateOwn =
+      sanitized.faceswap_create_own.find((v) => v.isPublished && v.videoUrl) ||
+      sanitized.faceswap_create_own[0];
+    if (primaryCreateOwn) {
+      await this.setFaceSwapTutorialConfigAuthoritative({
+        videoUrl: primaryCreateOwn.videoUrl,
+        isPublished: Boolean(primaryCreateOwn.isPublished && primaryCreateOwn.videoUrl),
+        title: primaryCreateOwn.title,
+        storageProvider: primaryCreateOwn.storageProvider,
+        r2Key: primaryCreateOwn.r2Key,
+        fileId: primaryCreateOwn.fileId,
+        updatedAt: primaryCreateOwn.updatedAt || nowIso,
+        updatedBy: actorEmail || primaryCreateOwn.updatedBy || 'authorized_admin'
+      });
+    } else {
+      await this.clearFaceSwapTutorialConfigAuthoritative(actorEmail);
+    }
+
+    this.save();
+    return this.getTutorialsByPlacement(false);
+  }
+
+  public async updateTutorialGuideAuthoritative(
+    placement: TutorialPlacementId,
+    patch: Partial<Pick<TutorialPlacementGuide, 'titleHi' | 'titleEn' | 'guideTextHi' | 'guideTextEn'>>,
+    actorEmail?: string
+  ): Promise<{ guide: TutorialPlacementGuide; guides: TutorialGuidesByPlacement }> {
+    const currentTutorials = await this.getTutorialsByPlacementAuthoritative(false);
+    const currentGuides = this.getTutorialGuidesByPlacement();
+    const existing = currentGuides[placement] || { ...DEFAULT_TUTORIAL_GUIDES[placement] };
+    const nextGuide: TutorialPlacementGuide = {
+      placement,
+      titleHi:
+        patch.titleHi !== undefined && patch.titleHi.trim()
+          ? patch.titleHi.trim().slice(0, 140)
+          : existing.titleHi,
+      titleEn:
+        patch.titleEn !== undefined && patch.titleEn.trim()
+          ? patch.titleEn.trim().slice(0, 140)
+          : existing.titleEn,
+      guideTextHi:
+        patch.guideTextHi !== undefined && patch.guideTextHi.trim()
+          ? patch.guideTextHi.trim().slice(0, 2000)
+          : existing.guideTextHi,
+      guideTextEn:
+        patch.guideTextEn !== undefined && patch.guideTextEn.trim()
+          ? patch.guideTextEn.trim().slice(0, 2000)
+          : existing.guideTextEn,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorEmail || 'authorized_admin'
+    };
+    const nextGuides: TutorialGuidesByPlacement = {
+      ...currentGuides,
+      [placement]: nextGuide
+    };
+    await this.persistTutorialsByPlacementMap(currentTutorials, actorEmail, nextGuides);
+    return { guide: nextGuide, guides: this.getTutorialGuidesByPlacement() };
+  }
+
+  public async addTutorialItemAuthoritative(
+    item: Omit<TutorialVideoItem, 'id' | 'updatedAt'> & { id?: string }
+  ): Promise<{ item: TutorialVideoItem; tutorials: TutorialsByPlacement }> {
+    const current = await this.getTutorialsByPlacementAuthoritative(false);
+    const list = [...(current[item.placement] || [])];
+    const nextItem: TutorialVideoItem = {
+      ...item,
+      id: item.id && item.id.trim() ? item.id.trim() : `tut_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      title: (item.title || 'Tutorial Video').trim().slice(0, 120),
+      description: item.description ? item.description.trim().slice(0, 300) : undefined,
+      order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : list.length,
+      isPublished: Boolean(item.isPublished && item.videoUrl),
+      updatedAt: new Date().toISOString()
+    };
+    list.push(nextItem);
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const nextMap: TutorialsByPlacement = { ...current, [item.placement]: list };
+    const saved = await this.persistTutorialsByPlacementMap(nextMap, item.updatedBy);
+    return { item: nextItem, tutorials: saved };
+  }
+
+  public async updateTutorialItemAuthoritative(
+    placement: TutorialPlacementId,
+    id: string,
+    patch: Partial<Pick<TutorialVideoItem, 'title' | 'description' | 'videoUrl' | 'isPublished' | 'order' | 'storageProvider' | 'r2Key' | 'fileId' | 'sizeBytes' | 'durationSeconds' | 'updatedBy'>>
+  ): Promise<{ item: TutorialVideoItem | null; tutorials: TutorialsByPlacement }> {
+    const current = await this.getTutorialsByPlacementAuthoritative(false);
+    const list = [...(current[placement] || [])];
+    const idx = list.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      return { item: null, tutorials: current };
+    }
+    const existing = list[idx];
+    const updatedItem: TutorialVideoItem = {
+      ...existing,
+      ...patch,
+      placement,
+      id,
+      title: patch.title !== undefined ? patch.title.trim().slice(0, 120) : existing.title,
+      description: patch.description !== undefined ? (patch.description.trim().slice(0, 300) || undefined) : existing.description,
+      videoUrl: patch.videoUrl !== undefined ? patch.videoUrl.trim() : existing.videoUrl,
+      isPublished:
+        patch.isPublished !== undefined
+          ? Boolean(patch.isPublished && (patch.videoUrl ?? existing.videoUrl))
+          : existing.isPublished,
+      order: typeof patch.order === 'number' && Number.isFinite(patch.order) ? patch.order : existing.order,
+      updatedAt: new Date().toISOString()
+    };
+    list[idx] = updatedItem;
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const nextMap: TutorialsByPlacement = { ...current, [placement]: list };
+    const saved = await this.persistTutorialsByPlacementMap(nextMap, patch.updatedBy);
+    return { item: updatedItem, tutorials: saved };
+  }
+
+  public async deleteTutorialItemAuthoritative(
+    placement: TutorialPlacementId,
+    id: string,
+    actorEmail?: string
+  ): Promise<{ deletedItem: TutorialVideoItem | null; tutorials: TutorialsByPlacement }> {
+    const current = await this.getTutorialsByPlacementAuthoritative(false);
+    const list = [...(current[placement] || [])];
+    const idx = list.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      return { deletedItem: null, tutorials: current };
+    }
+    const [deletedItem] = list.splice(idx, 1);
+    const reordered = list.map((item, i) => ({ ...item, order: i }));
+    const nextMap: TutorialsByPlacement = { ...current, [placement]: reordered };
+    const saved = await this.persistTutorialsByPlacementMap(nextMap, actorEmail);
+    return { deletedItem, tutorials: saved };
   }
 
   /* =========================================================================

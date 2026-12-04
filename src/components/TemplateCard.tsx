@@ -293,7 +293,9 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
       transition={{ type: 'spring', stiffness: 400, damping: 25 }}
       onClick={handleCardClick}
       onContextMenu={(e) => e.preventDefault()}
-      className={`group relative rounded-[24px] p-[1.5px] cursor-pointer transition-all duration-300 laser-light-border shadow-[0_16px_36px_-10px_rgba(0,0,0,0.85)] hover:shadow-[0_22px_45px_-8px_rgba(0,0,0,0.95),0_0_20px_rgba(212,175,55,0.25)] select-none protected-media gpu-accelerated ${heightClasses[size]}`}
+      className={`group relative rounded-[24px] p-[1.5px] cursor-pointer transition-all duration-300 ${
+        template.isFeatured ? 'luxury-irid-thin' : 'luxury-surface-card'
+      } shadow-[0_16px_36px_-10px_rgba(0,0,0,0.85)] hover:shadow-[0_22px_45px_-8px_rgba(0,0,0,0.95),0_0_20px_rgba(212,175,55,0.25)] select-none protected-media gpu-accelerated ${heightClasses[size]}`}
     >
       {/* Full-Frame Card Chassis */}
       <div className="relative w-full h-full rounded-[22.5px] overflow-hidden bg-[#16141d] flex flex-col justify-between">

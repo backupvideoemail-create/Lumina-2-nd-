@@ -22,12 +22,25 @@ const execAsync = promisify(exec);
 const TEMP_DIR = path.resolve(process.cwd(), '.data', 'temp_trim');
 const UPLOADS_DIR = path.resolve(process.cwd(), '.data', 'uploads');
 const MAX_REMOTE_VIDEO_BYTES = 150 * 1024 * 1024;
+export const MAX_FACESWAP_VIDEO_BYTES = 25 * 1024 * 1024;
 
 export interface VideoTrimResult {
   trimmedFilePath: string;
   originalDurationSeconds: number;
   trimmedDurationSeconds: number;
   billableDurationSeconds: number;
+  startSeconds?: number;
+  endSeconds?: number;
+  startFrame?: number;
+  endFrame?: number;
+  fps?: number;
+}
+
+export interface VideoStreamInfo {
+  durationSeconds: number;
+  fps: number;
+  totalFrames: number;
+  hasAudio: boolean;
 }
 
 export interface VideoNormalizationResult {
@@ -600,6 +613,257 @@ export class VideoTrimmerService {
         } catch {
           // Ignored
         }
+      }
+    }
+  }
+
+  private parseFrameRate(rawRate: string | undefined): number {
+    const clean = String(rawRate || '').trim();
+    if (!clean) return 30;
+    if (clean.includes('/')) {
+      const [numStr, denStr] = clean.split('/');
+      const num = Number(numStr);
+      const den = Number(denStr);
+      if (Number.isFinite(num) && Number.isFinite(den) && den > 0 && num > 0) {
+        const computed = num / den;
+        if (computed >= 5 && computed <= 120) return Number(computed.toFixed(4));
+      }
+      return 30;
+    }
+    const parsed = Number(clean);
+    return Number.isFinite(parsed) && parsed >= 5 && parsed <= 120 ? Number(parsed.toFixed(4)) : 30;
+  }
+
+  /**
+   * Probes duration, stream FPS, estimated total frames, and audio presence via FFprobe.
+   */
+  async probeVideoStreamInfo(
+    videoPathOrUrl: string,
+    options?: { ownerUserId?: string }
+  ): Promise<VideoStreamInfo> {
+    const { sourcePath, shouldCleanupSource } = await this.resolveSourceToTempPath(videoPathOrUrl, options);
+    try {
+      const [formatRes, videoStreamRes, audioStreamRes] = await Promise.all([
+        execAsync(
+          `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+          { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+        ),
+        execAsync(
+          `ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate,avg_frame_rate,nb_frames -of default=noprint_wrappers=1 "${sourcePath}"`,
+          { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+        ),
+        execAsync(
+          `ffprobe -v error -select_streams a:0 -show_entries stream=codec_type -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+          { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+        ).catch(() => ({ stdout: '' }))
+      ]);
+
+      const durationSeconds = parseFloat(formatRes.stdout.trim());
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+        throw new Error('Could not parse valid video duration.');
+      }
+
+      const streamMeta: Record<string, string> = {};
+      for (const line of videoStreamRes.stdout.split(/\r?\n/)) {
+        const eqIdx = line.indexOf('=');
+        if (eqIdx > 0) {
+          streamMeta[line.slice(0, eqIdx).trim()] = line.slice(eqIdx + 1).trim();
+        }
+      }
+      const fps = this.parseFrameRate(streamMeta.avg_frame_rate || streamMeta.r_frame_rate);
+      const parsedNb = Number(streamMeta.nb_frames);
+      const totalFrames =
+        Number.isFinite(parsedNb) && parsedNb > 0
+          ? parsedNb
+          : Math.max(1, Math.round(durationSeconds * fps));
+      const hasAudio = audioStreamRes.stdout.trim().toLowerCase().includes('audio');
+
+      return {
+        durationSeconds,
+        fps,
+        totalFrames,
+        hasAudio
+      };
+    } finally {
+      if (shouldCleanupSource && fs.existsSync(sourcePath)) {
+        try {
+          fs.unlinkSync(sourcePath);
+        } catch {}
+      }
+    }
+  }
+
+  private async runFrameTrimOnResolvedSource(params: {
+    sourcePath: string;
+    streamInfo: VideoStreamInfo;
+    startSeconds: number;
+    endSeconds: number;
+    startFrame: number;
+    endFrame: number;
+    maxSegmentSeconds?: number;
+  }): Promise<VideoTrimResult> {
+    const { sourcePath, streamInfo, startSeconds, endSeconds, startFrame, endFrame } = params;
+    const outFileName = `trim_fa_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.mp4`;
+    const outputPath = path.join(TEMP_DIR, outFileName);
+    const tStart = Math.max(0, startSeconds).toFixed(4);
+    const tEnd = Math.max(startSeconds + 0.1, endSeconds).toFixed(4);
+
+    let ffmpegCmd: string;
+    if (streamInfo.hasAudio) {
+      ffmpegCmd =
+        `ffmpeg -y -i "${sourcePath}" ` +
+        `-filter_complex "[0:v]trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS[v];` +
+        `[0:a]atrim=start=${tStart}:end=${tEnd},asetpts=PTS-STARTPTS[a]" ` +
+        `-map "[v]" -map "[a]" -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "${outputPath}"`;
+    } else {
+      ffmpegCmd =
+        `ffmpeg -y -i "${sourcePath}" ` +
+        `-vf "trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS" ` +
+        `-an -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -movflags +faststart "${outputPath}"`;
+    }
+
+    await execAsync(ffmpegCmd, { timeout: 90000, maxBuffer: 10 * 1024 * 1024 });
+    if (!fs.existsSync(outputPath)) {
+      throw new Error('FFmpeg frame-accurate trim completed without generating an output file.');
+    }
+
+    const actualDuration = await this.probeDuration(outputPath);
+    const maxBound = params.maxSegmentSeconds ?? 30;
+    const billableDuration = Math.max(4, Math.min(maxBound, Math.ceil(actualDuration)));
+
+    return {
+      trimmedFilePath: outputPath,
+      originalDurationSeconds: Number(streamInfo.durationSeconds.toFixed(2)),
+      trimmedDurationSeconds: Number(actualDuration.toFixed(3)),
+      billableDurationSeconds: billableDuration,
+      startSeconds: Number(startSeconds.toFixed(3)),
+      endSeconds: Number(endSeconds.toFixed(3)),
+      startFrame,
+      endFrame,
+      fps: streamInfo.fps
+    };
+  }
+
+  /**
+   * Physically trims a single [startSeconds, endSeconds] range using FFmpeg half-open [F_start, F_end) frame bounds.
+   */
+  async trimVideoRangeFrameAccurate(
+    inputPathOrBuffer: string | Buffer,
+    params: {
+      startSeconds: number;
+      endSeconds: number;
+      maxSegmentSeconds?: number;
+      ownerUserId?: string;
+    }
+  ): Promise<VideoTrimResult> {
+    const { sourcePath, shouldCleanupSource } = await this.resolveSourceToTempPath(inputPathOrBuffer, {
+      ownerUserId: params.ownerUserId
+    });
+    try {
+      const info = await this.probeVideoStreamInfo(sourcePath);
+      if (info.durationSeconds < 3.8) {
+        throw new Error(`Uploaded video duration is ${info.durationSeconds.toFixed(1)}s. Minimum allowed duration is 4.0 seconds.`);
+      }
+      const cleanStart = Math.max(0, Math.min(info.durationSeconds - 3.8, Number(params.startSeconds) || 0));
+      const maxAllowedEnd = Math.min(info.durationSeconds, cleanStart + (params.maxSegmentSeconds ?? 30));
+      const cleanEnd = Math.max(cleanStart + 3.8, Math.min(maxAllowedEnd, Number(params.endSeconds) || maxAllowedEnd));
+      const startFrame = Math.max(0, Math.round(cleanStart * info.fps));
+      const endFrame = Math.min(info.totalFrames, Math.max(startFrame + 1, Math.round(cleanEnd * info.fps)));
+
+      return await this.runFrameTrimOnResolvedSource({
+        sourcePath,
+        streamInfo: info,
+        startSeconds: cleanStart,
+        endSeconds: cleanEnd,
+        startFrame,
+        endFrame,
+        maxSegmentSeconds: params.maxSegmentSeconds
+      });
+    } finally {
+      if (shouldCleanupSource && fs.existsSync(sourcePath)) {
+        try {
+          fs.unlinkSync(sourcePath);
+        } catch {}
+      }
+    }
+  }
+
+  /**
+   * Splits a source video into contiguous non-overlapping half-open [F_start, F_end) frame segments
+   * where part[i+1].startFrame === part[i].endFrame with zero overlap and zero gaps.
+   */
+  async trimVideoSegmentsFrameAccurate(
+    inputPathOrBuffer: string | Buffer,
+    segments: Array<{ partIndex: number; startSeconds: number; endSeconds: number }>,
+    options?: { ownerUserId?: string; maxSegmentSeconds?: number }
+  ): Promise<{
+    originalDurationSeconds: number;
+    fps: number;
+    totalFrames: number;
+    results: Array<VideoTrimResult & { partIndex: number }>;
+  }> {
+    if (!Array.isArray(segments) || segments.length === 0) {
+      throw new Error('At least one segment is required for frame-accurate splitting.');
+    }
+    const { sourcePath, shouldCleanupSource } = await this.resolveSourceToTempPath(inputPathOrBuffer, options);
+    const createdFiles: string[] = [];
+    try {
+      const info = await this.probeVideoStreamInfo(sourcePath);
+      if (info.durationSeconds < 3.8) {
+        throw new Error(`Uploaded video duration is ${info.durationSeconds.toFixed(1)}s. Minimum allowed duration is 4.0 seconds.`);
+      }
+
+      const sorted = [...segments].sort((a, b) => a.partIndex - b.partIndex);
+      const results: Array<VideoTrimResult & { partIndex: number }> = [];
+      let prevEndFrame: number | null = null;
+
+      for (let i = 0; i < sorted.length; i++) {
+        const seg = sorted[i];
+        const segStartSec = Math.max(0, Math.min(info.durationSeconds, Number(seg.startSeconds) || 0));
+        const segEndSec = Math.max(segStartSec + 0.1, Math.min(info.durationSeconds, Number(seg.endSeconds) || info.durationSeconds));
+
+        const startFrame: number = prevEndFrame !== null ? prevEndFrame : Math.max(0, Math.round(segStartSec * info.fps));
+        const endFrame: number =
+          i === sorted.length - 1
+            ? Math.min(info.totalFrames, Math.max(startFrame + 1, Math.round(segEndSec * info.fps)))
+            : Math.min(info.totalFrames - (sorted.length - 1 - i), Math.max(startFrame + 1, Math.round(segEndSec * info.fps)));
+
+        prevEndFrame = endFrame;
+
+        const trimmed = await this.runFrameTrimOnResolvedSource({
+          sourcePath,
+          streamInfo: info,
+          startSeconds: segStartSec,
+          endSeconds: segEndSec,
+          startFrame,
+          endFrame,
+          maxSegmentSeconds: options?.maxSegmentSeconds ?? 15
+        });
+        createdFiles.push(trimmed.trimmedFilePath);
+        results.push({
+          ...trimmed,
+          partIndex: seg.partIndex
+        });
+      }
+
+      return {
+        originalDurationSeconds: Number(info.durationSeconds.toFixed(2)),
+        fps: info.fps,
+        totalFrames: info.totalFrames,
+        results
+      };
+    } catch (err) {
+      for (const f of createdFiles) {
+        if (fs.existsSync(f)) {
+          try { fs.unlinkSync(f); } catch {}
+        }
+      }
+      throw err;
+    } finally {
+      if (shouldCleanupSource && fs.existsSync(sourcePath)) {
+        try {
+          fs.unlinkSync(sourcePath);
+        } catch {}
       }
     }
   }

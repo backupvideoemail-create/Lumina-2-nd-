@@ -38,7 +38,11 @@ import {
   resolveTemplateCapability,
   evaluateHiggsfieldTestCostPreflight,
   getConfiguredHiggsfieldAccountRateOverride,
-  MODEL_REGISTRY
+  MODEL_REGISTRY,
+  computeMultiPartSegments,
+  calculateMultiPartFaceSwapQuote,
+  getCompatibleModelsForOperation,
+  recommendModelForOperation
 } from './src/services/pricing/pricingService.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
 import {
@@ -57,6 +61,7 @@ import {
 } from './src/services/storage/mediaStorage.ts';
 import { Resvg } from '@resvg/resvg-js';
 import { videoTrimmer } from './src/services/video/videoTrimmer.ts';
+import { MAX_FACESWAP_VIDEO_BYTES } from './src/services/video/videoTrimmer.ts';
 import {
   prodDb as defaultProdDb,
   adminFirestoreDb,
@@ -70,6 +75,7 @@ import {
   refreshRuntimeGcpMetadata,
   isSubscriptionEntitled,
   normalizeTemplateRecipeForFirestore,
+  TUTORIAL_PLACEMENTS,
   CANONICAL_PROJECT_ID,
   CANONICAL_PROJECT_NAME,
   CANONICAL_PROJECT_NUMBER
@@ -132,7 +138,11 @@ import type {
   FaceSwapScene,
   OwnerOmniTestRecord,
   PerTemplateReadinessItem,
-  GenerationPipelineDiagnostics
+  GenerationPipelineDiagnostics,
+  TemplateRoutingMode,
+  TutorialPlacementId,
+  TutorialVideoItem,
+  TutorialsByPlacement
 } from './src/types/index.ts';
 
 import { execSync } from 'child_process';
@@ -839,6 +849,91 @@ function setMediaStreamResponseHeaders(
   if (options.mimeType) {
     res.setHeader('Content-Type', options.mimeType);
   }
+}
+
+function estimateBase64ByteLength(dataUriOrB64: string): number {
+  const commaIdx = dataUriOrB64.indexOf(',');
+  const b64 = commaIdx >= 0 ? dataUriOrB64.slice(commaIdx + 1).trim() : dataUriOrB64.trim();
+  if (!b64) return 0;
+  let padding = 0;
+  if (b64.endsWith('==')) padding = 2;
+  else if (b64.endsWith('=')) padding = 1;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+function validateVideoUploadInput(
+  payloadOrBuffer: string | Buffer,
+  options?: { mimeHint?: string; filenameHint?: string; requireMp4OrMovOnly?: boolean }
+): { ok: true; sizeBytes?: number } | { ok: false; code: 'FILE_TOO_LARGE' | 'UNSUPPORTED_VIDEO_FORMAT'; error: string } {
+  const requireMp4OrMovOnly = options?.requireMp4OrMovOnly !== false;
+  const filenameHint = (options?.filenameHint || '').toLowerCase();
+  const mimeHint = (options?.mimeHint || '').toLowerCase().trim();
+
+  if (Buffer.isBuffer(payloadOrBuffer)) {
+    if (payloadOrBuffer.length > MAX_FACESWAP_VIDEO_BYTES) {
+      return {
+        ok: false,
+        code: 'FILE_TOO_LARGE',
+        error: `Video file size (${(payloadOrBuffer.length / (1024 * 1024)).toFixed(1)}MB) exceeds the 25MB upload limit.`
+      };
+    }
+    const isVideoHint =
+      mimeHint.startsWith('video/') ||
+      /\.(mp4|mov|webm|mkv|avi|m4v|wmv|flv)$/i.test(filenameHint);
+    if (isVideoHint && requireMp4OrMovOnly) {
+      const allowedMime = mimeHint === 'video/mp4' || mimeHint === 'video/quicktime';
+      const allowedExt = filenameHint.endsWith('.mp4') || filenameHint.endsWith('.mov');
+      const disallowedMime = Boolean(mimeHint && mimeHint !== 'application/octet-stream' && !allowedMime);
+      const disallowedExt = Boolean(filenameHint && /\.[a-z0-9]+$/.test(filenameHint) && !allowedExt);
+      if (disallowedMime || disallowedExt) {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_VIDEO_FORMAT',
+          error: 'Only MP4 and MOV videos up to 25MB are supported.'
+        };
+      }
+    }
+    return { ok: true, sizeBytes: payloadOrBuffer.length };
+  }
+
+  const trimmed = typeof payloadOrBuffer === 'string' ? payloadOrBuffer.trim() : '';
+  if (!trimmed) return { ok: true };
+
+  if (trimmed.startsWith('data:')) {
+    const mimeMatch = trimmed.substring(0, 64).match(/^data:([^;]+);base64,/i);
+    const dataMime = mimeMatch ? mimeMatch[1].toLowerCase().trim() : mimeHint;
+    if (dataMime.startsWith('video/')) {
+      const sizeBytes = estimateBase64ByteLength(trimmed);
+      if (sizeBytes > MAX_FACESWAP_VIDEO_BYTES) {
+        return {
+          ok: false,
+          code: 'FILE_TOO_LARGE',
+          error: `Video size (${(sizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds the 25MB upload limit.`
+        };
+      }
+      if (requireMp4OrMovOnly && dataMime !== 'video/mp4' && dataMime !== 'video/quicktime') {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_VIDEO_FORMAT',
+          error: `Unsupported video format '${dataMime}'. Only MP4 and MOV videos up to 25MB are supported.`
+        };
+      }
+      return { ok: true, sizeBytes };
+    }
+  } else if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/api/media/')) {
+    const cleanPath = trimmed.split('?')[0].toLowerCase();
+    if (
+      requireMp4OrMovOnly &&
+      /\.(webm|mkv|avi|flv|wmv)$/i.test(cleanPath)
+    ) {
+      return {
+        ok: false,
+        code: 'UNSUPPORTED_VIDEO_FORMAT',
+        error: 'Only MP4 and MOV videos up to 25MB are supported.'
+      };
+    }
+  }
+  return { ok: true };
 }
 
 async function normalizeFutureVideoDataUriIfNeeded(dataUriOrPayload: string): Promise<string | Buffer> {
@@ -2362,6 +2457,71 @@ app.get('/api/admin/adapters/status', requireAdmin, (_req, res) => {
   });
 });
 
+// Admin Operation -> Automatic Model Recommendation + Indicative Credit Preview
+app.get('/api/admin/templates/recommend-operation', requireAdmin, async (req, res) => {
+  try {
+    const operation = typeof req.query.operation === 'string' ? req.query.operation.trim().toUpperCase() : 'PHOTO_GENERATION';
+    const templateType = req.query.templateType === 'video' ? 'video' : req.query.templateType === 'photo' ? 'photo' : undefined;
+    const requestedResolution =
+      req.query.resolution === '480p' || req.query.resolution === '720p' || req.query.resolution === '1080p'
+        ? req.query.resolution
+        : undefined;
+    const requestedDuration = Number(req.query.durationSeconds) > 0 ? Number(req.query.durationSeconds) : undefined;
+
+    const recommendation = recommendModelForOperation({
+      operation,
+      templateType,
+      durationSeconds: requestedDuration,
+      resolution: requestedResolution
+    });
+    const compatibleModels = getCompatibleModelsForOperation({
+      operation,
+      templateType,
+      durationSeconds: requestedDuration,
+      resolution: requestedResolution
+    });
+    const selectedModel = typeof req.query.model === 'string' && req.query.model.trim()
+      ? resolveCanonicalModelId(req.query.model.trim()) || req.query.model.trim()
+      : recommendation.recommendedModelId;
+    const modelEntry = getRegisteredModelEntry(selectedModel);
+
+    if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
+      try {
+        await refreshLiveUsdInrRate();
+      } catch {}
+    }
+
+    const effType: 'photo' | 'video' =
+      templateType ||
+      (recommendation.engine === 'SMART_TEMPLATE' ||
+      ['MOTION_TRANSFER', 'OBJECT_SWAP', 'VIDEO_FACE_REPLACEMENT', 'SMART_CANVAS'].includes(operation)
+        ? 'video'
+        : 'photo');
+    const effRes = requestedResolution || modelEntry?.appDefaultResolution || (effType === 'video' ? '480p' : '1080p');
+    const effDur = requestedDuration || modelEntry?.appDefaultDurationSeconds || (effType === 'video' ? 7 : 1);
+
+    const quote = calculateCustomerTemplateQuote({
+      modelId: selectedModel,
+      type: effType,
+      resolution: effRes as any,
+      durationSeconds: effDur,
+      sourceVideoDurationSeconds: modelEntry?.billsSourceVideo ? Math.min(15, effDur) : effDur,
+      engine: modelEntry?.engine || recommendation.engine
+    });
+
+    return res.json({
+      success: true,
+      operation,
+      recommendation,
+      compatibleModels,
+      indicativeQuote: quote,
+      fxStatus: getLiveFxStatus()
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to compute template operation recommendation' });
+  }
+});
+
 // Admin Template Manager (Add from phone gallery or desktop with full Recipe & Input Type)
 app.post('/api/admin/templates', requireAdmin, async (req, res) => {
   try {
@@ -2390,30 +2550,68 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       referenceImageUrl: inputReferenceImageUrl,
       drivingVideoBase64,
       drivingVideoUrl: inputDrivingVideoUrl,
-      type = 'photo',
-      inputType = type === 'video' ? 'IMAGE_OR_VIDEO' : 'IMAGE_ONLY',
+      type: rawType = 'photo',
+      inputType: rawInputType,
       workflow: rawWorkflow,
-      model,
-      engine = 'AI_GENERATION',
+      model: rawModel,
+      engine: rawEngine,
       badge,
       providerCostUsd = 0.25,
       recipe,
       requiredInputs,
       isFeatured = true,
-      isActive = true
+      isActive = true,
+      routingMode: rawRoutingMode,
+      operation: rawOperation
     } = body;
+
+    const routingMode: TemplateRoutingMode = rawRoutingMode === 'manual' ? 'manual' : 'auto';
+    const operation = typeof rawOperation === 'string' && rawOperation.trim()
+      ? rawOperation.trim().toUpperCase()
+      : undefined;
+    const type = rawType === 'video' ? 'video' : 'photo';
+    const autoRec = operation ? recommendModelForOperation({ operation, templateType: type }) : undefined;
+    const engine = rawEngine || (routingMode === 'auto' && autoRec ? autoRec.engine : 'AI_GENERATION');
+    const model = routingMode === 'auto' && !rawModel && autoRec
+      ? autoRec.recommendedModelId
+      : rawModel;
+    const inputType = rawInputType || (type === 'video' ? 'IMAGE_OR_VIDEO' : 'IMAGE_ONLY');
 
     const title = typeof rawTitle === 'string' ? rawTitle.trim() : String(rawTitle || '').trim();
     const category = (typeof rawCategory === 'string' && rawCategory.trim() ? rawCategory.trim() : 'Trending') as TemplateCategory;
     const description = typeof rawDescription === 'string' ? rawDescription.trim() : String(rawDescription || '').trim();
     const aspectRatio = (typeof rawAspectRatio === 'string' && rawAspectRatio.trim() ? rawAspectRatio.trim() : '9:16') as AspectRatio;
     const defaultWorkflowForType =
-      engine === 'SMART_TEMPLATE'
+      routingMode === 'auto' && autoRec
+        ? autoRec.workflow
+        : engine === 'SMART_TEMPLATE'
         ? 'retro-polaroid-warm'
         : type === 'video'
         ? 'MOTION_TRANSFER'
         : 'PHOTO_GENERATION';
     const workflow = typeof rawWorkflow === 'string' && rawWorkflow.trim() ? rawWorkflow.trim() : defaultWorkflowForType;
+
+    // Validate compatibility when operation + model are supplied together
+    if (operation && model) {
+      const compatible = getCompatibleModelsForOperation({ operation, templateType: type });
+      const canonSelected = resolveCanonicalModelId(String(model)) || String(model);
+      if (compatible.length > 0 && !compatible.some((m) => m.modelId === canonSelected)) {
+        return res.status(400).json({
+          error: `Model '${model}' is incompatible with operation '${operation}'.`,
+          code: 'OPERATION_MODEL_MISMATCH'
+        });
+      }
+    }
+
+    // Enforce unified 25MB MP4/MOV limit on uploaded videos BEFORE media writes
+    for (const vidPayload of [drivingVideoBase64, coverVideoBase64, typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:video/') ? mediaBase64 : undefined]) {
+      if (vidPayload) {
+        const vidCheck = validateVideoUploadInput(String(vidPayload), { requireMp4OrMovOnly: true });
+        if (!vidCheck.ok) {
+          return res.status(400).json({ error: vidCheck.error, code: vidCheck.code });
+        }
+      }
+    }
 
     if (!title) {
       return res.status(400).json({ error: 'Title is required', code: 'MISSING_TITLE' });
@@ -2556,17 +2754,23 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
     const resolvedModelForPricing =
       (recipe && typeof recipe === 'object' && recipe.model) ||
       model ||
+      (autoRec?.recommendedModelId) ||
       (engine === 'SMART_TEMPLATE' ? 'smart_canvas_ffmpeg' : type === 'video' ? 'hf_mult_motion_control_flash' : 'gemini-3.1-flash-lite-image');
+    const resolvedModelEntryForPricing = getRegisteredModelEntry(resolvedModelForPricing);
     const resolvedResForPricing =
       (typeof body.resolutionLabel === 'string' && (body.resolutionLabel === '480p' || body.resolutionLabel === '720p' || body.resolutionLabel === '1080p')
         ? body.resolutionLabel
-        : undefined) as '480p' | '720p' | '1080p' | undefined;
+        : resolvedModelEntryForPricing?.appDefaultResolution) as '480p' | '720p' | '1080p' | undefined;
+    const resolvedDurForPricing =
+      typeof body.durationSeconds === 'number' && body.durationSeconds > 0
+        ? body.durationSeconds
+        : resolvedModelEntryForPricing?.appDefaultDurationSeconds;
     const authoritativePricing = resolveAuthoritativeTemplatePricing({
       modelId: resolvedModelForPricing,
       type: type === 'video' ? 'video' : 'photo',
       engine: engine as string,
       resolution: resolvedResForPricing,
-      durationSeconds: typeof body.durationSeconds === 'number' && body.durationSeconds > 0 ? body.durationSeconds : undefined,
+      durationSeconds: resolvedDurForPricing,
       fallbackProviderCostUsd: Number(providerCostUsd) || undefined
     });
     const calculatedCredits = authoritativePricing.creditCost;
@@ -2574,18 +2778,21 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
     // Build Execution Recipe (respect empty/omitted prompts cleanly so readiness catches incomplete templates)
     const categoryPrompt = prodDb.getCategoryPrompt(category);
     const defaultProvider =
-      engine === 'SMART_TEMPLATE' ? 'smart_template' : type === 'video' ? 'higgsfield' : 'gemini';
+      (routingMode === 'auto' && autoRec ? autoRec.provider : undefined) ||
+      resolvedModelEntryForPricing?.provider ||
+      (engine === 'SMART_TEMPLATE' ? 'smart_template' : type === 'video' ? 'higgsfield' : 'gemini');
     const defaultModel =
-      engine === 'SMART_TEMPLATE'
+      (routingMode === 'auto' && autoRec ? autoRec.recommendedModelId : undefined) ||
+      (engine === 'SMART_TEMPLATE'
         ? 'smart_canvas_ffmpeg'
         : type === 'video'
         ? 'hf_mult_motion_control_flash'
-        : 'gemini-3.1-flash-lite-image';
+        : 'gemini-3.1-flash-lite-image');
     const resolvedDuration =
       typeof body.durationSeconds === 'number' && body.durationSeconds > 0
         ? body.durationSeconds
         : type === 'video'
-        ? (engine === 'SMART_TEMPLATE' ? 5 : 4)
+        ? (engine === 'SMART_TEMPLATE' ? 5 : resolvedModelEntryForPricing?.appDefaultDurationSeconds || 7)
         : undefined;
     const resolvedRecipeReferenceAssets =
       recipe && typeof recipe === 'object' && Array.isArray(recipe.referenceAssets)
@@ -2677,13 +2884,21 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       creditCost: calculatedCredits,
       providerCostUsd: authoritativePricing.providerCostUsd,
       engine: (engine as TemplateEngine) || 'AI_GENERATION',
-      provider: body.provider || resolvedRecipe.provider || defaultProvider,
-      adapter: body.adapter,
+      provider: body.provider || (routingMode === 'auto' && autoRec ? autoRec.provider : undefined) || resolvedRecipe.provider || defaultProvider,
+      adapter: body.adapter || (routingMode === 'auto' && autoRec ? autoRec.adapterId : undefined) || resolvedModelEntryForPricing?.adapterId,
       model: model || resolvedRecipe.model || defaultModel,
       workflow: workflow || resolvedRecipe.workflow || 'PHOTO_GENERATION',
+      routingMode,
+      ...(operation ? { operation } : {}),
+      ...(autoRec ? { recommendedModel: autoRec.recommendedModelId, recommendationReason: autoRec.reason } : {}),
       drivingVideoUrl: drivingVideoUrl || resolvedRecipe.drivingVideoUrl || undefined,
       isCouple: Boolean(body.isCouple === true || category === 'Couple'),
-      recipe: resolvedRecipe,
+      recipe: {
+        ...resolvedRecipe,
+        routingMode,
+        ...(operation ? { operation } : {}),
+        ...(autoRec ? { recommendedModel: autoRec.recommendedModelId, recommendationReason: autoRec.reason } : {})
+      },
       badge: badge || undefined,
       sortOrder: 0,
       isFeatured: Boolean(isFeatured),
@@ -3154,12 +3369,30 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       });
     }
 
+    // Existing saved templates keep their existing routingMode/model/provider unless explicitly modified
+    if (updates.routingMode === 'auto' && updates.operation && !updates.model) {
+      const rec = recommendModelForOperation({
+        operation: String(updates.operation),
+        templateType: (updates.type || existing.type) as 'photo' | 'video'
+      });
+      updates.model = rec.recommendedModelId;
+      updates.provider = rec.provider;
+      updates.adapter = rec.adapterId;
+      updates.engine = rec.engine;
+      updates.workflow = rec.workflow;
+      updates.recommendedModel = rec.recommendedModelId;
+      updates.recommendationReason = rec.reason;
+    } else if (updates.routingMode === undefined && existing.routingMode) {
+      updates.routingMode = existing.routingMode;
+    }
+
     if (
       updates.providerCostUsd !== undefined ||
       updates.model !== undefined ||
       updates.engine !== undefined ||
       updates.resolutionLabel !== undefined ||
-      updates.durationSeconds !== undefined
+      updates.durationSeconds !== undefined ||
+      updates.operation !== undefined
     ) {
       const effectiveType = (updates.type || existing.type || 'photo') as 'photo' | 'video';
       const effectiveEngine = updates.engine || existing.engine;
@@ -4636,7 +4869,9 @@ app.get('/api/faceswap/config', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.json({
     demoVideoUrl: prodDb.getFaceSwapDemoVideoUrl(),
-    createOwnTutorial: prodDb.getFaceSwapTutorialConfig(true)
+    createOwnTutorial: prodDb.getFaceSwapTutorialConfig(true),
+    tutorialsByPlacement: prodDb.getTutorialsByPlacement(true),
+    tutorialGuidesByPlacement: prodDb.getTutorialGuidesByPlacement()
   });
 });
 
@@ -4803,6 +5038,346 @@ app.delete('/api/admin/faceswap/tutorial-video', requireAdmin, async (req, res) 
   }
 });
 
+// Multi-Placement Tutorial Videos API (4 placements x N videos, R2-only, Admin RBAC)
+async function resolveStrictR2TutorialVideoUrl(rawVideoUrl: string): Promise<
+  | {
+      ok: true;
+      videoUrl: string;
+      storageProvider: 'cloudflare_r2';
+      r2Key?: string;
+      fileId?: string;
+      sizeBytes?: number;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const cleanUrl = (rawVideoUrl || '').trim();
+  if (!cleanUrl) {
+    return { ok: false, status: 400, code: 'MISSING_TUTORIAL_VIDEO', error: 'Tutorial videoUrl is required.' };
+  }
+  if (cleanUrl.startsWith('data:')) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_TUTORIAL_VIDEO_URI',
+      error: 'Inline data URI tutorial videos are not allowed. Upload the MP4/MOV video to Cloudflare R2 first.'
+    };
+  }
+  const vidFormatCheck = validateVideoUploadInput(cleanUrl, { requireMp4OrMovOnly: true });
+  if (!vidFormatCheck.ok) {
+    return { ok: false, status: 400, code: vidFormatCheck.code, error: vidFormatCheck.error };
+  }
+
+  const isLocalProxyRef = cleanUrl.startsWith('/api/media/');
+  const isHttpsUrl = /^https:\/\//i.test(cleanUrl);
+  if (!isLocalProxyRef && !isHttpsUrl) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_TUTORIAL_VIDEO_URL',
+      error: 'Tutorial video must be uploaded to Cloudflare R2 or use a valid https:// video URL.'
+    };
+  }
+
+  if (isLocalProxyRef) {
+    const refId = cleanUrl.replace(/^\/api\/media\//, '').split('?')[0].trim();
+    const meta = refId ? await mediaStorage.getMetadata(refId) : null;
+    if (!meta || meta.provider !== 'cloudflare_r2') {
+      return {
+        ok: false,
+        status: 503,
+        code: 'CLOUDFLARE_R2_REQUIRED',
+        error: 'Cloudflare R2 storage is unavailable or asset is not persisted in R2. Tutorial videos require verified Cloudflare R2 storage (local fallback disabled).'
+      };
+    }
+    if (meta.sizeBytes && meta.sizeBytes > MAX_FACESWAP_VIDEO_BYTES) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'FILE_TOO_LARGE',
+        error: 'Tutorial video exceeds maximum 25MB upload limit.'
+      };
+    }
+    if (meta.mimeType && meta.mimeType.startsWith('video/') && meta.mimeType !== 'video/mp4' && meta.mimeType !== 'video/quicktime') {
+      return {
+        ok: false,
+        status: 400,
+        code: 'UNSUPPORTED_VIDEO_FORMAT',
+        error: `Unsupported video format '${meta.mimeType}'. Only MP4 and MOV videos up to 25MB are supported.`
+      };
+    }
+    return {
+      ok: true,
+      videoUrl: cleanUrl,
+      storageProvider: 'cloudflare_r2',
+      r2Key: meta.r2Key || undefined,
+      fileId: meta.fileId,
+      sizeBytes: meta.sizeBytes
+    };
+  }
+
+  const r2PubBase = (process.env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/$/, '');
+  if (r2PubBase && cleanUrl.startsWith(r2PubBase)) {
+    return {
+      ok: true,
+      videoUrl: cleanUrl,
+      storageProvider: 'cloudflare_r2',
+      r2Key: cleanUrl.slice(r2PubBase.length + 1),
+      fileId: cleanUrl.split('/').pop()?.split('?')[0]
+    };
+  }
+
+  if (!mediaStorage.isR2Configured()) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'CLOUDFLARE_R2_REQUIRED',
+      error: 'Cloudflare R2 storage is not configured on this server. Tutorial video storage requires pre-configured Cloudflare R2.'
+    };
+  }
+
+  const persisted = await mediaStorage.saveMedia(
+    cleanUrl,
+    'tutorial_r2',
+    `tutorial_${Date.now()}.mp4`,
+    undefined,
+    true,
+    { requireR2: true }
+  );
+  if (persisted.provider !== 'cloudflare_r2') {
+    return {
+      ok: false,
+      status: 503,
+      code: 'CLOUDFLARE_R2_REQUIRED',
+      error: 'Failed to store tutorial video in Cloudflare R2.'
+    };
+  }
+  return {
+    ok: true,
+    videoUrl: persisted.publicUrl,
+    storageProvider: 'cloudflare_r2',
+    r2Key: persisted.r2Key || undefined,
+    fileId: persisted.fileId,
+    sizeBytes: persisted.sizeBytes
+  };
+}
+
+app.get('/api/tutorials', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const requestedPlacement = typeof req.query.placement === 'string' ? req.query.placement.trim() : '';
+  const allPublished = prodDb.getTutorialsByPlacement(true);
+  const allGuides = prodDb.getTutorialGuidesByPlacement();
+  if (requestedPlacement) {
+    if (!TUTORIAL_PLACEMENTS.includes(requestedPlacement as TutorialPlacementId)) {
+      return res.status(400).json({ error: 'Invalid tutorial placement ID', code: 'INVALID_PLACEMENT' });
+    }
+    const items = allPublished[requestedPlacement as TutorialPlacementId] || [];
+    const guide = allGuides[requestedPlacement as TutorialPlacementId];
+    return res.json({
+      success: true,
+      placement: requestedPlacement,
+      items,
+      guide,
+      tutorials: allPublished,
+      guides: allGuides
+    });
+  }
+  return res.json({ success: true, tutorials: allPublished, guides: allGuides });
+});
+
+app.get('/api/admin/tutorials', requireAdmin, async (_req, res) => {
+  try {
+    const tutorials = await prodDb.getTutorialsByPlacementAuthoritative(false);
+    const guides = prodDb.getTutorialGuidesByPlacement();
+    return res.json({
+      success: true,
+      tutorials,
+      guides,
+      placements: TUTORIAL_PLACEMENTS,
+      r2Configured: mediaStorage.isR2Configured()
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to load tutorial videos' });
+  }
+});
+
+app.put('/api/admin/tutorials/:placement/guide', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const { placement } = req.params;
+    if (!TUTORIAL_PLACEMENTS.includes(placement as TutorialPlacementId)) {
+      return res.status(400).json({ error: 'Invalid tutorial placement ID', code: 'INVALID_PLACEMENT' });
+    }
+    const { titleHi, titleEn, guideTextHi, guideTextEn } = req.body || {};
+    const saved = await prodDb.updateTutorialGuideAuthoritative(
+      placement as TutorialPlacementId,
+      {
+        ...(typeof titleHi === 'string' ? { titleHi } : {}),
+        ...(typeof titleEn === 'string' ? { titleEn } : {}),
+        ...(typeof guideTextHi === 'string' ? { guideTextHi } : {}),
+        ...(typeof guideTextEn === 'string' ? { guideTextEn } : {})
+      },
+      adminUser?.email || 'authorized_admin'
+    );
+    return res.json({
+      success: true,
+      guide: saved.guide,
+      guides: saved.guides
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to save tutorial guide text' });
+  }
+});
+
+app.post('/api/admin/tutorials', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const placement = typeof req.body?.placement === 'string' ? req.body.placement.trim() : '';
+    if (!TUTORIAL_PLACEMENTS.includes(placement as TutorialPlacementId)) {
+      return res.status(400).json({
+        error: `Invalid tutorial placement '${placement}'. Expected one of: ${TUTORIAL_PLACEMENTS.join(', ')}`,
+        code: 'INVALID_PLACEMENT'
+      });
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+    if (!title) {
+      return res.status(400).json({ error: 'Tutorial title is required.', code: 'MISSING_TITLE' });
+    }
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 300) : undefined;
+    const isPublished = req.body?.isPublished !== false;
+    const order = typeof req.body?.order === 'number' && Number.isFinite(req.body.order) ? req.body.order : undefined;
+    const rawVideoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
+    const requestedSizeBytes = typeof req.body?.sizeBytes === 'number' ? req.body.sizeBytes : undefined;
+
+    if (requestedSizeBytes && requestedSizeBytes > MAX_FACESWAP_VIDEO_BYTES) {
+      return res.status(400).json({
+        error: 'Tutorial video exceeds maximum 25MB upload limit.',
+        code: 'FILE_TOO_LARGE'
+      });
+    }
+
+    const r2Res = await resolveStrictR2TutorialVideoUrl(rawVideoUrl);
+    if (!r2Res.ok) {
+      return res.status(r2Res.status).json({ error: r2Res.error, code: r2Res.code });
+    }
+
+    const saved = await prodDb.addTutorialItemAuthoritative({
+      placement: placement as TutorialPlacementId,
+      title,
+      ...(description ? { description } : {}),
+      videoUrl: r2Res.videoUrl,
+      isPublished,
+      order: order ?? 0,
+      storageProvider: r2Res.storageProvider,
+      ...(r2Res.r2Key ? { r2Key: r2Res.r2Key } : {}),
+      ...(r2Res.fileId ? { fileId: r2Res.fileId } : {}),
+      ...(r2Res.sizeBytes ? { sizeBytes: r2Res.sizeBytes } : {}),
+      updatedBy: adminUser?.email || 'authorized_admin'
+    });
+
+    return res.status(201).json({
+      success: true,
+      item: saved.item,
+      tutorials: saved.tutorials,
+      r2Configured: mediaStorage.isR2Configured()
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    const msg = String(err?.message || 'Failed to add tutorial video');
+    if (/cloudflare r2/i.test(msg)) {
+      return res.status(503).json({ error: msg, code: 'CLOUDFLARE_R2_REQUIRED' });
+    }
+    return res.status(500).json({ error: msg });
+  }
+});
+
+app.put('/api/admin/tutorials/:placement/:id', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const { placement, id } = req.params;
+    if (!TUTORIAL_PLACEMENTS.includes(placement as TutorialPlacementId)) {
+      return res.status(400).json({ error: 'Invalid tutorial placement ID', code: 'INVALID_PLACEMENT' });
+    }
+
+    const patch: any = {
+      updatedBy: adminUser?.email || 'authorized_admin'
+    };
+    if (typeof req.body?.title === 'string') patch.title = req.body.title;
+    if (typeof req.body?.description === 'string') patch.description = req.body.description;
+    if (typeof req.body?.isPublished === 'boolean') patch.isPublished = req.body.isPublished;
+    if (typeof req.body?.order === 'number' && Number.isFinite(req.body.order)) patch.order = req.body.order;
+    if (typeof req.body?.videoUrl === 'string' && req.body.videoUrl.trim()) {
+      const r2Res = await resolveStrictR2TutorialVideoUrl(req.body.videoUrl);
+      if (!r2Res.ok) {
+        return res.status(r2Res.status).json({ error: r2Res.error, code: r2Res.code });
+      }
+      patch.videoUrl = r2Res.videoUrl;
+      patch.storageProvider = r2Res.storageProvider;
+      patch.r2Key = r2Res.r2Key;
+      patch.fileId = r2Res.fileId;
+      patch.sizeBytes = r2Res.sizeBytes;
+    }
+
+    const result = await prodDb.updateTutorialItemAuthoritative(
+      placement as TutorialPlacementId,
+      id,
+      patch
+    );
+    if (!result.item) {
+      return res.status(404).json({ error: 'Tutorial item not found', code: 'NOT_FOUND' });
+    }
+    return res.json({
+      success: true,
+      item: result.item,
+      tutorials: result.tutorials,
+      r2Configured: mediaStorage.isR2Configured()
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to update tutorial item' });
+  }
+});
+
+app.delete('/api/admin/tutorials/:placement/:id', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const { placement, id } = req.params;
+    if (!TUTORIAL_PLACEMENTS.includes(placement as TutorialPlacementId)) {
+      return res.status(400).json({ error: 'Invalid tutorial placement ID', code: 'INVALID_PLACEMENT' });
+    }
+    const result = await prodDb.deleteTutorialItemAuthoritative(
+      placement as TutorialPlacementId,
+      id,
+      adminUser?.email || 'authorized_admin'
+    );
+    if (!result.deletedItem) {
+      return res.status(404).json({ error: 'Tutorial item not found', code: 'NOT_FOUND' });
+    }
+    if (result.deletedItem.fileId && result.deletedItem.r2Key?.includes('tutorial')) {
+      mediaStorage.deleteMedia(result.deletedItem.fileId).catch(() => {});
+    }
+    return res.json({
+      success: true,
+      deletedId: id,
+      tutorials: result.tutorials
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to delete tutorial item' });
+  }
+});
+
 // Face Swap Custom Categories API (Admin create-only, Firestore persisted)
 app.get('/api/admin/faceswap/categories', requireAdmin, async (_req, res) => {
   try {
@@ -4874,7 +5449,7 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
       sourceVideoPreview,
       resultVideoPreview,
       creditCost = 45,
-      durationSeconds = 8,
+      durationSeconds = 7,
       aspectRatio = '9:16',
       category = 'Viral & Trending',
       tags = ['Face Swap', 'Viral'],
@@ -4890,6 +5465,17 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
     }
     if (!sourceVideoPreview) {
       return res.status(400).json({ error: 'Original / Before Video is required', code: 'MISSING_SOURCE_VIDEO' });
+    }
+
+    const srcVidValidation = validateVideoUploadInput(String(sourceVideoPreview), { requireMp4OrMovOnly: true });
+    if (!srcVidValidation.ok) {
+      return res.status(400).json({ error: srcVidValidation.error, code: srcVidValidation.code });
+    }
+    if (resultVideoPreview) {
+      const resVidValidation = validateVideoUploadInput(String(resultVideoPreview), { requireMp4OrMovOnly: true });
+      if (!resVidValidation.ok) {
+        return res.status(400).json({ error: resVidValidation.error, code: resVidValidation.code });
+      }
     }
 
     // Defensive check: Ensure database NEVER stores raw base64 data URIs (and normalize future uploads to H.264)
@@ -4913,6 +5499,33 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
       cleanResultVideo = stored.publicUrl;
     }
 
+    const sceneRoutingMode = req.body.routingMode === 'manual' ? 'manual' : 'auto';
+    const sceneOp = req.body.operation ? String(req.body.operation).trim().toUpperCase() : (sceneRoutingMode === 'auto' ? 'MOTION_TRANSFER' : undefined);
+    const sceneDuration = Number(durationSeconds) || 7;
+    const sceneAutoRec = sceneRoutingMode === 'auto' && sceneOp && !req.body.model
+      ? recommendModelForOperation({ operation: sceneOp, templateType: 'video', durationSeconds: sceneDuration })
+      : undefined;
+
+    const resolvedSceneProvider = req.body.provider
+      ? String(req.body.provider).trim()
+      : sceneAutoRec?.provider;
+    const resolvedSceneAdapter = req.body.adapter
+      ? String(req.body.adapter).trim()
+      : sceneAutoRec?.adapterId;
+    const resolvedSceneModel = req.body.model
+      ? String(req.body.model).trim()
+      : sceneAutoRec?.recommendedModelId;
+    const resolvedSceneWorkflow = req.body.workflow
+      ? String(req.body.workflow).trim()
+      : sceneAutoRec?.workflow;
+    const resolvedSceneResolution = req.body.resolution
+      ? (String(req.body.resolution).trim() as any)
+      : (sceneAutoRec?.defaultResolution as any);
+    const resolvedSceneCredits =
+      Number(req.body.creditCost) > 0
+        ? Number(req.body.creditCost)
+        : (sceneAutoRec?.indicativeCredits ?? 45);
+
     const scene = await prodDb.createFaceSwapScene({
       id: `fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       title: title.trim(),
@@ -4920,18 +5533,21 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
       sampleFace: cleanSampleFace || undefined,
       sourceVideoPreview: cleanSourceVideo,
       resultVideoPreview: cleanResultVideo || undefined,
-      creditCost: Number(creditCost) || 45,
-      durationSeconds: Number(durationSeconds) || 8,
+      creditCost: resolvedSceneCredits,
+      durationSeconds: sceneDuration,
       aspectRatio: aspectRatio as any,
       category: (category || 'Viral & Trending').trim(),
       tags: Array.isArray(tags) ? tags : String(tags).split(',').map(t => t.trim()).filter(Boolean),
       masterRecipePrompt: req.body.masterRecipePrompt ? String(req.body.masterRecipePrompt).trim() : undefined,
       coverSource: ['auto', 'original', 'after'].includes(coverSource) ? (coverSource as any) : 'auto',
-      provider: req.body.provider ? String(req.body.provider).trim() : undefined,
-      adapter: req.body.adapter ? String(req.body.adapter).trim() : undefined,
-      model: req.body.model ? String(req.body.model).trim() : undefined,
-      workflow: req.body.workflow ? String(req.body.workflow).trim() : undefined,
-      resolution: req.body.resolution ? (String(req.body.resolution).trim() as any) : undefined,
+      provider: resolvedSceneProvider,
+      adapter: resolvedSceneAdapter,
+      model: resolvedSceneModel,
+      workflow: resolvedSceneWorkflow,
+      resolution: resolvedSceneResolution,
+      routingMode: sceneRoutingMode,
+      ...(sceneOp ? { operation: sceneOp } : {}),
+      ...(sceneAutoRec ? { recommendedModel: sceneAutoRec.recommendedModelId, recommendationReason: sceneAutoRec.reason } : {}),
       isActive: Boolean(isActive),
       status: status === 'draft' ? 'draft' : 'published',
       isFeatured: Boolean(isFeatured),
@@ -4986,6 +5602,12 @@ app.put('/api/admin/faceswap/scenes/:id', requireAdmin, async (req, res) => {
 
     if (req.body.sourceVideoPreview !== undefined) {
       let src = String(req.body.sourceVideoPreview).trim();
+      if (src) {
+        const srcValidation = validateVideoUploadInput(src, { requireMp4OrMovOnly: true });
+        if (!srcValidation.ok) {
+          return res.status(400).json({ error: srcValidation.error, code: srcValidation.code });
+        }
+      }
       if (src.startsWith('data:')) {
         const normSrc = await normalizeFutureVideoDataUriIfNeeded(src);
         const stored = await mediaStorage.saveMedia(normSrc, 'fsv_source', `source_${Date.now()}.mp4`, undefined, true);
@@ -4996,6 +5618,12 @@ app.put('/api/admin/faceswap/scenes/:id', requireAdmin, async (req, res) => {
 
     if (req.body.resultVideoPreview !== undefined) {
       let resVid = String(req.body.resultVideoPreview).trim();
+      if (resVid) {
+        const resValidation = validateVideoUploadInput(resVid, { requireMp4OrMovOnly: true });
+        if (!resValidation.ok) {
+          return res.status(400).json({ error: resValidation.error, code: resValidation.code });
+        }
+      }
       if (resVid.startsWith('data:')) {
         const normRes = await normalizeFutureVideoDataUriIfNeeded(resVid);
         const stored = await mediaStorage.saveMedia(normRes, 'fsv_result', `result_${Date.now()}.mp4`, undefined, true);
@@ -5005,7 +5633,7 @@ app.put('/api/admin/faceswap/scenes/:id', requireAdmin, async (req, res) => {
     }
 
     if (req.body.creditCost !== undefined) updates.creditCost = Number(req.body.creditCost) || 45;
-    if (req.body.durationSeconds !== undefined) updates.durationSeconds = Number(req.body.durationSeconds) || 8;
+    if (req.body.durationSeconds !== undefined) updates.durationSeconds = Number(req.body.durationSeconds) || 7;
     if (req.body.aspectRatio !== undefined) updates.aspectRatio = req.body.aspectRatio;
     if (req.body.category !== undefined) updates.category = String(req.body.category).trim();
     if (req.body.tags !== undefined) {
@@ -5018,6 +5646,8 @@ app.put('/api/admin/faceswap/scenes/:id', requireAdmin, async (req, res) => {
     if (req.body.model !== undefined) updates.model = req.body.model ? String(req.body.model).trim() : undefined;
     if (req.body.workflow !== undefined) updates.workflow = req.body.workflow ? String(req.body.workflow).trim() : undefined;
     if (req.body.resolution !== undefined) updates.resolution = req.body.resolution ? String(req.body.resolution).trim() : undefined;
+    if (req.body.routingMode === 'auto' || req.body.routingMode === 'manual') updates.routingMode = req.body.routingMode;
+    if (req.body.operation !== undefined) updates.operation = req.body.operation ? String(req.body.operation).trim() : undefined;
     if (req.body.isActive !== undefined) updates.isActive = Boolean(req.body.isActive);
     if (req.body.status !== undefined) updates.status = req.body.status === 'draft' ? 'draft' : 'published';
     if (req.body.isFeatured !== undefined) updates.isFeatured = Boolean(req.body.isFeatured);
@@ -5402,17 +6032,32 @@ app.post(
           'image/webp',
           'image/gif',
           'video/mp4',
-          'video/quicktime',
-          'video/webm'
+          'video/quicktime'
         ]);
-        if (detectedMime !== 'application/octet-stream' && !allowedMimeTypes.has(detectedMime)) {
+        const isVideoBinary =
+          detectedMime.startsWith('video/') ||
+          /\.(mp4|mov|webm|mkv|avi|m4v|wmv|flv)$/i.test(filename);
+        if (isVideoBinary) {
+          const videoCheck = validateVideoUploadInput(rawBuffer, {
+            mimeHint: detectedMime,
+            filenameHint: filename,
+            requireMp4OrMovOnly: true
+          });
+          if (!videoCheck.ok) {
+            return res.status(400).json({
+              error: videoCheck.error,
+              code: videoCheck.code,
+              detectedMime
+            });
+          }
+        } else if (detectedMime !== 'application/octet-stream' && !allowedMimeTypes.has(detectedMime)) {
           return res.status(400).json({
-            error: `Unsupported media format "${detectedMime}". Supported formats: JPG, PNG, WEBP, MP4, MOV, WEBM.`,
+            error: `Unsupported media format "${detectedMime}". Supported formats: JPG, PNG, WEBP, MP4, MOV.`,
             code: 'UNSUPPORTED_MEDIA_FORMAT',
             detectedMime
           });
         }
-        if (detectedMime.startsWith('video/') && rawBuffer.length <= 25 * 1024 * 1024) {
+        if (isVideoBinary && rawBuffer.length <= MAX_FACESWAP_VIDEO_BYTES) {
           try {
             const norm = await videoTrimmer.normalizeVideoBufferForBrowser(rawBuffer);
             payloadToSave = norm.buffer;
@@ -5428,19 +6073,35 @@ app.post(
           return res.status(400).json({ error: 'Missing mediaBase64 payload', code: 'MISSING_PAYLOAD' });
         }
 
-        // Format validation
+        // Format + 25MB MP4/MOV validation
         if (typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:')) {
-          const mimeMatch = mediaBase64.substring(0, 50).match(/^data:([^;]+);base64,/);
+          const mimeMatch = mediaBase64.substring(0, 64).match(/^data:([^;]+);base64,/);
           if (mimeMatch) {
             detectedMime = mimeMatch[1].toLowerCase();
-            const isAllowedImage = detectedMime.startsWith('image/') && ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(detectedMime);
-            const isAllowedVideo = detectedMime.startsWith('video/') && ['video/mp4', 'video/quicktime', 'video/webm'].includes(detectedMime);
-            if (!isAllowedImage && !isAllowedVideo) {
-              return res.status(400).json({
-                error: `Unsupported media format "${detectedMime}". Supported formats: JPG, PNG, WEBP, MP4, MOV, WEBM.`,
-                code: 'UNSUPPORTED_MEDIA_FORMAT',
-                detectedMime
+            if (detectedMime.startsWith('video/')) {
+              const videoCheck = validateVideoUploadInput(mediaBase64, {
+                mimeHint: detectedMime,
+                filenameHint: filename,
+                requireMp4OrMovOnly: true
               });
+              if (!videoCheck.ok) {
+                return res.status(400).json({
+                  error: videoCheck.error,
+                  code: videoCheck.code,
+                  detectedMime
+                });
+              }
+            } else {
+              const isAllowedImage =
+                detectedMime.startsWith('image/') &&
+                ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(detectedMime);
+              if (!isAllowedImage) {
+                return res.status(400).json({
+                  error: `Unsupported media format "${detectedMime}". Supported formats: JPG, PNG, WEBP, MP4, MOV.`,
+                  code: 'UNSUPPORTED_MEDIA_FORMAT',
+                  detectedMime
+                });
+              }
             }
           }
           payloadToSave = detectedMime.startsWith('video/')
@@ -7011,7 +7672,21 @@ async function attemptDurableGenerationRefund(params: {
 app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const isAuthorizedAdminEarly = isServerVerifiedAdmin(user);
-  const { templateId, customPrompt, resolution, durationSeconds, model, wardrobeSource, previousGenerationId, editMode } = req.body;
+  const {
+    templateId,
+    customPrompt,
+    resolution,
+    durationSeconds,
+    model,
+    wardrobeSource,
+    previousGenerationId,
+    editMode,
+    startSeconds,
+    endSeconds,
+    longVideoPreference,
+    confirmedCreditCost,
+    likenessConsentAccepted
+  } = req.body;
   const sanitizedCustomPrompt = customPrompt ? String(customPrompt).trim().slice(0, 300) : undefined;
   const normalizedPrevGenId = typeof previousGenerationId === 'string' ? previousGenerationId.trim() : '';
   const isIterativeEditRequested = Boolean(normalizedPrevGenId || editMode === 'iterative_edit');
@@ -7033,13 +7708,14 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   }
 
   if (idempotencyKey) {
-    const userGensForIdem = await prodDb.getUserGenerationsAuthoritative(user.id);
-    const existingDuplicate = userGensForIdem.find(
-      (g: any) => g.userId === user.id && g.templateId === templateId && g.idempotencyKey === idempotencyKey && g.status !== 'failed'
-    );
-    if (existingDuplicate) {
+    const existingDuplicate = await prodDb.getGenerationByIdempotencyKey(user.id, idempotencyKey);
+    if (existingDuplicate && existingDuplicate.templateId === templateId && existingDuplicate.status !== 'failed') {
+      const siblingParts = existingDuplicate.partGroupId
+        ? await prodDb.getGenerationsByPartGroup(user.id, existingDuplicate.partGroupId)
+        : [existingDuplicate];
       return res.json({
         generation: existingDuplicate,
+        generations: siblingParts,
         deduplicated: true,
         remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
@@ -7266,9 +7942,21 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     }
   }
 
+  const isHiggsfieldVideoRequest = Boolean(
+    template.type === 'video' &&
+    (templateConfiguredProvider === 'higgsfield' || templateConfiguredAdapter === 'faceSwapAdapter' || template.isFaceSwap)
+  );
+
+  if (isHiggsfieldVideoRequest && likenessConsentAccepted !== true) {
+    return res.status(400).json({
+      error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
+      code: 'LIKENESS_CONSENT_REQUIRED',
+      stage: 'validation'
+    });
+  }
+
   // Model & Workflow Compatibility Guard
   if (modelEntry && !templateCap.isSmartCanvas) {
-    // Validate workflow and output type compatibility via central registry supportedWorkflows
     if (!modelEntry.templateTypes.includes(template.type)) {
       return res.status(400).json({
         error: `Model '${effectiveModel}' workflow '${modelEntry.workflow}' is incompatible with ${template.type} template.`,
@@ -7291,7 +7979,6 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
 
-    // Validate resolution against exact SUPPORTED status (UNKNOWN is NOT supported)
     const candidateResolution = (resolution === '480p' || resolution === '720p' || resolution === '1080p')
       ? resolution
       : (template.resolutionLabel || modelEntry.appDefaultResolution);
@@ -7313,17 +8000,16 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
 
-    // Validate duration against verified model limits
-    let candidateDuration = Number(durationSeconds) > 0 ? Number(durationSeconds) : undefined;
-    if (candidateDuration === undefined) {
-      if (template.durationSeconds && Number(template.durationSeconds) > 0) {
-        candidateDuration = Number(template.durationSeconds);
-      } else if (modelEntry.appDefaultDurationSeconds !== undefined) {
-        candidateDuration = modelEntry.appDefaultDurationSeconds;
+    // For Higgsfield FaceSwap videos supporting Multi-Part (>15s), validate per-run / long-video bounds cleanly
+    if (template.type === 'video' && !isHiggsfieldVideoRequest) {
+      let candidateDuration = Number(durationSeconds) > 0 ? Number(durationSeconds) : undefined;
+      if (candidateDuration === undefined) {
+        if (template.durationSeconds && Number(template.durationSeconds) > 0) {
+          candidateDuration = Number(template.durationSeconds);
+        } else if (modelEntry.appDefaultDurationSeconds !== undefined) {
+          candidateDuration = modelEntry.appDefaultDurationSeconds;
+        }
       }
-    }
-
-    if (template.type === 'video') {
       if (candidateDuration === undefined) {
         return res.status(400).json({
           error: `Duration selection is required. Model '${effectiveModel}' has no verified default duration.`,
@@ -7331,7 +8017,6 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
           stage: 'validation'
         });
       }
-
       if (modelEntry.minDurationSeconds !== undefined && modelEntry.maxDurationSeconds !== undefined) {
         if (candidateDuration < modelEntry.minDurationSeconds || candidateDuration > modelEntry.maxDurationSeconds) {
           return res.status(400).json({
@@ -7370,15 +8055,27 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     });
   }
 
-  const requestedDuration = Number(durationSeconds) > 0
+  const hasExplicitTrimRange =
+    isHiggsfieldVideoRequest &&
+    startSeconds !== undefined &&
+    endSeconds !== undefined &&
+    Number.isFinite(Number(startSeconds)) &&
+    Number.isFinite(Number(endSeconds)) &&
+    Number(endSeconds) > Number(startSeconds);
+
+  const requestedDuration = hasExplicitTrimRange
+    ? Math.max(4, Number((Number(endSeconds) - Number(startSeconds)).toFixed(2)))
+    : Number(durationSeconds) > 0
     ? Number(durationSeconds)
+    : isHiggsfieldVideoRequest
+    ? (template.durationSeconds && Number(template.durationSeconds) > 0 ? Math.min(Number(template.durationSeconds), 7) : 7)
     : (template.durationSeconds && Number(template.durationSeconds) > 0
         ? Number(template.durationSeconds)
         : (template.engine === 'SMART_TEMPLATE' ? 5 : modelEntry?.appDefaultDurationSeconds));
 
-  if (template.type === 'video' && (!requestedDuration || requestedDuration <= 0)) {
+  if (template.type === 'video' && (!requestedDuration || requestedDuration < 3.8)) {
     return res.status(400).json({
-      error: 'Duration selection is required for video generation. No verified default duration exists.',
+      error: 'Duration selection of at least 4s is required for video generation.',
       code: 'MISSING_VERIFIED_DURATION',
       stage: 'validation'
     });
@@ -7542,6 +8239,21 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
 
     const itemIsVideo = isVideoMedia(rawMediaString);
     const mediaType: 'image' | 'video' = itemIsVideo ? 'video' : 'image';
+
+    if (itemIsVideo && rawMediaString) {
+      const vidValidation = validateVideoUploadInput(rawMediaString, {
+        mimeHint: rawSlot?.mimeType,
+        filenameHint: rawSlot?.filename,
+        requireMp4OrMovOnly: true
+      });
+      if (!vidValidation.ok) {
+        return res.status(400).json({
+          error: vidValidation.error,
+          code: vidValidation.code,
+          stage: 'validation'
+        });
+      }
+    }
 
     if (requiresImageOnly && itemIsVideo) {
       return res.status(400).json({
@@ -7716,6 +8428,17 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   let snapshotProviderCostUsd = Number(template.providerCostUsd) || 0;
   let snapshotFxRate = getLiveFxStatus().rate || 86;
   let snapshotFxSource = getLiveFxStatus().source || 'UNINITIALIZED';
+  let activeMultiPartQuote: ReturnType<typeof calculateMultiPartFaceSwapQuote> | null = null;
+  let effectiveRunModel = effectiveModel;
+  const resolvedRangeStart = isHiggsfieldVideoRequest && Number.isFinite(Number(startSeconds)) && Number(startSeconds) >= 0
+    ? Number(startSeconds)
+    : 0;
+  const maxClipBounds = measuredSourceVideoDuration && measuredSourceVideoDuration > 0 ? measuredSourceVideoDuration : undefined;
+  const resolvedRangeEnd = isHiggsfieldVideoRequest
+    ? hasExplicitTrimRange
+      ? (maxClipBounds ? Math.min(maxClipBounds, Number(endSeconds)) : Number(endSeconds))
+      : (maxClipBounds ? Math.min(maxClipBounds, resolvedRangeStart + (requestedDuration || 7)) : resolvedRangeStart + (requestedDuration || 7))
+    : (requestedDuration || 1);
 
   if (isSmartTemplate) {
     requiredCredits = template.creditCost || 10;
@@ -7729,44 +8452,6 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
 
-    const hasVerifiedHfOverride = Boolean(
-      modelEntry?.provider === 'higgsfield' &&
-        (requestedResolution === '480p' || requestedResolution === '720p' || requestedResolution === '1080p') &&
-        getConfiguredHiggsfieldAccountRateOverride(requestedResolution)
-    );
-
-    const estimate = calculateEstimatedProviderCostUsd({
-      modelId: effectiveModel,
-      resolution: requestedResolution as any,
-      sourceVideoDurationSeconds: measuredSourceVideoDuration,
-      requestedOutputDurationSeconds: requestedDuration || 1,
-      allowPublishedListPriceFallback: modelEntry?.provider === 'gemini' || hasVerifiedHfOverride
-    });
-
-    if (estimate.status === 'PENDING_QUOTE') {
-      return res.status(400).json({
-        error: `Provider quote or capability is pending verification (${estimate.reason || 'Tariff or billing rules unverified'}). Paid generation is guarded until provider account tariff is verified.`,
-        code: 'PENDING_QUOTE',
-        stage: 'pricing'
-      });
-    }
-
-    if (estimate.status === 'UNSUPPORTED') {
-      return res.status(400).json({
-        error: `Requested options are unsupported by model '${effectiveModel}': ${estimate.reason || 'Unsupported capability'}`,
-        code: 'UNSUPPORTED_CAPABILITY',
-        stage: 'pricing'
-      });
-    }
-
-    if (estimate.status !== 'QUOTED' || estimate.estimatedProviderCostUsd === undefined) {
-      return res.status(400).json({
-        error: `Unable to compute authoritative quote for model '${effectiveModel}'. Status: ${estimate.status}.`,
-        code: 'QUOTE_FAILED',
-        stage: 'pricing'
-      });
-    }
-
     // Ensure fresh Live USD/INR FX (attempt live refresh once if stale/unfetched)
     if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
       try {
@@ -7774,40 +8459,129 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       } catch {}
     }
 
-    const customerQuote = calculateCustomerTemplateQuote({
-      modelId: effectiveModel,
-      type: template.type,
-      resolution: requestedResolution as any,
-      durationSeconds: requestedDuration || 1,
-      sourceVideoDurationSeconds:
-        measuredSourceVideoDuration !== undefined
-          ? Math.min(15, measuredSourceVideoDuration)
-          : undefined,
-      engine: template.engine,
-      creditCost: template.creditCost,
-      providerCostUsd: template.providerCostUsd
-    });
+    if (isHiggsfieldVideoRequest) {
+      const longPref: 'auto_multipart' | 'single_continuous' =
+        longVideoPreference === 'single_continuous' ? 'single_continuous' : 'auto_multipart';
+      const tplRoutingMode: 'auto' | 'manual' =
+        requestedModel ? 'manual' : (template.routingMode || (template.model && template.model !== 'hf_mult_motion_control_flash' && template.model !== 'hf_genjutsu_motion_transfer_standard' ? 'manual' : 'auto'));
 
-    if (customerQuote.status === 'FX_EXPIRED') {
-      return res.status(503).json({
-        error: customerQuote.reason || 'Live USD/INR exchange rate expired. Pricing paused until live rate refreshes.',
-        code: 'FX_RATE_EXPIRED',
-        stage: 'pricing'
+      activeMultiPartQuote = calculateMultiPartFaceSwapQuote({
+        routingMode: tplRoutingMode,
+        pinnedModelId: effectiveModel,
+        workflow: template.workflow || 'MOTION_TRANSFER',
+        resolution: requestedResolution as '480p' | '720p' | '1080p',
+        startSeconds: resolvedRangeStart,
+        endSeconds: resolvedRangeEnd,
+        longVideoPreference: longPref
       });
-    }
 
-    if (customerQuote.status !== 'QUOTED' || customerQuote.credits <= 0) {
-      return res.status(400).json({
-        error: customerQuote.reason || `Unable to compute authoritative customer credit quote (${customerQuote.status}).`,
-        code: customerQuote.status,
-        stage: 'pricing'
+      if (activeMultiPartQuote.status === 'FX_EXPIRED') {
+        return res.status(503).json({
+          error: activeMultiPartQuote.reason || 'Live USD/INR exchange rate expired. Pricing paused until live rate refreshes.',
+          code: 'FX_RATE_EXPIRED',
+          stage: 'pricing'
+        });
+      }
+      if (activeMultiPartQuote.status !== 'QUOTED' || activeMultiPartQuote.credits <= 0) {
+        return res.status(400).json({
+          error: activeMultiPartQuote.reason || `Unable to compute FaceSwap quote (${activeMultiPartQuote.status}).`,
+          code: activeMultiPartQuote.status,
+          stage: 'pricing'
+        });
+      }
+
+      effectiveRunModel = activeMultiPartQuote.modelId;
+      requiredCredits = activeMultiPartQuote.credits;
+      snapshotProviderCostUsd = activeMultiPartQuote.costUsd ?? snapshotProviderCostUsd;
+      snapshotFxRate = activeMultiPartQuote.usdToInrRate ?? snapshotFxRate;
+      snapshotFxSource = getLiveFxStatus().source || snapshotFxSource;
+
+      if (
+        !isAuthorizedAdmin &&
+        confirmedCreditCost !== undefined &&
+        Number.isFinite(Number(confirmedCreditCost)) &&
+        requiredCredits > Number(confirmedCreditCost)
+      ) {
+        return res.status(409).json({
+          error: `Required credits increased from ${Number(confirmedCreditCost)} to ${requiredCredits} based on your selected duration/model routing. Please confirm to continue.`,
+          code: 'PRICE_INCREASE_CONFIRMATION_REQUIRED',
+          stage: 'pricing_confirmation',
+          previousCredits: Number(confirmedCreditCost),
+          newRequiredCredits: requiredCredits,
+          quote: activeMultiPartQuote
+        });
+      }
+    } else {
+      const hasVerifiedHfOverride = Boolean(
+        modelEntry?.provider === 'higgsfield' &&
+          (requestedResolution === '480p' || requestedResolution === '720p' || requestedResolution === '1080p') &&
+          getConfiguredHiggsfieldAccountRateOverride(requestedResolution, effectiveModel)
+      );
+
+      const estimate = calculateEstimatedProviderCostUsd({
+        modelId: effectiveModel,
+        resolution: requestedResolution as any,
+        sourceVideoDurationSeconds: measuredSourceVideoDuration,
+        requestedOutputDurationSeconds: requestedDuration || 1,
+        allowPublishedListPriceFallback: modelEntry?.provider === 'gemini' || hasVerifiedHfOverride
       });
-    }
 
-    requiredCredits = customerQuote.credits;
-    snapshotProviderCostUsd = customerQuote.estimatedProviderCostUsd ?? estimate.estimatedProviderCostUsd ?? snapshotProviderCostUsd;
-    snapshotFxRate = customerQuote.usdToInrRate ?? snapshotFxRate;
-    snapshotFxSource = getLiveFxStatus().source || snapshotFxSource;
+      if (estimate.status === 'PENDING_QUOTE') {
+        return res.status(400).json({
+          error: `Provider quote or capability is pending verification (${estimate.reason || 'Tariff or billing rules unverified'}). Paid generation is guarded until provider account tariff is verified.`,
+          code: 'PENDING_QUOTE',
+          stage: 'pricing'
+        });
+      }
+      if (estimate.status === 'UNSUPPORTED') {
+        return res.status(400).json({
+          error: `Requested options are unsupported by model '${effectiveModel}': ${estimate.reason || 'Unsupported capability'}`,
+          code: 'UNSUPPORTED_CAPABILITY',
+          stage: 'pricing'
+        });
+      }
+      if (estimate.status !== 'QUOTED' || estimate.estimatedProviderCostUsd === undefined) {
+        return res.status(400).json({
+          error: `Unable to compute authoritative quote for model '${effectiveModel}'. Status: ${estimate.status}.`,
+          code: 'QUOTE_FAILED',
+          stage: 'pricing'
+        });
+      }
+
+      const customerQuote = calculateCustomerTemplateQuote({
+        modelId: effectiveModel,
+        type: template.type,
+        resolution: requestedResolution as any,
+        durationSeconds: requestedDuration || 1,
+        sourceVideoDurationSeconds:
+          measuredSourceVideoDuration !== undefined
+            ? Math.min(15, measuredSourceVideoDuration)
+            : undefined,
+        engine: template.engine,
+        creditCost: template.creditCost,
+        providerCostUsd: template.providerCostUsd
+      });
+
+      if (customerQuote.status === 'FX_EXPIRED') {
+        return res.status(503).json({
+          error: customerQuote.reason || 'Live USD/INR exchange rate expired. Pricing paused until live rate refreshes.',
+          code: 'FX_RATE_EXPIRED',
+          stage: 'pricing'
+        });
+      }
+      if (customerQuote.status !== 'QUOTED' || customerQuote.credits <= 0) {
+        return res.status(400).json({
+          error: customerQuote.reason || `Unable to compute authoritative customer credit quote (${customerQuote.status}).`,
+          code: customerQuote.status,
+          stage: 'pricing'
+        });
+      }
+
+      requiredCredits = customerQuote.credits;
+      snapshotProviderCostUsd = customerQuote.estimatedProviderCostUsd ?? estimate.estimatedProviderCostUsd ?? snapshotProviderCostUsd;
+      snapshotFxRate = customerQuote.usdToInrRate ?? snapshotFxRate;
+      snapshotFxSource = getLiveFxStatus().source || snapshotFxSource;
+    }
   }
   const wallet = await prodDb.getWalletAuthoritative(user.id);
 
@@ -7894,14 +8668,25 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     inputMediaUrl,
     inputMediaFileIds: sanitizedStructuredMedia.map((m) => m.fileId).filter(Boolean) as string[],
     engine: isSmartTemplate ? 'SMART_TEMPLATE' : (template.engine || 'AI_GENERATION'),
-    model: effectiveModel,
+    model: effectiveRunModel,
     workflow: template.workflow,
     createdAt: new Date().toISOString(),
     isAiGenerated: !isSmartTemplate,
     resolution: requestedResolution,
     durationSeconds: requestedDuration,
     requestedOutputDurationSeconds: requestedDuration,
-    sourceVideoDurationSeconds: measuredSourceVideoDuration,
+    sourceVideoDurationSeconds: activeMultiPartQuote ? activeMultiPartQuote.sourceVideoDurationSeconds : measuredSourceVideoDuration,
+    startSeconds: activeMultiPartQuote ? activeMultiPartQuote.startSeconds : undefined,
+    endSeconds: activeMultiPartQuote ? activeMultiPartQuote.endSeconds : undefined,
+    ...(isHiggsfieldVideoRequest ? {
+      likenessConsent: {
+        accepted: likenessConsentAccepted === true,
+        acceptedAt: new Date().toISOString(),
+        version: 'v1',
+        userId: user.id
+      },
+      submissionState: 'DISPATCHING' as const
+    } : {}),
     wardrobeSource: typeof wardrobeSource === 'string' ? wardrobeSource : undefined,
     ...(isIterativeEditRequested && prevGenRecord ? { parentGenerationId: prevGenRecord.id, isIterativeEdit: true } : {}),
     ...(sanitizedCustomPrompt ? { customPrompt: sanitizedCustomPrompt } : {}),
@@ -7909,7 +8694,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     pricingSnapshot: {
       capturedAt: new Date().toISOString(),
       provider: templateConfiguredProvider,
-      model: effectiveModel,
+      model: effectiveRunModel,
       resolution: requestedResolution,
       usdToInrRate: snapshotFxRate,
       fxSource: snapshotFxSource,
@@ -8044,44 +8829,185 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       if (!rawDrivingVideo) {
         throw new Error('Higgsfield video template is missing drivingVideoUrl or source video.');
       }
-      const providerVideoUrl = rawDrivingVideo.includes('/api/media/')
+      let providerVideoUrl = rawDrivingVideo.includes('/api/media/')
         ? await mediaStorage.generateProviderSignedUrl(rawDrivingVideo, 3600)
         : rawDrivingVideo;
-      const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
-        videoUrl: providerVideoUrl,
-        imageUrls: persistentMediaList,
-        masterRecipePrompt: effectivePrompt,
-        customInstructions: sanitizedCustomPrompt,
-        provider: templateConfiguredProvider,
-        adapter: templateConfiguredAdapter || 'faceSwapAdapter',
-        model: effectiveModel,
-        workflow: template.workflow || 'MOTION_TRANSFER',
-        resolution: requestedResolution as '480p' | '720p' | '1080p',
-        durationSeconds: requestedDuration,
-        ownerUserId: user.id,
-        isCouple: isCoupleValid
-      });
 
-      const submittedGen =
-        (await prodDb.updateGenerationAsync(genId, {
-          providerRequestId: submittedJob.requestId,
-          providerStatusUrl: submittedJob.statusUrl,
-          providerEndpoint: submittedJob.endpoint,
-          providerSubmittedAt: new Date().toISOString(),
-          providerStatus: submittedJob.providerStatus
-        })) || generation;
+      const tempFileIdsCreated: string[] = [];
+      const segmentsToDispatch = activeMultiPartQuote?.segments || [
+        {
+          partIndex: 1,
+          startSeconds: resolvedRangeStart,
+          endSeconds: resolvedRangeEnd,
+          sourceDurationSeconds: requestedDuration,
+          requestedOutputDurationSeconds: requestedDuration,
+          billableDurationSeconds: requestedDuration,
+          estimatedProviderCostUsd: snapshotProviderCostUsd,
+          estimatedCreditsWeight: isAuthorizedAdmin ? 0 : requiredCredits
+        }
+      ];
 
-      let finalGen = submittedGen;
-      if (submittedJob.immediateVideoUrl) {
+      // Physically trim video if Multi-Part OR custom Start/End trim window differs from full clip
+      const needsTrim =
+        segmentsToDispatch.length > 1 ||
+        resolvedRangeStart > 0.05 ||
+        (measuredSourceVideoDuration !== undefined && resolvedRangeEnd < measuredSourceVideoDuration - 0.15) ||
+        (measuredSourceVideoDuration !== undefined && measuredSourceVideoDuration > 15 && effectiveRunModel === 'hf_mult_motion_control_flash');
+
+      const trimmedSegmentMap = new Map<number, { signedUrl: string; fileId: string; startFrame?: number; endFrame?: number }>();
+      if (needsTrim) {
+        if (segmentsToDispatch.length > 1) {
+          const splitRes = await videoTrimmer.trimVideoSegmentsFrameAccurate(
+            providerVideoUrl,
+            segmentsToDispatch.map((s) => ({
+              partIndex: s.partIndex,
+              startSeconds: s.startSeconds,
+              endSeconds: s.endSeconds
+            })),
+            { ownerUserId: user.id, maxSegmentSeconds: 15 }
+          );
+          for (const tr of splitRes.results) {
+            const buf = fs.readFileSync(tr.trimmedFilePath);
+            const savedTrim = await mediaStorage.saveMedia(buf, 'user_trimmed_video', `tpl_trim_${Date.now()}_p${tr.partIndex}.mp4`, user.id, false);
+            try { fs.unlinkSync(tr.trimmedFilePath); } catch {}
+            tempFileIdsCreated.push(savedTrim.fileId);
+            const signedSegUrl = await mediaStorage.generateProviderSignedUrl(savedTrim.fileId, 3600);
+            trimmedSegmentMap.set(tr.partIndex, { signedUrl: signedSegUrl, fileId: savedTrim.fileId, startFrame: tr.startFrame, endFrame: tr.endFrame });
+          }
+        } else {
+          const singleSeg = segmentsToDispatch[0];
+          const maxSegSec = effectiveRunModel === 'hf_genjutsu_motion_transfer_standard' ? 30 : 15;
+          const tr = await videoTrimmer.trimVideoRangeFrameAccurate(providerVideoUrl, {
+            startSeconds: singleSeg.startSeconds,
+            endSeconds: singleSeg.endSeconds,
+            maxSegmentSeconds: maxSegSec,
+            ownerUserId: user.id
+          });
+          const buf = fs.readFileSync(tr.trimmedFilePath);
+          const savedTrim = await mediaStorage.saveMedia(buf, 'user_trimmed_video', `tpl_trim_${Date.now()}.mp4`, user.id, false);
+          try { fs.unlinkSync(tr.trimmedFilePath); } catch {}
+          tempFileIdsCreated.push(savedTrim.fileId);
+          providerVideoUrl = await mediaStorage.generateProviderSignedUrl(savedTrim.fileId, 3600);
+          trimmedSegmentMap.set(1, { signedUrl: providerVideoUrl, fileId: savedTrim.fileId, startFrame: tr.startFrame, endFrame: tr.endFrame });
+        }
+      }
+
+      const partGroupId = segmentsToDispatch.length > 1 ? `tplgrp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}` : undefined;
+      const partGens: Generation[] = [];
+
+      for (let i = 0; i < segmentsToDispatch.length; i++) {
+        const seg = segmentsToDispatch[i];
+        const segTrim = trimmedSegmentMap.get(seg.partIndex);
+        const segGenId = i === 0 ? genId : `gen_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        const segIdemKey = i === 0 ? idempotencyKey : (idempotencyKey ? `${idempotencyKey}_part_${seg.partIndex}` : undefined);
+
+        let segGen: Generation;
+        if (i === 0) {
+          segGen = (await prodDb.updateGenerationAsync(genId, {
+            ...(partGroupId ? { partGroupId, partIndex: seg.partIndex, partCount: segmentsToDispatch.length } : {}),
+            startSeconds: seg.startSeconds,
+            endSeconds: seg.endSeconds,
+            startFrame: segTrim?.startFrame,
+            endFrame: segTrim?.endFrame,
+            creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
+            durationSeconds: seg.requestedOutputDurationSeconds,
+            requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
+            sourceVideoDurationSeconds: seg.sourceDurationSeconds,
+            ...(tempFileIdsCreated.length > 0 ? { tempInputMediaFileIds: tempFileIdsCreated } : {})
+          })) || generation;
+        } else {
+          const siblingGen: Generation & { idempotencyKey?: string } = {
+            ...generation,
+            id: segGenId,
+            templateTitle: `${template.title} (Part ${seg.partIndex}/${segmentsToDispatch.length})`,
+            partGroupId,
+            partIndex: seg.partIndex,
+            partCount: segmentsToDispatch.length,
+            startSeconds: seg.startSeconds,
+            endSeconds: seg.endSeconds,
+            startFrame: segTrim?.startFrame,
+            endFrame: segTrim?.endFrame,
+            creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
+            durationSeconds: seg.requestedOutputDurationSeconds,
+            requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
+            sourceVideoDurationSeconds: seg.sourceDurationSeconds,
+            ...(tempFileIdsCreated.length > 0 ? { tempInputMediaFileIds: tempFileIdsCreated } : {}),
+            ...(segIdemKey ? { idempotencyKey: segIdemKey } : {})
+          };
+          await prodDb.addGenerationAsync(siblingGen);
+          segGen = siblingGen;
+        }
+
         try {
-          finalGen = (await finalizeFaceSwapGeneration(submittedGen, submittedJob.immediateVideoUrl)) || submittedGen;
-        } catch (immErr: any) {
-          console.warn('[Template FaceSwap Immediate Finalize Note]:', immErr?.message || immErr);
+          const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
+            videoUrl: segTrim?.signedUrl || providerVideoUrl,
+            imageUrls: persistentMediaList,
+            masterRecipePrompt: effectivePrompt,
+            customInstructions: sanitizedCustomPrompt,
+            provider: templateConfiguredProvider,
+            adapter: templateConfiguredAdapter || 'faceSwapAdapter',
+            model: effectiveRunModel,
+            workflow: template.workflow || 'MOTION_TRANSFER',
+            resolution: requestedResolution as '480p' | '720p' | '1080p',
+            durationSeconds: seg.requestedOutputDurationSeconds,
+            ownerUserId: user.id,
+            isCouple: isCoupleValid,
+            idempotencyKey: segIdemKey
+          });
+
+          const submittedGen =
+            (await prodDb.updateGenerationAsync(segGenId, {
+              providerRequestId: submittedJob.requestId,
+              providerStatusUrl: submittedJob.statusUrl,
+              providerCancelUrl: submittedJob.cancelUrl,
+              providerEndpoint: submittedJob.endpoint,
+              providerSubmittedAt: new Date().toISOString(),
+              providerStatus: submittedJob.providerStatus,
+              submissionState: 'SUBMITTED'
+            })) || segGen;
+
+          let finalSegGen = submittedGen;
+          if (submittedJob.immediateVideoUrl) {
+            try {
+              finalSegGen = (await finalizeFaceSwapGeneration(submittedGen, submittedJob.immediateVideoUrl)) || submittedGen;
+            } catch (immErr: any) {
+              console.warn('[Template FaceSwap Immediate Finalize Note]:', immErr?.message || immErr);
+            }
+          }
+          partGens.push(finalSegGen);
+        } catch (segErr: any) {
+          if (faceSwapAdapter.isUncertainSubmissionError(segErr)) {
+            const unknownGen =
+              (await prodDb.updateGenerationAsync(segGenId, {
+                status: 'submission_unknown',
+                submissionState: 'SUBMISSION_UNKNOWN',
+                providerStatus: 'submission_unknown',
+                error: `Uncertain provider timeout/network state: ${String(segErr?.message || segErr)}`
+              })) || segGen;
+            partGens.push(unknownGen);
+          } else if (segmentsToDispatch.length === 1) {
+            throw segErr;
+          } else {
+            const refundRes = await attemptDurableGenerationRefund({
+              genId: segGenId,
+              userId: user.id,
+              creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
+              reason: `Refund: Part ${seg.partIndex}/${segmentsToDispatch.length} submission failed (${template.title})`,
+              errorMsg: String(segErr?.message || 'Part submission failed'),
+              shouldRefund: !isAuthorizedAdmin
+            });
+            partGens.push(refundRes.generation || segGen);
+            await cleanupTempInputMediaIfGroupTerminal(refundRes.generation || segGen);
+          }
         }
       }
 
       return res.json({
-        generation: finalGen,
+        generation: partGens[0],
+        generations: partGens,
+        partGroupId,
+        partCount: partGens.length,
+        quote: activeMultiPartQuote || undefined,
         remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }
@@ -8286,6 +9212,21 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       );
     } catch {}
 
+    if ((templateConfiguredProvider === 'higgsfield' || templateConfiguredAdapter === 'faceSwapAdapter') && faceSwapAdapter.isUncertainSubmissionError(err)) {
+      const unknownGen =
+        (await prodDb.updateGenerationAsync(genId, {
+          status: 'submission_unknown',
+          submissionState: 'SUBMISSION_UNKNOWN',
+          providerStatus: 'submission_unknown',
+          error: `Uncertain provider timeout/network state: ${errMsg}`
+        }).catch(() => null)) || generation;
+      return res.json({
+        generation: unknownGen,
+        submissionState: 'SUBMISSION_UNKNOWN',
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    }
+
     const refundOutcome = await attemptDurableGenerationRefund({
       genId,
       userId: user.id,
@@ -8294,6 +9235,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       errorMsg: errMsg,
       shouldRefund: !isAuthorizedAdmin
     });
+    await cleanupTempInputMediaIfGroupTerminal(refundOutcome.generation || generation);
 
     const latestWallet = await prodDb.getWalletAuthoritative(user.id);
     const httpStatus = derivedCode.startsWith('MISSING_') ? 503 : 502;
@@ -8311,18 +9253,44 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   }
 });
 
-// Calculate Face Swap Credits Authoritatively based on source + output duration, model, resolution, and Live USD/INR FX
+// Calculate Face Swap Credits Authoritatively (7s default, Multi-Part >15s, 480p/720p, no 1080p, Live USD/INR FX)
 app.post('/api/faceswap/calculate-cost', async (req, res) => {
-  const { durationSeconds = 4, sourceVideoDurationSeconds, sceneId, model, resolution } = req.body || {};
+  const {
+    durationSeconds,
+    startSeconds,
+    endSeconds,
+    sourceVideoDurationSeconds,
+    sceneId,
+    model,
+    resolution,
+    routingMode,
+    longVideoPreference
+  } = req.body || {};
+
   const scene = sceneId ? prodDb.getFaceSwapScene(sceneId) : null;
   const resolvedModel = model || scene?.model || 'hf_mult_motion_control_flash';
   const resolvedRes = (resolution || scene?.resolution || '480p') as '480p' | '720p' | '1080p';
-  const resolvedSourceSeconds =
-    Number(sourceVideoDurationSeconds) > 0
-      ? Math.min(15, Number(sourceVideoDurationSeconds))
-      : scene?.durationSeconds
-      ? Math.min(15, Number(scene.durationSeconds))
-      : Math.min(15, Math.ceil(Number(durationSeconds) || 4));
+  const resolvedWorkflow = scene?.workflow || (resolvedModel === 'hf_mult_replace_object_flash' ? 'OBJECT_SWAP' : 'MOTION_TRANSFER');
+  const resolvedRoutingMode: 'auto' | 'manual' =
+    routingMode === 'auto' || routingMode === 'manual'
+      ? routingMode
+      : scene?.routingMode ||
+        (model && model !== 'hf_mult_motion_control_flash' && model !== 'hf_genjutsu_motion_transfer_standard' ? 'manual' : 'auto');
+
+  const startSec = Number.isFinite(Number(startSeconds)) && Number(startSeconds) >= 0 ? Number(startSeconds) : 0;
+  const clipMax = Number(sourceVideoDurationSeconds) > 0
+    ? Number(sourceVideoDurationSeconds)
+    : scene?.durationSeconds && Number(scene.durationSeconds) > 0
+    ? Number(scene.durationSeconds)
+    : undefined;
+
+  let endSec: number;
+  if (endSeconds !== undefined && Number.isFinite(Number(endSeconds)) && Number(endSeconds) > startSec) {
+    endSec = clipMax ? Math.min(clipMax, Number(endSeconds)) : Number(endSeconds);
+  } else {
+    const requestedDur = Number(durationSeconds) > 0 ? Number(durationSeconds) : 7;
+    endSec = clipMax ? Math.min(clipMax, startSec + requestedDur) : startSec + requestedDur;
+  }
 
   if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
     try {
@@ -8330,11 +9298,14 @@ app.post('/api/faceswap/calculate-cost', async (req, res) => {
     } catch {}
   }
 
-  const quote = calculateAuthoritativeFaceSwapQuote({
-    modelId: resolvedModel,
+  const quote = calculateMultiPartFaceSwapQuote({
+    routingMode: resolvedRoutingMode,
+    pinnedModelId: resolvedModel,
+    workflow: resolvedWorkflow,
     resolution: resolvedRes,
-    durationSeconds: Number(durationSeconds) || 4,
-    sourceVideoDurationSeconds: resolvedSourceSeconds
+    startSeconds: startSec,
+    endSeconds: endSec,
+    longVideoPreference: longVideoPreference === 'single_continuous' ? 'single_continuous' : 'auto_multipart'
   });
 
   if (quote.status === 'FX_EXPIRED') {
@@ -8351,10 +9322,13 @@ app.post('/api/faceswap/calculate-cost', async (req, res) => {
       code: quote.status
     });
   }
-  res.json(quote);
+  return res.json({
+    ...quote,
+    durationSeconds: quote.requestedOutputDurationSeconds
+  });
 });
 
-// Final Face / Character Video Generation Route (Higgsfield Genjutsu Light Motion Transfer / Object Swap)
+// Final Face / Character Video Generation Route (Higgsfield Genjutsu Light / Standard Continuous / Multi-Part)
 app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const isAuthorizedAdminEarly = isServerVerifiedAdmin(user);
@@ -8369,15 +9343,68 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       });
     }
   }
+
   const {
     sourceVideoUrl,
     sourceVideoBase64,
-    durationSeconds = 4,
+    durationSeconds,
+    startSeconds,
+    endSeconds,
+    resolution,
+    routingMode,
+    longVideoPreference,
+    confirmedCreditCost,
+    likenessConsentAccepted,
     faceReferenceUrls = [],
     faceReferenceBase64List = [],
     customInstructions,
     sceneId
-  } = req.body;
+  } = req.body || {};
+
+  const rawIdempotencyKey = req.body?.idempotencyKey || req.headers['x-idempotency-key'];
+  const idempotencyKey =
+    typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim()
+      ? rawIdempotencyKey.trim().slice(0, 128)
+      : undefined;
+
+  if (likenessConsentAccepted !== true) {
+    return res.status(400).json({
+      error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
+      code: 'LIKENESS_CONSENT_REQUIRED',
+      stage: 'validation'
+    });
+  }
+
+  // Deduplicate idempotent retries BEFORE any FFmpeg trim, storage, or wallet deduction
+  if (idempotencyKey) {
+    const existingDuplicate = await prodDb.getGenerationByIdempotencyKey(user.id, idempotencyKey);
+    if (existingDuplicate && existingDuplicate.status !== 'failed') {
+      const siblingParts = existingDuplicate.partGroupId
+        ? await prodDb.getGenerationsByPartGroup(user.id, existingDuplicate.partGroupId)
+        : [existingDuplicate];
+      return res.json({
+        generation: existingDuplicate,
+        generations: siblingParts,
+        partGroupId: existingDuplicate.partGroupId,
+        partCount: siblingParts.length,
+        deduplicated: true,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    }
+  }
+
+  // Unified 25MB & MP4/MOV pre-validation BEFORE storage, FFmpeg, or wallet debit
+  if (sourceVideoBase64) {
+    const b64VidCheck = validateVideoUploadInput(String(sourceVideoBase64), { requireMp4OrMovOnly: true });
+    if (!b64VidCheck.ok) {
+      return res.status(400).json({ error: b64VidCheck.error, code: b64VidCheck.code, stage: 'validation' });
+    }
+  } else if (sourceVideoUrl) {
+    const urlVidCheck = validateVideoUploadInput(String(sourceVideoUrl), { requireMp4OrMovOnly: true });
+    if (!urlVidCheck.ok) {
+      return res.status(400).json({ error: urlVidCheck.error, code: urlVidCheck.code, stage: 'validation' });
+    }
+  }
 
   // Resolve server-selected scene recipe and authoritative original driving video
   let selectedScene: FaceSwapScene | null = null;
@@ -8391,20 +9418,16 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       });
     }
   } else if (sourceVideoUrl && !sourceVideoBase64) {
-    // If no sceneId is provided, check if sourceVideoUrl matches any existing preset scene
     selectedScene = prodDb.getFaceSwapScenes(true).find(
       s => s.sourceVideoPreview === sourceVideoUrl || s.resultVideoPreview === sourceVideoUrl
     ) || null;
   }
 
-  // Authoritative Driving Video Enforcement:
-  // NEVER use resultVideoPreview as the driving video.
+  // Authoritative Driving Video Enforcement: NEVER use resultVideoPreview as driving video
   let resolvedSourceVideo = '';
   if (selectedScene) {
-    // When a preset scene is selected, driving video MUST strictly be the scene's authoritative sourceVideoPreview
     resolvedSourceVideo = selectedScene.sourceVideoPreview;
   } else {
-    // Explicit custom video upload workflow (user uploaded their own custom driving video)
     resolvedSourceVideo = sourceVideoBase64 || sourceVideoUrl || '';
     const matchedResultScene = prodDb.getFaceSwapScenes(true).find(s => s.resultVideoPreview === resolvedSourceVideo);
     if (matchedResultScene) {
@@ -8412,7 +9435,10 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     }
   }
 
-  // Server-side FaceSwap Scene Readiness & Input Validation BEFORE FFmpeg/R2 or credit deduction
+  if (!resolvedSourceVideo) {
+    return res.status(400).json({ error: 'Please upload or provide a source video.', code: 'MISSING_VIDEO', stage: 'validation' });
+  }
+
   if (selectedScene) {
     const sceneReadiness = validateFaceSwapSceneReadiness(selectedScene);
     if (!sceneReadiness.ready || selectedScene.isActive === false || selectedScene.status === 'draft') {
@@ -8430,7 +9456,11 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
   const sceneAdapter = (selectedScene?.adapter || 'faceSwapAdapter').trim();
   const sceneModel = resolveCanonicalModelId(selectedScene?.model || 'hf_mult_motion_control_flash') || 'hf_mult_motion_control_flash';
   const sceneWorkflow = (selectedScene?.workflow || (sceneModel === 'hf_mult_replace_object_flash' ? 'OBJECT_SWAP' : 'MOTION_TRANSFER')).trim();
-  const sceneResolution = (selectedScene?.resolution || '480p') as '480p' | '720p' | '1080p';
+  const requestedRes = (
+    resolution === '480p' || resolution === '720p' || resolution === '1080p'
+      ? resolution
+      : (selectedScene?.resolution || '480p')
+  ) as '480p' | '720p' | '1080p';
 
   const sceneModelEntry = getRegisteredModelEntry(sceneModel);
   if (sceneModelEntry?.isEvaluationOnly) {
@@ -8445,6 +9475,15 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       error: `FaceSwap routing mismatch: provider='${sceneProvider}', adapter='${sceneAdapter}' cannot run on FaceSwap endpoint.`,
       code: 'PROVIDER_ROUTING_MISMATCH',
       stage: 'readiness_validation'
+    });
+  }
+
+  const resTariff = sceneModelEntry?.resolutionTariffs?.[requestedRes];
+  if (!resTariff || resTariff.supportStatus === 'UNSUPPORTED') {
+    return res.status(400).json({
+      error: `Resolution '${requestedRes}' is unsupported for model '${sceneModel}'. Only 480p and 720p are supported. No credits were deducted.`,
+      code: 'UNSUPPORTED_RESOLUTION',
+      stage: 'validation'
     });
   }
 
@@ -8470,29 +9509,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     });
   }
 
-  // 1. Output Duration Validation against verified Genjutsu Light limits (default/verified 4s)
-  const minOutputDuration = sceneModelEntry?.minDurationSeconds ?? 4;
-  const maxOutputDuration = sceneModelEntry?.maxDurationSeconds ?? 4;
-  const rawRequestedSeconds = Math.ceil(Number(durationSeconds) || minOutputDuration);
-  if (rawRequestedSeconds < minOutputDuration || rawRequestedSeconds > maxOutputDuration) {
-    return res.status(400).json({
-      error: `Output duration ${rawRequestedSeconds}s is outside verified limits [${minOutputDuration}s - ${maxOutputDuration}s] for ${sceneModel}. No credits were deducted.`,
-      code: 'UNSUPPORTED_DURATION',
-      stage: 'validation'
-    });
-  }
-  const requestedDuration = rawRequestedSeconds;
-
-  const resTariff = sceneModelEntry?.resolutionTariffs?.[sceneResolution];
-  if (resTariff && resTariff.supportStatus === 'UNSUPPORTED') {
-    return res.status(400).json({
-      error: `Resolution '${sceneResolution}' is unsupported for model '${sceneModel}'. No credits were deducted.`,
-      code: 'UNSUPPORTED_RESOLUTION',
-      stage: 'validation'
-    });
-  }
-
-  // Genjutsu Light Customer Generation Safety Gate BEFORE FFmpeg trimming, R2 writes, or wallet debit
+  // Genjutsu Light / Standard Customer Generation Safety Gate BEFORE FFmpeg trimming, R2 writes, or wallet debit
   const hfGateStatus = getHiggsfieldDiagnosticStatus();
   const isObjectSwapScene = sceneWorkflow === 'OBJECT_SWAP' || sceneModel === 'hf_mult_replace_object_flash';
   const sceneGenerationAllowed = isObjectSwapScene
@@ -8508,8 +9525,8 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       preflightQuote: {
         model: sceneModel,
         workflow: sceneWorkflow,
-        resolution: sceneResolution,
-        outputDurationSeconds: requestedDuration,
+        resolution: requestedRes,
+        outputDurationSeconds: Number(durationSeconds) || 7,
         billingFormula: hfGateStatus.billingFormula,
         tariffVerificationStatus: hfGateStatus.tariffVerificationStatus,
         requiresOwnerApproval: true
@@ -8517,103 +9534,72 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     });
   }
 
-  // 2. Physical Video Trimming & Source Probing via FFmpeg
-  // Genjutsu Light processes the first 15s max of the source video (never artificially clipped to 4s output limit)
-  let trimmedVideoUrl = '';
-  const billableOutputDuration = requestedDuration;
-  let clampedSourceDuration = Math.min(15, billableOutputDuration);
-  let totalBillableDuration = clampedSourceDuration + billableOutputDuration;
-
+  // 1. Probe source video bounds BEFORE calculating Multi-Part / Continuous quote & confirmation
+  let probedClipDuration = 0;
   try {
-    const rawVideoInput = resolvedSourceVideo;
-    if (!rawVideoInput) {
-      return res.status(400).json({ error: 'Please upload or provide a source video.' });
-    }
-
-    // Physically prepare up to first 15s of source video and measure exact trimmed duration sent to Higgsfield
-    const trimResult = await videoTrimmer.trimVideo(rawVideoInput, 15, { ownerUserId: user.id });
-    clampedSourceDuration = Number(
-      Math.min(15, Math.max(3.8, trimResult.trimmedDurationSeconds || trimResult.originalDurationSeconds || 4)).toFixed(2)
-    );
-    totalBillableDuration = Number((clampedSourceDuration + billableOutputDuration).toFixed(2));
-
-    // Save physically trimmed source video asset privately
-    const trimmedBuffer = fs.readFileSync(trimResult.trimmedFilePath);
-    const storedTrimmed = await mediaStorage.saveMedia(
-      trimmedBuffer,
-      'user_trimmed_video',
-      `faceswap_trimmed_${Date.now()}.mp4`,
-      user.id,
-      false // Private: owned by user
-    );
-    trimmedVideoUrl = storedTrimmed.publicUrl;
-
-    // Clean up temporary trimmed file
-    try {
-      fs.unlinkSync(trimResult.trimmedFilePath);
-    } catch {
-      // Ignored
-    }
-  } catch (trimErr: any) {
-    console.error('[Video Trimmer Error]:', trimErr.message);
-    return res.status(400).json({ error: trimErr.message || 'Failed to validate and trim video' });
-  }
-
-  // 3. Resolve 1 to 8 Face Reference Images (ALL must be sent)
-  const allReferenceUrls: string[] = [];
-
-  if (Array.isArray(faceReferenceUrls)) {
-    for (const url of faceReferenceUrls) {
-      if (url && typeof url === 'string' && url.trim()) {
-        allReferenceUrls.push(url.trim());
-      }
-    }
-  }
-
-  if (Array.isArray(faceReferenceBase64List)) {
-    for (let i = 0; i < faceReferenceBase64List.length; i++) {
-      const b64 = faceReferenceBase64List[i];
-      if (b64 && typeof b64 === 'string') {
-        try {
-          const stored = await mediaStorage.saveMedia(
-            b64,
-            'face_reference',
-            `face_ref_${Date.now()}_${i}`,
-            user.id,
-            false // Private: owned by user
-          );
-          allReferenceUrls.push(stored.publicUrl);
-        } catch (e: any) {
-          console.warn('[Face Reference Store Note]:', e.message);
-        }
-      }
-    }
-  }
-
-  if (allReferenceUrls.length === 0) {
+    const streamInfo = await videoTrimmer.probeVideoStreamInfo(resolvedSourceVideo, { ownerUserId: user.id });
+    probedClipDuration = streamInfo.durationSeconds;
+  } catch (probeErr: any) {
     return res.status(400).json({
-      error: 'Please upload at least 1 face reference photo (4–5 recommended from different angles).'
+      error: probeErr?.message || 'Failed to inspect source video stream.',
+      code: 'INVALID_SOURCE_VIDEO',
+      stage: 'validation'
     });
   }
 
-  if (allReferenceUrls.length > 8) {
+  if (probedClipDuration < 3.8) {
     return res.status(400).json({
-      error: 'Maximum 8 face reference photos are supported.'
+      error: `Uploaded video duration is ${probedClipDuration.toFixed(1)}s. Minimum allowed duration is 4.0 seconds.`,
+      code: 'UNSUPPORTED_DURATION',
+      stage: 'validation'
     });
   }
 
-  // 4. Server-Authoritative Credit Calculation based on ACTUAL trimmed duration + Live USD/INR FX + 40% markup
+  // Default 7s selection: NEVER silently expand 7s to the full source video
+  const rawStart = startSeconds !== undefined ? Number(startSeconds) : 0;
+  const startSec = Number.isFinite(rawStart) && rawStart >= 0
+    ? Math.min(rawStart, Math.max(0, probedClipDuration - 4))
+    : 0;
+
+  let endSec: number;
+  if (endSeconds !== undefined && Number.isFinite(Number(endSeconds)) && Number(endSeconds) > startSec) {
+    endSec = Math.min(probedClipDuration, Number(endSeconds));
+  } else {
+    const requestedDur = Number(durationSeconds) > 0 ? Number(durationSeconds) : 7;
+    endSec = Math.min(probedClipDuration, startSec + requestedDur);
+  }
+
+  const selectedWindowDuration = Number((endSec - startSec).toFixed(3));
+  if (selectedWindowDuration < 3.8) {
+    return res.status(400).json({
+      error: `Selected trim range (${selectedWindowDuration.toFixed(1)}s) must be at least 4.0 seconds.`,
+      code: 'UNSUPPORTED_DURATION',
+      stage: 'validation'
+    });
+  }
+
+  // 2. Live FX & Authoritative Multi-Part / Continuous Quote BEFORE trimming, R2 writes, or wallet debit
   if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
     try {
       await refreshLiveUsdInrRate();
     } catch {}
   }
 
-  const faceSwapQuote = calculateAuthoritativeFaceSwapQuote({
-    modelId: sceneModel,
-    resolution: sceneResolution,
-    durationSeconds: billableOutputDuration,
-    sourceVideoDurationSeconds: clampedSourceDuration
+  const effectiveRoutingMode: 'auto' | 'manual' =
+    routingMode === 'auto' || routingMode === 'manual'
+      ? routingMode
+      : selectedScene?.routingMode || 'auto';
+  const effectiveLongPref: 'auto_multipart' | 'single_continuous' =
+    longVideoPreference === 'single_continuous' ? 'single_continuous' : 'auto_multipart';
+
+  const faceSwapQuote = calculateMultiPartFaceSwapQuote({
+    routingMode: effectiveRoutingMode,
+    pinnedModelId: sceneModel,
+    workflow: sceneWorkflow,
+    resolution: requestedRes,
+    startSeconds: startSec,
+    endSeconds: endSec,
+    longVideoPreference: effectiveLongPref
   });
 
   if (faceSwapQuote.status === 'FX_EXPIRED') {
@@ -8632,31 +9618,51 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     });
   }
 
-  const requiredCredits = faceSwapQuote.credits;
+  // 3. Enforce HTTP 409 Customer Price-Increase Confirmation BEFORE FFmpeg trim & wallet debit
+  if (
+    !isAuthorizedAdminEarly &&
+    confirmedCreditCost !== undefined &&
+    Number.isFinite(Number(confirmedCreditCost)) &&
+    faceSwapQuote.credits > Number(confirmedCreditCost)
+  ) {
+    return res.status(409).json({
+      error: `Final required credits increased from ${Number(confirmedCreditCost)} to ${faceSwapQuote.credits} based on your selected duration/model routing. Please confirm to proceed.`,
+      code: 'PRICE_INCREASE_CONFIRMATION_REQUIRED',
+      stage: 'pricing_confirmation',
+      previousCredits: Number(confirmedCreditCost),
+      newRequiredCredits: faceSwapQuote.credits,
+      quote: faceSwapQuote
+    });
+  }
 
+  const requiredCredits = faceSwapQuote.credits;
   const wallet = await prodDb.getWalletAuthoritative(user.id);
   if (wallet.balance < requiredCredits) {
     return res.status(402).json({
       error: 'Insufficient credits for Face/Character Video',
       requiredCredits,
       currentBalance: wallet.balance,
-      durationSeconds: billableOutputDuration,
-      sourceVideoDurationSeconds: clampedSourceDuration,
-      billableDurationSeconds: totalBillableDuration
+      durationSeconds: faceSwapQuote.requestedOutputDurationSeconds,
+      sourceVideoDurationSeconds: faceSwapQuote.sourceVideoDurationSeconds,
+      billableDurationSeconds: faceSwapQuote.billableDurationSeconds,
+      quote: faceSwapQuote
     });
   }
 
-  const genId = `gen_fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const sanitizedInstructions = customInstructions ? String(customInstructions).trim().slice(0, 300) : undefined;
+  // 4. Atomic Single Credit Reservation BEFORE FFmpeg trimming & private R2 uploads
+  const batchGroupId = `fsvg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const partCount = faceSwapQuote.segments.length;
+  const partGenIds = faceSwapQuote.segments.map(() => `gen_fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
 
-  // 5. Authoritative Awaited Credit Reservation (ZERO provider calls if reservation fails or throws)
   let reserved = false;
   try {
     reserved = await prodDb.reserveCredits(
       user.id,
       requiredCredits,
-      `Face Swap Video (${clampedSourceDuration}s src + ${billableOutputDuration}s out @ ${sceneResolution})`,
-      genId
+      partCount > 1
+        ? `Face Swap Video (${partCount} parts, ${faceSwapQuote.requestedOutputDurationSeconds}s @ ${requestedRes})`
+        : `Face Swap Video (${faceSwapQuote.sourceVideoDurationSeconds}s src, ${faceSwapQuote.requestedOutputDurationSeconds}s out @ ${requestedRes})`,
+      partGenIds[0]
     );
   } catch (reserveErr: any) {
     console.error('[FaceSwap Credit Reservation Error]:', reserveErr?.message || reserveErr);
@@ -8676,174 +9682,402 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     });
   }
 
-  // 6. Persist initial durable generation record BEFORE provider submission (fail closed)
-  const nowIso = new Date().toISOString();
-  const initialGeneration: Generation = {
-    id: genId,
-    userId: user.id,
-    templateId: selectedScene?.id || 'tpl_face_swap_genjutsu',
-    templateTitle: selectedScene?.title ? `${selectedScene.title} (${billableOutputDuration}s)` : `Face Swap Video (${billableOutputDuration}s)`,
-    templateType: 'video',
-    aspectRatio: '9:16',
-    status: 'processing',
-    refundStatus: 'none',
-    inputMediaUrl: allReferenceUrls[0],
-    creditCost: requiredCredits,
-    chargeStatus: 'reserved',
-    engine: 'AI_GENERATION',
-    model: sceneModel,
-    workflow: sceneWorkflow,
-    resolution: sceneResolution,
-    durationSeconds: billableOutputDuration,
-    requestedOutputDurationSeconds: billableOutputDuration,
-    sourceVideoDurationSeconds: clampedSourceDuration,
-    createdAt: nowIso,
-    isAiGenerated: true,
-    pricingSnapshot: {
-      capturedAt: nowIso,
-      provider: sceneProvider,
-      model: sceneModel,
-      resolution: sceneResolution,
-      usdToInrRate: faceSwapQuote.usdToInrRate || getLiveFxStatus().rate || 86,
-      fxSource: getLiveFxStatus().source || 'UNINITIALIZED',
-      markupPercent: 40,
-      creditsPerInr: 1,
-      estimatedProviderCostUsd: faceSwapQuote.costUsd || 0,
-      estimatedCredits: requiredCredits,
-      actualCostBasis: 'estimated_tariff'
+  // Helper to safely refund full reservation if pre-POST media prep/persistence fails
+  const refundBeforeDispatch = async (reasonMsg: string) => {
+    try {
+      await prodDb.refundCredits(user.id, requiredCredits, reasonMsg, partGenIds[0]);
+      return true;
+    } catch (e: any) {
+      console.error('[Pre-Dispatch Refund Error]:', e?.message || e);
+      return false;
     }
   };
 
+  // 5. Frame-Accurate Physical Trimming (half-open [F_start, F_end)) + Private R2 Temp Storage
+  const tempInputMediaFileIds: string[] = [];
+  const trimmedPartEntries: Array<{
+    partIndex: number;
+    trimmedPublicUrl: string;
+    fileId: string;
+    actualTrimmedSeconds: number;
+    startFrame?: number;
+    endFrame?: number;
+  }> = [];
+
   try {
-    await prodDb.addGenerationAsync(initialGeneration);
+    if (partCount > 1) {
+      const splitRes = await videoTrimmer.trimVideoSegmentsFrameAccurate(
+        resolvedSourceVideo,
+        faceSwapQuote.segments.map((s) => ({
+          partIndex: s.partIndex,
+          startSeconds: s.startSeconds,
+          endSeconds: s.endSeconds
+        })),
+        { ownerUserId: user.id, maxSegmentSeconds: 15 }
+      );
+      for (const tr of splitRes.results) {
+        const trimmedBuffer = fs.readFileSync(tr.trimmedFilePath);
+        const storedTrimmed = await mediaStorage.saveMedia(
+          trimmedBuffer,
+          'user_trimmed_video',
+          `faceswap_trimmed_${Date.now()}_p${tr.partIndex}.mp4`,
+          user.id,
+          false
+        );
+        try { fs.unlinkSync(tr.trimmedFilePath); } catch {}
+        tempInputMediaFileIds.push(storedTrimmed.fileId);
+        trimmedPartEntries.push({
+          partIndex: tr.partIndex,
+          trimmedPublicUrl: storedTrimmed.publicUrl,
+          fileId: storedTrimmed.fileId,
+          actualTrimmedSeconds: tr.trimmedDurationSeconds,
+          startFrame: tr.startFrame,
+          endFrame: tr.endFrame
+        });
+      }
+    } else {
+      const onlySeg = faceSwapQuote.segments[0];
+      const maxSegSec = faceSwapQuote.modelId === 'hf_genjutsu_motion_transfer_standard' ? 30 : 15;
+      const trimResult = await videoTrimmer.trimVideoRangeFrameAccurate(resolvedSourceVideo, {
+        startSeconds: onlySeg.startSeconds,
+        endSeconds: onlySeg.endSeconds,
+        maxSegmentSeconds: maxSegSec,
+        ownerUserId: user.id
+      });
+      const trimmedBuffer = fs.readFileSync(trimResult.trimmedFilePath);
+      const storedTrimmed = await mediaStorage.saveMedia(
+        trimmedBuffer,
+        'user_trimmed_video',
+        `faceswap_trimmed_${Date.now()}.mp4`,
+        user.id,
+        false
+      );
+      try { fs.unlinkSync(trimResult.trimmedFilePath); } catch {}
+      tempInputMediaFileIds.push(storedTrimmed.fileId);
+      trimmedPartEntries.push({
+        partIndex: 1,
+        trimmedPublicUrl: storedTrimmed.publicUrl,
+        fileId: storedTrimmed.fileId,
+        actualTrimmedSeconds: trimResult.trimmedDurationSeconds,
+        startFrame: trimResult.startFrame,
+        endFrame: trimResult.endFrame
+      });
+    }
+  } catch (trimErr: any) {
+    console.error('[Video Trimmer Error]:', trimErr?.message || trimErr);
+    for (const fid of tempInputMediaFileIds) {
+      try { await mediaStorage.deleteMedia(fid); } catch {}
+    }
+    const refunded = await refundBeforeDispatch(`Refund: Video trimming failed (${trimErr?.message || 'FFmpeg error'})`);
+    return res.status(400).json({
+      error: trimErr?.message || 'Failed to validate and trim video',
+      code: 'VIDEO_TRIM_FAILED',
+      refunded,
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+    });
+  }
+
+  // 6. Store 1..8 Face Reference Photos privately
+  const allReferenceUrls: string[] = [];
+  if (Array.isArray(faceReferenceUrls)) {
+    for (const url of faceReferenceUrls) {
+      if (url && typeof url === 'string' && url.trim()) {
+        allReferenceUrls.push(url.trim());
+      }
+    }
+  }
+  if (Array.isArray(faceReferenceBase64List)) {
+    for (let i = 0; i < faceReferenceBase64List.length; i++) {
+      const b64 = faceReferenceBase64List[i];
+      if (b64 && typeof b64 === 'string') {
+        try {
+          const stored = await mediaStorage.saveMedia(
+            b64,
+            'face_reference',
+            `face_ref_${Date.now()}_${i}`,
+            user.id,
+            false
+          );
+          allReferenceUrls.push(stored.publicUrl);
+        } catch (e: any) {
+          console.warn('[Face Reference Store Note]:', e.message);
+        }
+      }
+    }
+  }
+
+  if (allReferenceUrls.length === 0) {
+    for (const fid of tempInputMediaFileIds) {
+      try { await mediaStorage.deleteMedia(fid); } catch {}
+    }
+    const refunded = await refundBeforeDispatch('Refund: Missing face reference photo');
+    return res.status(400).json({
+      error: 'Please upload at least 1 face reference photo (4–5 recommended from different angles).',
+      refunded,
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+    });
+  }
+
+  // 7. Persist Part 1..N Generation Records BEFORE invoking provider POST
+  const sanitizedInstructions = customInstructions ? String(customInstructions).trim().slice(0, 300) : undefined;
+  const nowIso = new Date().toISOString();
+  const baseTitle = selectedScene?.title || 'Face Swap Video';
+  const persistedParts: Array<{ gen: Generation; seg: typeof faceSwapQuote.segments[number]; trimmedUrl: string; partIdemKey?: string }> = [];
+
+  try {
+    for (let i = 0; i < faceSwapQuote.segments.length; i++) {
+      const seg = faceSwapQuote.segments[i];
+      const tr = trimmedPartEntries.find((e) => e.partIndex === seg.partIndex) || trimmedPartEntries[i];
+      const partGenId = partGenIds[i];
+      const partIdemKey = i === 0 ? idempotencyKey : (idempotencyKey ? `${idempotencyKey}_part_${seg.partIndex}` : undefined);
+
+      const partRecord: Generation & { idempotencyKey?: string } = {
+        id: partGenId,
+        userId: user.id,
+        templateId: selectedScene?.id || 'tpl_face_swap_genjutsu',
+        templateTitle: partCount > 1
+          ? `${baseTitle} (${seg.requestedOutputDurationSeconds}s · Part ${seg.partIndex}/${partCount})`
+          : `${baseTitle} (${seg.requestedOutputDurationSeconds}s)`,
+        templateType: 'video',
+        aspectRatio: '9:16',
+        status: 'processing',
+        refundStatus: 'none',
+        submissionState: 'DISPATCHING',
+        inputMediaUrl: allReferenceUrls[0],
+        tempInputMediaFileIds,
+        creditCost: seg.estimatedCreditsWeight,
+        chargeStatus: 'reserved',
+        engine: 'AI_GENERATION',
+        model: faceSwapQuote.modelId,
+        workflow: sceneWorkflow,
+        resolution: requestedRes,
+        durationSeconds: seg.requestedOutputDurationSeconds,
+        requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
+        sourceVideoDurationSeconds: Number(tr?.actualTrimmedSeconds || seg.sourceDurationSeconds),
+        startSeconds: seg.startSeconds,
+        endSeconds: seg.endSeconds,
+        startFrame: tr?.startFrame,
+        endFrame: tr?.endFrame,
+        ...(partCount > 1 ? { partGroupId: batchGroupId, partIndex: seg.partIndex, partCount } : {}),
+        likenessConsent: {
+          accepted: true,
+          acceptedAt: nowIso,
+          version: 'v1',
+          userId: user.id
+        },
+        createdAt: nowIso,
+        isAiGenerated: true,
+        pricingSnapshot: {
+          capturedAt: nowIso,
+          provider: sceneProvider,
+          model: faceSwapQuote.modelId,
+          resolution: requestedRes,
+          usdToInrRate: faceSwapQuote.usdToInrRate || getLiveFxStatus().rate || 86,
+          fxSource: getLiveFxStatus().source || 'UNINITIALIZED',
+          markupPercent: 40,
+          creditsPerInr: 1,
+          estimatedProviderCostUsd: seg.estimatedProviderCostUsd,
+          estimatedCredits: seg.estimatedCreditsWeight,
+          actualCostBasis: 'estimated_tariff'
+        },
+        ...(partIdemKey ? { idempotencyKey: partIdemKey } : {})
+      };
+
+      await prodDb.addGenerationAsync(partRecord);
+      persistedParts.push({ gen: partRecord, seg, trimmedUrl: tr.trimmedPublicUrl, partIdemKey });
+    }
   } catch (persistErr: any) {
     console.error('[FaceSwap Persistence Failed Before Provider Submit]:', persistErr?.message || persistErr);
-    let refunded = false;
-    try {
-      refunded = await prodDb.refundCredits(
-        user.id,
-        requiredCredits,
-        `Refund: FaceSwap generation record save failed (${totalBillableDuration}s)`,
-        genId
-      );
-    } catch (refundErr: any) {
-      console.error('[FaceSwap Persistence Refund Error]:', refundErr?.message || refundErr);
+    for (const fid of tempInputMediaFileIds) {
+      try { await mediaStorage.deleteMedia(fid); } catch {}
     }
+    const refunded = await refundBeforeDispatch(`Refund: FaceSwap generation record save failed (${faceSwapQuote.billableDurationSeconds}s)`);
     return res.status(503).json({
       error: 'Database persistence unavailable before starting FaceSwap generation. Zero Higgsfield API calls were made.',
       code: 'GENERATION_PERSISTENCE_FAILED',
       stage: 'persistence',
       refunded,
       refundStatus: refunded ? 'refunded' : 'refund_pending',
-      generationId: genId,
+      generationId: partGenIds[0],
       remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
     });
   }
 
-  // 7. Submit to Higgsfield synchronously inside active HTTP request (Request-Based Billing safe; no unawaited background loop)
-  let submittedJob: Awaited<ReturnType<typeof faceSwapAdapter.submitFaceSwapJob>>;
-  try {
-    const providerVideoUrl = await mediaStorage.generateProviderSignedUrl(trimmedVideoUrl, 3600);
-    const providerReferenceUrls = await Promise.all(
-      allReferenceUrls.map((url) => mediaStorage.generateProviderSignedUrl(url, 3600))
-    );
+  // 8. Dispatch Part 1..N to Higgsfield synchronously inside active HTTP request (Idempotency + SUBMISSION_UNKNOWN safe)
+  const providerReferenceUrls = await Promise.all(
+    allReferenceUrls.map((url) => mediaStorage.generateProviderSignedUrl(url, 3600))
+  );
 
-    submittedJob = await faceSwapAdapter.submitFaceSwapJob({
-      videoUrl: providerVideoUrl,
-      imageUrls: providerReferenceUrls,
-      masterRecipePrompt: selectedScene?.masterRecipePrompt,
-      customInstructions: sanitizedInstructions,
-      provider: sceneProvider,
-      adapter: sceneAdapter,
-      model: sceneModel,
-      workflow: sceneWorkflow,
-      resolution: sceneResolution,
-      durationSeconds: billableOutputDuration,
-      ownerUserId: user.id
-    });
-  } catch (submitErr: any) {
-    console.error('[Higgsfield Motion Transfer Submit Failed]:', submitErr?.message || submitErr);
-    const errMsg = String(submitErr?.message || 'Unknown error');
-    const derivedCode = errMsg.includes('HIGGSFIELD_API_KEY')
-      ? 'MISSING_HIGGSFIELD_API_KEY'
-      : errMsg.includes('PROVIDER_ROUTING_MISMATCH')
-      ? 'PROVIDER_ROUTING_MISMATCH'
-      : 'FACESWAP_PROVIDER_SUBMIT_ERROR';
+  const responseParts: Generation[] = [];
+  let lastSingleSubmitError: any = null;
+
+  for (let i = 0; i < persistedParts.length; i++) {
+    const { gen: partGen, seg, trimmedUrl, partIdemKey } = persistedParts[i];
     try {
-      emitCloudMonitoringEvent(
-        'FACESWAP_PIPELINE_FAILURE',
-        'ERROR',
-        sanitizeMonitoringString(`FaceSwap submit failed for scene ${selectedScene?.id || 'custom'}: ${errMsg}`),
-        {
-          source: 'generation_failure',
-          templateId: selectedScene?.id || 'tpl_face_swap_genjutsu',
-          templateTitle: selectedScene?.title || 'Custom Face Swap',
-          provider: sceneProvider,
-          adapter: sceneAdapter,
-          model: sceneModel,
-          generationId: genId,
-          errorCode: derivedCode,
-          errorStage: 'faceswap_submit',
-          correlationId: genId,
-          endpoint: '/api/faceswap/generate',
-          rootCause: sanitizeMonitoringString(errMsg.slice(0, 200)),
-          recommendedAction:
-            derivedCode === 'MISSING_HIGGSFIELD_API_KEY'
-              ? 'Configure valid HIGGSFIELD_API_KEY in server environment.'
-              : 'Inspect FaceSwap scene provider/model/workflow settings and provider response.'
+      const providerVideoUrl = await mediaStorage.generateProviderSignedUrl(trimmedUrl, 3600);
+      const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
+        videoUrl: providerVideoUrl,
+        imageUrls: providerReferenceUrls,
+        masterRecipePrompt: selectedScene?.masterRecipePrompt,
+        customInstructions: sanitizedInstructions,
+        provider: sceneProvider,
+        adapter: sceneAdapter,
+        model: faceSwapQuote.modelId,
+        workflow: sceneWorkflow,
+        resolution: requestedRes,
+        durationSeconds: seg.requestedOutputDurationSeconds,
+        ownerUserId: user.id,
+        idempotencyKey: partIdemKey
+      });
+
+      const updatedGen =
+        (await prodDb.updateGenerationAsync(partGen.id, {
+          providerRequestId: submittedJob.requestId,
+          providerStatusUrl: submittedJob.statusUrl,
+          providerCancelUrl: submittedJob.cancelUrl,
+          providerEndpoint: submittedJob.endpoint,
+          providerSubmittedAt: nowIso,
+          providerStatus: submittedJob.providerStatus,
+          submissionState: 'SUBMITTED'
+        }).catch(() => null)) || partGen;
+
+      let finalPartGen = updatedGen;
+      if (submittedJob.immediateVideoUrl) {
+        try {
+          finalPartGen = (await finalizeFaceSwapGeneration(updatedGen, submittedJob.immediateVideoUrl)) || updatedGen;
+        } catch (immErr: any) {
+          console.warn('[FaceSwap Immediate Finalize Note]: Will finalize cleanly on status poll:', immErr?.message || immErr);
         }
-      );
-    } catch {}
+      }
+      responseParts.push(finalPartGen);
+    } catch (submitErr: any) {
+      const errMsg = String(submitErr?.message || 'Unknown error');
+      const isUncertain = faceSwapAdapter.isUncertainSubmissionError(submitErr);
+      console.error(`[Higgsfield Motion Transfer Part ${seg.partIndex}/${partCount} Failed] (uncertain=${isUncertain}):`, errMsg);
 
-    const refundOutcome = await attemptDurableGenerationRefund({
-      genId,
-      userId: user.id,
-      creditCost: requiredCredits,
-      reason: `Refund: Failed Face Video Submission (${totalBillableDuration}s)`,
-      errorMsg: errMsg,
-      shouldRefund: true
-    });
+      if (isUncertain) {
+        // CRITICAL: Pre-ID timeout/network uncertainty -> SUBMISSION_UNKNOWN (NO blind re-POST, NO premature refund!)
+        const unknownGen =
+          (await prodDb.updateGenerationAsync(partGen.id, {
+            status: 'submission_unknown',
+            submissionState: 'SUBMISSION_UNKNOWN',
+            providerStatus: 'submission_unknown',
+            error: `Uncertain provider timeout/network error (reconciliation required): ${errMsg}`
+          }).catch(() => null)) || {
+            ...partGen,
+            status: 'submission_unknown' as const,
+            submissionState: 'SUBMISSION_UNKNOWN' as const,
+            error: errMsg
+          };
+        responseParts.push(unknownGen);
+      } else {
+        const derivedCode = errMsg.includes('HIGGSFIELD_API_KEY')
+          ? 'MISSING_HIGGSFIELD_API_KEY'
+          : errMsg.includes('PROVIDER_ROUTING_MISMATCH')
+          ? 'PROVIDER_ROUTING_MISMATCH'
+          : 'FACESWAP_PROVIDER_SUBMIT_ERROR';
+        try {
+          emitCloudMonitoringEvent(
+            'FACESWAP_PIPELINE_FAILURE',
+            'ERROR',
+            sanitizeMonitoringString(`FaceSwap submit failed for scene ${selectedScene?.id || 'custom'}: ${errMsg}`),
+            {
+              source: 'generation_failure',
+              templateId: selectedScene?.id || 'tpl_face_swap_genjutsu',
+              templateTitle: selectedScene?.title || 'Custom Face Swap',
+              provider: sceneProvider,
+              adapter: sceneAdapter,
+              model: faceSwapQuote.modelId,
+              generationId: partGen.id,
+              errorCode: derivedCode,
+              errorStage: 'faceswap_submit',
+              correlationId: partGen.id,
+              endpoint: '/api/faceswap/generate',
+              rootCause: sanitizeMonitoringString(errMsg.slice(0, 200)),
+              recommendedAction:
+                derivedCode === 'MISSING_HIGGSFIELD_API_KEY'
+                  ? 'Configure valid HIGGSFIELD_API_KEY in server environment.'
+                  : 'Inspect FaceSwap scene provider/model/workflow settings and provider response.'
+            }
+          );
+        } catch {}
 
-    return res.status(derivedCode === 'MISSING_HIGGSFIELD_API_KEY' ? 503 : 502).json({
-      error: errMsg,
-      code: derivedCode,
-      stage: 'provider_submit',
-      refunded: refundOutcome.refunded,
-      refundStatus: refundOutcome.refundStatus,
-      generationId: genId,
-      generation: refundOutcome.generation,
-      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
-    });
-  }
-
-  // 8. Persist provider job tracking durably in Firestore (default)
-  const generation =
-    (await prodDb.updateGenerationAsync(genId, {
-      providerRequestId: submittedJob.requestId,
-      providerStatusUrl: submittedJob.statusUrl,
-      providerEndpoint: submittedJob.endpoint,
-      providerSubmittedAt: nowIso,
-      providerStatus: submittedJob.providerStatus
-    }).catch(() => null)) || initialGeneration;
-
-  let finalGeneration = generation;
-  if (submittedJob.immediateVideoUrl) {
-    try {
-      finalGeneration = (await finalizeFaceSwapGeneration(generation, submittedJob.immediateVideoUrl)) || generation;
-    } catch (immErr: any) {
-      console.warn('[FaceSwap Immediate Finalize Note]: Will finalize cleanly on status poll:', immErr?.message || immErr);
+        const refundOutcome = await attemptDurableGenerationRefund({
+          genId: partGen.id,
+          userId: user.id,
+          creditCost: partGen.creditCost,
+          reason: partCount > 1
+            ? `Refund: Part ${seg.partIndex}/${partCount} Face Video Submission Failed`
+            : `Refund: Failed Face Video Submission (${faceSwapQuote.billableDurationSeconds}s)`,
+          errorMsg: errMsg,
+          shouldRefund: true
+        });
+        const failedPartGen = refundOutcome.generation || partGen;
+        await cleanupTempInputMediaIfGroupTerminal(failedPartGen);
+        responseParts.push(failedPartGen);
+        if (partCount === 1) {
+          lastSingleSubmitError = { errMsg, derivedCode, refundOutcome };
+        }
+      }
     }
   }
 
+  if (partCount === 1 && lastSingleSubmitError) {
+    return res.status(lastSingleSubmitError.derivedCode === 'MISSING_HIGGSFIELD_API_KEY' ? 503 : 502).json({
+      error: lastSingleSubmitError.errMsg,
+      code: lastSingleSubmitError.derivedCode,
+      stage: 'provider_submit',
+      refunded: lastSingleSubmitError.refundOutcome.refunded,
+      refundStatus: lastSingleSubmitError.refundOutcome.refundStatus,
+      generationId: partGenIds[0],
+      generation: responseParts[0],
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+    });
+  }
+
   return res.json({
-    generation: finalGeneration,
+    generation: responseParts[0],
+    generations: responseParts,
+    partGroupId: partCount > 1 ? batchGroupId : undefined,
+    partCount,
     requiredCredits,
-    durationSeconds: billableOutputDuration,
-    sourceVideoDurationSeconds: clampedSourceDuration,
-    billableDurationSeconds: totalBillableDuration,
+    durationSeconds: faceSwapQuote.requestedOutputDurationSeconds,
+    sourceVideoDurationSeconds: faceSwapQuote.sourceVideoDurationSeconds,
+    billableDurationSeconds: faceSwapQuote.billableDurationSeconds,
+    quote: faceSwapQuote,
     remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
   });
 });
+
+/**
+ * Deletes temporary private R2 trimmed input files ONLY after every generation in a part group
+ * has reached a terminal state (completed | failed). Never deletes while submission_unknown or processing exists.
+ */
+async function cleanupTempInputMediaIfGroupTerminal(gen: Generation): Promise<void> {
+  const fileIds = Array.isArray(gen.tempInputMediaFileIds) ? gen.tempInputMediaFileIds.filter(Boolean) : [];
+  if (fileIds.length === 0) return;
+  try {
+    if (gen.partGroupId) {
+      const siblings = await prodDb.getGenerationsByPartGroup(gen.userId, gen.partGroupId);
+      const anyNonTerminal = siblings.some((s) => s.status !== 'completed' && s.status !== 'failed');
+      if (anyNonTerminal) {
+        return;
+      }
+    } else if (gen.status !== 'completed' && gen.status !== 'failed') {
+      return;
+    }
+
+    for (const fid of fileIds) {
+      try {
+        await mediaStorage.deleteMedia(fid);
+      } catch (delErr: any) {
+        console.warn(`[Temp Media Cleanup Note] (${fid}):`, delErr?.message || delErr);
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Group Temp Cleanup Note]:', err?.message || err);
+  }
+}
 
 async function finalizeFaceSwapGeneration(
   gen: Generation,
@@ -8893,10 +10127,12 @@ async function finalizeFaceSwapGeneration(
       errorMsg: errText,
       shouldRefund: currentGen.creditCost > 0
     });
-    return refundOutcome.generation;
+    const failedGen = refundOutcome.generation;
+    if (failedGen) await cleanupTempInputMediaIfGroupTerminal(failedGen);
+    return failedGen;
   }
 
-  // Probe actual output video duration & reconcile exact dual-duration billing
+  // Probe actual output video duration & reconcile exact model-specific billing
   let actualOutputDuration: number | undefined;
   try {
     actualOutputDuration = await videoTrimmer.probeDuration(stored.publicUrl, { ownerUserId: currentGen.userId });
@@ -8904,10 +10140,13 @@ async function finalizeFaceSwapGeneration(
     console.warn('[FaceSwap Duration Probe Note]:', probeErr?.message || probeErr);
   }
 
-  const clampedSourceDuration = currentGen.sourceVideoDurationSeconds || 4;
-  const requestedOutput = currentGen.requestedOutputDurationSeconds || currentGen.durationSeconds || 4;
+  const modelEntry = getRegisteredModelEntry(currentGen.model || 'hf_mult_motion_control_flash');
+  const clampedSourceDuration = currentGen.sourceVideoDurationSeconds || 7;
+  const requestedOutput = currentGen.requestedOutputDurationSeconds || currentGen.durationSeconds || 7;
   const measuredOutputRounded = actualOutputDuration !== undefined ? Math.ceil(actualOutputDuration) : requestedOutput;
-  const actualBillableSeconds = Number((clampedSourceDuration + measuredOutputRounded).toFixed(2));
+  const actualBillableSeconds = modelEntry?.billsSourceVideo === false
+    ? measuredOutputRounded
+    : Number((Math.min(15, clampedSourceDuration) + measuredOutputRounded).toFixed(2));
   const sceneResolution = (currentGen.resolution || '480p') as '480p' | '720p' | '1080p';
   const costMeasurement = measureActualProviderCostUsd({
     modelId: currentGen.model,
@@ -8933,6 +10172,7 @@ async function finalizeFaceSwapGeneration(
     status: 'completed',
     chargeStatus: currentGen.creditCost > 0 ? 'finalized' : 'admin_free',
     providerStatus: 'completed',
+    submissionState: 'SUBMITTED',
     resultMediaUrl: stored.publicUrl,
     actualOutputDurationSeconds: actualOutputDuration,
     actualBillableDurationSeconds: actualBillableSeconds,
@@ -8966,13 +10206,17 @@ async function finalizeFaceSwapGeneration(
     }
   }
 
+  if (finalizedGen) {
+    await cleanupTempInputMediaIfGroupTerminal(finalizedGen);
+  }
+
   return finalizedGen;
 }
 
 /**
  * Advances an active Higgsfield provider generation safely under Cloud Run Request-Based Billing:
  * - Acquires a Firestore transaction Atomic Poll Lease across multi-instance deployments.
- * - NEVER fails or refunds an active provider job just because 5 minutes elapsed.
+ * - NEVER touches 'submission_unknown' jobs blindly or times out queued provider jobs.
  * - Triggers Exact-Once Refund ONLY on verified provider terminal failure or verified expiry (404/410).
  */
 async function advanceGenerationIfNeeded(
@@ -8991,18 +10235,20 @@ async function advanceGenerationIfNeeded(
         `Recovery Refund: Failed generation (${gen.templateTitle})`,
         gen.id
       );
-      return (
+      const recovered =
         (await prodDb.updateGenerationAsync(gen.id, {
           refundStatus: 'refunded',
           refundError: ''
-        })) || (await prodDb.getGenerationAuthoritative(gen.id))
-      );
+        })) || (await prodDb.getGenerationAuthoritative(gen.id));
+      if (recovered) await cleanupTempInputMediaIfGroupTerminal(recovered);
+      return recovered;
     } catch (recoveryErr: any) {
       console.warn(`[Refund Recovery Note] (${gen.id}):`, recoveryErr?.message || recoveryErr);
       return gen;
     }
   }
 
+  // Explicitly leave 'submission_unknown' jobs untouched until Admin/provider reconciliation
   if (gen.status !== 'processing' || Boolean(gen.resultMediaUrl)) {
     return gen;
   }
@@ -9049,10 +10295,11 @@ async function advanceGenerationIfNeeded(
           providerStatus: check.providerStatus,
           shouldRefund: leasedGen.creditCost > 0
         });
-        return refundOutcome.generation || (await prodDb.getGenerationAuthoritative(genId));
+        const finalFailed = refundOutcome.generation || (await prodDb.getGenerationAuthoritative(genId));
+        if (finalFailed) await cleanupTempInputMediaIfGroupTerminal(finalFailed);
+        return finalFailed;
       }
 
-      // Still pending/queued/in_progress on provider: keep processing cleanly, NEVER timeout at 5m!
       return await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
         providerStatus: check.providerStatus
       });
@@ -9065,7 +10312,7 @@ async function advanceGenerationIfNeeded(
           error: msg,
           refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
         });
-        await attemptDurableGenerationRefund({
+        const secRefund = await attemptDurableGenerationRefund({
           genId,
           userId: leasedGen.userId,
           creditCost: leasedGen.creditCost,
@@ -9073,6 +10320,7 @@ async function advanceGenerationIfNeeded(
           errorMsg: msg,
           shouldRefund: leasedGen.creditCost > 0
         });
+        if (secRefund.generation) await cleanupTempInputMediaIfGroupTerminal(secRefund.generation);
       } else {
         await prodDb.releaseGenerationPollLease(genId, leaseOwner);
       }
@@ -9084,10 +10332,16 @@ async function advanceGenerationIfNeeded(
   const elapsedMs = Date.now() - new Date(gen.createdAt).getTime();
   if (elapsedMs > 5 * 60 * 1000) {
     const freshGen = await prodDb.getGenerationAuthoritative(genId);
-    if (freshGen && freshGen.status === 'processing' && !freshGen.resultMediaUrl && !freshGen.providerRequestId && !freshGen.providerStatusUrl) {
+    if (
+      freshGen &&
+      freshGen.status === 'processing' &&
+      !freshGen.resultMediaUrl &&
+      !freshGen.providerRequestId &&
+      !freshGen.providerStatusUrl
+    ) {
       console.warn(`[Generation Timeout] Orphan generation ${genId} stuck > 5m without provider job handle. Marking failed with Exact-Once Refund.`);
       const timeoutMsg = 'The generation timed out before reaching the provider queue. Credits have been automatically refunded.';
-      await attemptDurableGenerationRefund({
+      const timeoutRefund = await attemptDurableGenerationRefund({
         genId,
         userId: freshGen.userId,
         creditCost: freshGen.creditCost,
@@ -9095,10 +10349,108 @@ async function advanceGenerationIfNeeded(
         errorMsg: timeoutMsg,
         shouldRefund: freshGen.creditCost > 0
       });
+      if (timeoutRefund.generation) await cleanupTempInputMediaIfGroupTerminal(timeoutRefund.generation);
     }
   }
   return await prodDb.getGenerationAuthoritative(genId);
 }
+
+// Admin List & Reconciliation for Uncertain Provider Submissions ('submission_unknown')
+app.get('/api/admin/generations/submission-unknown', requireAdmin, async (_req, res) => {
+  try {
+    const items = await prodDb.getSubmissionUnknownGenerationsAuthoritative();
+    return res.json({ success: true, items, total: items.length });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load submission_unknown generations' });
+  }
+});
+
+app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const { id } = req.params;
+    const { action, providerRequestId, providerStatusUrl, providerCancelUrl, resultVideoUrl, note } = req.body || {};
+
+    const gen = await prodDb.getGenerationAuthoritative(id);
+    if (!gen) {
+      return res.status(404).json({ error: 'Generation record not found', code: 'NOT_FOUND' });
+    }
+    if (gen.status !== 'submission_unknown' && gen.submissionState !== 'SUBMISSION_UNKNOWN') {
+      return res.status(400).json({
+        error: `Generation '${id}' is in state '${gen.status}', not 'submission_unknown'.`,
+        code: 'INVALID_GENERATION_STATE'
+      });
+    }
+
+    if (action === 'attach_provider_job') {
+      if (!providerRequestId && !providerStatusUrl) {
+        return res.status(400).json({
+          error: 'providerRequestId or providerStatusUrl is required to attach provider job.',
+          code: 'MISSING_PROVIDER_HANDLE'
+        });
+      }
+      const updated = await prodDb.updateGenerationAsync(id, {
+        status: 'processing',
+        submissionState: 'SUBMITTED',
+        providerStatus: 'queued',
+        ...(providerRequestId ? { providerRequestId: String(providerRequestId).trim() } : {}),
+        ...(providerStatusUrl ? { providerStatusUrl: String(providerStatusUrl).trim() } : {}),
+        ...(providerCancelUrl ? { providerCancelUrl: String(providerCancelUrl).trim() } : {}),
+        error: note ? String(note).trim() : undefined
+      });
+      return res.json({ success: true, generation: updated });
+    }
+
+    if (action === 'completed') {
+      if (resultVideoUrl && typeof resultVideoUrl === 'string' && resultVideoUrl.trim()) {
+        const finalized = await finalizeFaceSwapGeneration(gen, resultVideoUrl.trim());
+        return res.json({ success: true, generation: finalized });
+      }
+      const completed = await prodDb.updateGenerationAsync(id, {
+        status: 'completed',
+        submissionState: 'SUBMITTED',
+        chargeStatus: gen.creditCost > 0 ? 'finalized' : 'admin_free',
+        providerStatus: 'completed',
+        completedAt: new Date().toISOString(),
+        error: note ? String(note).trim() : undefined
+      });
+      if (completed) await cleanupTempInputMediaIfGroupTerminal(completed);
+      return res.json({ success: true, generation: completed });
+    }
+
+    if (action === 'failed_uncharged') {
+      const errText =
+        (typeof note === 'string' && note.trim()) ||
+        `Verified uncharged by Admin (${adminUser?.email || 'admin'}) after uncertain submission timeout.`;
+      const refundOutcome = await attemptDurableGenerationRefund({
+        genId: id,
+        userId: gen.userId,
+        creditCost: gen.creditCost,
+        reason: `Refund: Reconciled uncharged submission (${gen.templateTitle})`,
+        errorMsg: errText,
+        providerStatus: 'failed_uncharged',
+        shouldRefund: gen.creditCost > 0
+      });
+      const finalized = await prodDb.updateGenerationAsync(id, {
+        submissionState: 'RECONCILED_FAILED'
+      }).catch(() => refundOutcome.generation);
+      if (finalized) await cleanupTempInputMediaIfGroupTerminal(finalized);
+      return res.json({
+        success: true,
+        refunded: refundOutcome.refunded,
+        refundStatus: refundOutcome.refundStatus,
+        generation: finalized || refundOutcome.generation
+      });
+    }
+
+    return res.status(400).json({
+      error: "Invalid reconcile action. Use 'attach_provider_job', 'completed', or 'failed_uncharged'.",
+      code: 'INVALID_RECONCILE_ACTION'
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to reconcile uncertain submission' });
+  }
+});
 
 // User Generations History (My Creations) with Firestore Recovery & Active Provider Polling
 app.get('/api/generations', requireAuth, async (req, res) => {

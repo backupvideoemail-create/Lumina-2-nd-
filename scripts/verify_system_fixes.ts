@@ -5107,6 +5107,150 @@ async function runSystemVerification() {
     if (fs50.existsSync(dbFile50)) fs50.unlinkSync(dbFile50);
   }
 
+  // =========================================================================
+  // SUITE 51: Luxury Glow System (3 Levels), 8 Help Contexts, Strict Payment Exclusion & Case A/B/C Tutorials
+  // =========================================================================
+  console.log('\n--- SUITE 51: Luxury Glow UI, 8 Help Contexts, Case A/B/C Tutorials & Auto Operation Routing ---');
+
+  const fs51 = await import('fs');
+  const path51 = await import('path');
+  const readSrc51 = (rel: string) => fs51.readFileSync(path51.resolve(process.cwd(), rel), 'utf8');
+
+  const css51 = readSrc51('src/index.css');
+  const app51 = readSrc51('src/App.tsx');
+  const helpModal51 = readSrc51('src/components/FaceSwapHelpModal.tsx');
+  const featured51 = readSrc51('src/components/FaceSwapFeaturedCard.tsx');
+  const gallery51 = readSrc51('src/components/FaceSwapSceneGallery.tsx');
+  const card51 = readSrc51('src/components/TemplateCard.tsx');
+  const fsModal51 = readSrc51('src/components/FaceSwapModal.tsx');
+  const tplDetail51 = readSrc51('src/components/TemplateDetailModal.tsx');
+  const profile51 = readSrc51('src/views/ProfileView.tsx');
+  const home51 = readSrc51('src/views/HomeView.tsx');
+  const templatesView51 = readSrc51('src/views/TemplatesView.tsx');
+  const plans51 = readSrc51('src/components/PlansModal.tsx');
+  const topup51 = readSrc51('src/components/TopUpModal.tsx');
+  const insuff51 = readSrc51('src/components/InsufficientCreditsModal.tsx');
+  const tplMgr51 = readSrc51('src/components/TemplateManagerModal.tsx');
+  const adminDash51 = readSrc51('src/components/AdminDashboardModal.tsx');
+
+  // 51.1 CSS 3-Level Luxury Glow Tokens & Reduced Motion
+  assert(
+    css51.includes('@property --luxury-angle') &&
+      css51.includes('@keyframes luxuryBorderSpin') &&
+      css51.includes('.luxury-cta-primary') &&
+      css51.includes('.luxury-cta-disabled') &&
+      css51.includes('.luxury-sheen') &&
+      css51.includes('.luxury-irid-thin') &&
+      css51.includes('.luxury-irid-thin-selected') &&
+      css51.includes('.luxury-surface-card') &&
+      css51.includes('.luxury-input-focus') &&
+      css51.includes('@media (prefers-reduced-motion: reduce)'),
+    '51.1 src/index.css implements complete 3-level Black+Gold+Iridescent luxury CSS system with reduced-motion fallback'
+  );
+
+  // 51.2 Customer UI Components Level 1/2/3 & 44px Touch Targets
+  assert(
+    tplDetail51.includes('luxury-cta-primary') &&
+      tplDetail51.includes('luxury-cta-disabled') &&
+      tplDetail51.includes('luxury-sheen') &&
+      fsModal51.includes('luxury-cta-primary') &&
+      fsModal51.includes('luxury-cta-disabled') &&
+      fsModal51.includes('luxury-sheen') &&
+      featured51.includes('luxury-irid-thin') &&
+      featured51.includes('luxury-cta-primary') &&
+      gallery51.includes('luxury-irid-thin-selected') &&
+      gallery51.includes('faceswap-card-selected-glow') &&
+      gallery51.includes('min-h-[44px]') &&
+      card51.includes('luxury-irid-thin') &&
+      card51.includes('luxury-surface-card') &&
+      profile51.includes('luxury-irid-thin') &&
+      home51.includes('luxury-input-focus') &&
+      templatesView51.includes('luxury-input-focus'),
+    '51.2 Customer cards, primary CTAs, disabled CTAs, search inputs & balance card enforce 3-level luxury hierarchy and >=44px touch targets'
+  );
+
+  // 51.3 All 8 Help Contexts Present + Strict Payment Exclusion + Global Help Modal Mount
+  const paymentModalsCombined51 = `${plans51}\n${topup51}\n${insuff51}`;
+  assert(
+    app51.includes('<FaceSwapHelpModal') &&
+      app51.includes('faceSwapHelpPlacement') &&
+      tplDetail51.includes("'photo_generation'") &&
+      tplDetail51.includes("'video_generation'") &&
+      featured51.includes('placement="faceswap_studio"') &&
+      fsModal51.includes('placement="faceswap_studio"') &&
+      tplDetail51.includes('placement="template_detail_help"') &&
+      fsModal51.includes('placement="faceswap_create_own"') &&
+      tplDetail51.includes('placement="faceswap_create_own"') &&
+      fsModal51.includes('placement="faceswap_reference_photos"') &&
+      tplDetail51.includes('placement="faceswap_reference_photos"') &&
+      profile51.includes('placement="profile_support"') &&
+      !paymentModalsCombined51.includes('HowItWorksControls') &&
+      !paymentModalsCombined51.includes('WatchVideoButton') &&
+      !paymentModalsCombined51.includes('TutorialPlayerModal') &&
+      !paymentModalsCombined51.includes('openFaceSwapHelp') &&
+      !paymentModalsCombined51.includes('How It Works'),
+    '51.3 All 8 Help & Play contexts wired end-to-end with strict ZERO help buttons on payment/plan/top-up modals'
+  );
+
+  // 51.4 Bilingual Help Modal Case A/B/C & Admin UI Verification
+  assert(
+    helpModal51.includes("useState<'hi' | 'en'>('hi')") &&
+      helpModal51.includes('HowItWorksControls') &&
+      helpModal51.includes('TutorialPlayerModal') &&
+      !helpModal51.includes('autoPlay') &&
+      helpModal51.includes('photo_generation') &&
+      helpModal51.includes('video_generation') &&
+      helpModal51.includes('faceswap_studio') &&
+      helpModal51.includes('template_detail_help') &&
+      helpModal51.includes('faceswap_create_own') &&
+      helpModal51.includes('faceswap_reference_photos') &&
+      helpModal51.includes('profile_support') &&
+      tplMgr51.includes('AUTO (RECOMMENDED)') &&
+      tplMgr51.includes('handleSaveTutorialGuide') &&
+      adminDash51.includes('SUBMISSION_UNKNOWN'),
+    '51.4 FaceSwapHelpModal enforces Case A/B/C rules with default Hindi & zero autoPlay; Admin Auto Routing & Reconciliation UI verified'
+  );
+
+  // 51.5 Runtime Database Persistence for 7-Placement Bilingual Guides + Operation Auto-Recommendation
+  const dbFile51 = path51.join(process.cwd(), '.data', `suite51_${Date.now()}.json`);
+  const db51 = new ProductionDatabase(dbFile51);
+  try {
+    await db51.updateTutorialGuideAuthoritative('photo_generation', {
+      titleHi: 'कस्टम हिंदी फोटो गाइड',
+      titleEn: 'Custom English Photo Guide',
+      guideTextHi: 'चेहरे की साफ फोटो चुनें।',
+      guideTextEn: 'Choose a clear portrait.'
+    });
+    await db51.addTutorialItemAuthoritative({
+      id: 'tut_51_photo_1',
+      placement: 'photo_generation',
+      title: 'Photo Tutorial Clip 1',
+      videoUrl: 'https://media.example.com/photo_tut.mp4',
+      isPublished: true,
+      order: 0,
+      storageProvider: 'cloudflare_r2'
+    });
+    const db51Reloaded = new ProductionDatabase(dbFile51);
+    const guides51 = db51Reloaded.getTutorialGuidesByPlacement();
+    const videos51 = db51Reloaded.getTutorialsByPlacement();
+
+    const { recommendModelForOperation } = await import('../src/services/pricing/pricingService.ts');
+    const motionRec51 = recommendModelForOperation({ operation: 'MOTION_TRANSFER', templateType: 'video' });
+    const photoRec51 = recommendModelForOperation({ operation: 'PHOTO_GENERATION', templateType: 'photo' });
+
+    assert(
+      guides51.photo_generation?.titleHi === 'कस्टम हिंदी फोटो गाइड' &&
+        guides51.photo_generation?.guideTextEn === 'Choose a clear portrait.' &&
+        videos51.photo_generation?.length === 1 &&
+        videos51.photo_generation?.[0]?.id === 'tut_51_photo_1' &&
+        motionRec51.recommendedModelId === 'hf_mult_motion_control_flash' &&
+        photoRec51.recommendedModelId === 'gemini-2.5-flash-image',
+      '51.5 Runtime bilingual guide & clip persistence across reload and cheapest operation auto-routing verified'
+    );
+  } finally {
+    if (fs51.existsSync(dbFile51)) fs51.unlinkSync(dbFile51);
+  }
+
   console.log('\n====================================================');
   console.log(`SYSTEM VERIFICATION SUMMARY: ${passed} PASSED, ${failed} FAILED`);
   console.log('====================================================');

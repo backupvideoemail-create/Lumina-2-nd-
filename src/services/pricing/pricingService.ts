@@ -161,7 +161,7 @@ export const MODEL_ALIAS_MAP: Record<string, string> = {
   'aesthetic-v2': 'gemini-3.1-flash-image',
   'monochrome-pro': 'gemini-3.1-flash-image',
   'higgsfield/genjutsu-light/motion-transfer/v1.0': 'hf_mult_motion_control_flash',
-  'higgsfield/genjutsu/motion-transfer/v1.0': 'hf_mult_motion_control_flash',
+  'higgsfield/genjutsu/motion-transfer/v1.0': 'hf_genjutsu_motion_transfer_standard',
   'higgsfield/genjutsu-light/object-swap/v1.0': 'hf_mult_replace_object_flash'
 };
 
@@ -325,7 +325,7 @@ const GEMINI_PHOTO_WORKFLOW_SPECS: WorkflowCapabilitySpec[] = [
 export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
   'hf_mult_motion_control_flash': {
     modelId: 'hf_mult_motion_control_flash',
-    modelLabel: 'Motion Control Flash (genjutsu-light/motion-transfer/v1.0)',
+    modelLabel: 'Genjutsu Light Motion Transfer (genjutsu-light/motion-transfer/v1.0 · 4–15s)',
     engine: 'AI_GENERATION',
     provider: 'higgsfield',
     providerLabel: 'Higgsfield AI (Genjutsu Light)',
@@ -361,15 +361,67 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     ],
     billingUnit: 'per_second',
     resolutionTariffs: {
-      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.05, openApiDocPricePerSecondUsd: 0.0739, supportStatus: 'UNKNOWN', renderingTestStatus: 'NOT_TESTED' },
-      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.10, openApiDocPricePerSecondUsd: 0.1471, supportStatus: 'UNKNOWN', renderingTestStatus: 'NOT_TESTED' },
-      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.20, openApiDocPricePerSecondUsd: 0.2936, supportStatus: 'UNKNOWN', renderingTestStatus: 'NOT_TESTED' }
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.0739, openApiDocPricePerSecondUsd: 0.0739, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.1471, openApiDocPricePerSecondUsd: 0.1471, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.2936, openApiDocPricePerSecondUsd: 0.2936, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
     },
     appDefaultResolution: '480p',
     minDurationSeconds: 4,
-    maxDurationSeconds: 4,
-    appDefaultDurationSeconds: 4,
+    maxDurationSeconds: 15,
+    appDefaultDurationSeconds: 7,
     billsSourceVideo: true,
+    endpointVerificationStatus: 'PENDING_QUOTE',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_second_pending_account_quote',
+    isFaceSwapCapable: true
+  },
+  'hf_genjutsu_motion_transfer_standard': {
+    modelId: 'hf_genjutsu_motion_transfer_standard',
+    modelLabel: 'Standard Genjutsu Motion Transfer (genjutsu/motion-transfer/v1.0 · 4–30s)',
+    engine: 'AI_GENERATION',
+    provider: 'higgsfield',
+    providerLabel: 'Higgsfield AI (Standard Genjutsu)',
+    adapterId: 'faceSwapAdapter',
+    adapterLabel: 'Higgsfield Genjutsu Motion & Swap Adapter',
+    workflow: 'MOTION_TRANSFER',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'MOTION_TRANSFER',
+        workflowLabel: 'Motion Transfer Continuous <= 30s (MOTION_TRANSFER)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'instruction_rerender',
+        iterativeEditMode: 'video_instruction_rerender',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: ['TEMPLATE_DRIVING_VIDEO'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+      },
+      {
+        workflow: 'VIDEO_FACE_REPLACEMENT',
+        workflowLabel: 'Video Face Replacement Continuous <= 30s (VIDEO_FACE_REPLACEMENT)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'instruction_rerender',
+        iterativeEditMode: 'video_instruction_rerender',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: ['TEMPLATE_DRIVING_VIDEO'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'CUSTOMER_SOURCE_PHOTO_PERSON_A', 'CUSTOMER_SOURCE_PHOTO_PERSON_B']
+      }
+    ],
+    billingUnit: 'per_second',
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.318, openApiDocPricePerSecondUsd: 0.318, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.681, openApiDocPricePerSecondUsd: 0.681, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, openApiDocPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    appDefaultResolution: '480p',
+    minDurationSeconds: 4,
+    maxDurationSeconds: 30,
+    appDefaultDurationSeconds: 7,
+    billsSourceVideo: false,
     endpointVerificationStatus: 'PENDING_QUOTE',
     generationTestStatus: 'NOT_TESTED',
     quoteVerificationMode: 'per_second_pending_account_quote',
@@ -401,14 +453,14 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     ],
     billingUnit: 'per_second',
     resolutionTariffs: {
-      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.05, openApiDocPricePerSecondUsd: 0.0739, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
-      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.10, openApiDocPricePerSecondUsd: 0.1471, supportStatus: 'UNKNOWN', renderingTestStatus: 'NOT_TESTED' },
-      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.20, openApiDocPricePerSecondUsd: 0.2936, supportStatus: 'UNKNOWN', renderingTestStatus: 'NOT_TESTED' }
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.0739, openApiDocPricePerSecondUsd: 0.0739, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.1471, openApiDocPricePerSecondUsd: 0.1471, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.2936, openApiDocPricePerSecondUsd: 0.2936, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
     },
     appDefaultResolution: '720p',
     minDurationSeconds: 4,
-    maxDurationSeconds: 4,
-    appDefaultDurationSeconds: 4,
+    maxDurationSeconds: 15,
+    appDefaultDurationSeconds: 7,
     billsSourceVideo: true,
     endpointVerificationStatus: 'PENDING_QUOTE',
     generationTestStatus: 'NOT_TESTED',
@@ -1247,8 +1299,22 @@ export function getAuthoritativeFxForCustomerPricing(): {
  * Fails closed with PENDING_QUOTE if resolution support or billing rules are UNKNOWN
  * (when allowPublishedListPriceFallback is false).
  */
-export function getConfiguredHiggsfieldAccountRateOverride(res: '480p' | '720p' | '1080p'): number | undefined {
+export function getConfiguredHiggsfieldAccountRateOverride(
+  res: '480p' | '720p' | '1080p',
+  modelId?: string
+): number | undefined {
   if (typeof process === 'undefined' || process.env?.HIGGSFIELD_BILLING_VERIFIED !== 'true') return undefined;
+  const canonical = modelId ? resolveCanonicalModelId(modelId) : '';
+  if (canonical === 'hf_genjutsu_motion_transfer_standard') {
+    const stdRaw =
+      res === '480p'
+        ? process.env?.HIGGSFIELD_STANDARD_VERIFIED_RATE_480P_USD
+        : res === '720p'
+        ? process.env?.HIGGSFIELD_STANDARD_VERIFIED_RATE_720P_USD
+        : process.env?.HIGGSFIELD_STANDARD_VERIFIED_RATE_1080P_USD;
+    const stdParsed = Number(stdRaw);
+    return Number.isFinite(stdParsed) && stdParsed > 0 ? stdParsed : undefined;
+  }
   const raw =
     res === '480p'
       ? process.env?.HIGGSFIELD_VERIFIED_RATE_480P_USD
@@ -1399,7 +1465,7 @@ export function calculateEstimatedProviderCostUsd(params: {
   // Account rate lookup uses module-level getConfiguredHiggsfieldAccountRateOverride helper
 
   const configuredAccountRate =
-    entry.provider === 'higgsfield' ? getConfiguredHiggsfieldAccountRateOverride(params.resolution) : undefined;
+    entry.provider === 'higgsfield' ? getConfiguredHiggsfieldAccountRateOverride(params.resolution, entry.modelId) : undefined;
   const effectiveAccountRate =
     configuredAccountRate !== undefined
       ? configuredAccountRate
@@ -1592,8 +1658,8 @@ export function calculateCustomerTemplateQuote(params: {
 
 /**
  * Authoritative FaceSwap quote calculator:
- * Enforces verified duration limits (default/max 4s per current Genjutsu Light listing)
- * and dual-duration billing: Math.min(sourceDuration, 15) + Math.ceil(outputDuration).
+ * Defaults to 7s (within 4-15s Genjutsu Light / 4-30s Standard Genjutsu) unless explicit duration requested.
+ * Dual-duration billing applies when entry.billsSourceVideo === true: Math.min(sourceDuration, 15) + Math.ceil(outputDuration).
  */
 export function calculateAuthoritativeFaceSwapQuote(params: {
   modelId?: string;
@@ -1618,33 +1684,44 @@ export function calculateAuthoritativeFaceSwapQuote(params: {
   const resolvedModel = resolveCanonicalModelId(params.modelId || 'hf_mult_motion_control_flash');
   const entry = getRegisteredModelEntry(resolvedModel);
   const minDur = entry?.minDurationSeconds ?? 4;
-  const maxDur = entry?.maxDurationSeconds ?? 4;
-  const roundedRequested = Math.ceil(Number(params.durationSeconds) || minDur);
+  const maxDur = entry?.maxDurationSeconds ?? 15;
+  const defaultDur = entry?.appDefaultDurationSeconds ?? 7;
+  const roundedRequested = Math.ceil(Number(params.durationSeconds) || defaultDur);
   const clampedDuration = Math.max(minDur, Math.min(maxDur, roundedRequested));
   const resolvedRes = params.resolution || entry?.appDefaultResolution || '480p';
   const clampedSourceDuration =
-    params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
-      ? Math.min(15, params.sourceVideoDurationSeconds)
-      : undefined;
+    entry?.billsSourceVideo === true
+      ? (params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
+          ? Math.min(15, params.sourceVideoDurationSeconds)
+          : Math.min(15, clampedDuration))
+      : (params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
+          ? params.sourceVideoDurationSeconds
+          : clampedDuration);
 
   const quote = calculateCustomerTemplateQuote({
     modelId: resolvedModel,
     type: 'video',
     resolution: resolvedRes,
     durationSeconds: clampedDuration,
-    sourceVideoDurationSeconds: clampedSourceDuration,
+    sourceVideoDurationSeconds: entry?.billsSourceVideo === true ? clampedSourceDuration : undefined,
     fxRateOverride: params.fxRateOverride
   });
 
   const tariff = entry?.resolutionTariffs[resolvedRes];
-  const verifiedOverride = entry?.provider === 'higgsfield' ? getConfiguredHiggsfieldAccountRateOverride(resolvedRes) : undefined;
+  const verifiedOverride =
+    entry?.provider === 'higgsfield'
+      ? getConfiguredHiggsfieldAccountRateOverride(resolvedRes, resolvedModel)
+      : undefined;
   const perSec = verifiedOverride ?? (tariff ? (tariff.accountQuotePerSecondUsd || tariff.publishedListPricePerSecondUsd) : null);
 
   return {
     status: quote.status,
     durationSeconds: clampedDuration,
     sourceDurationSeconds: clampedSourceDuration ?? null,
-    billableDurationSeconds: clampedSourceDuration !== undefined ? clampedSourceDuration + clampedDuration : null,
+    billableDurationSeconds:
+      entry?.billsSourceVideo === true
+        ? Number((clampedSourceDuration + clampedDuration).toFixed(3))
+        : clampedDuration,
     modelId: resolvedModel,
     resolution: resolvedRes,
     providerRatePerSecondUsd: perSec,
@@ -1656,21 +1733,714 @@ export function calculateAuthoritativeFaceSwapQuote(params: {
   };
 }
 
+export interface MultiPartSegment {
+  partIndex: number;
+  startSeconds: number;
+  endSeconds: number;
+  durationSeconds: number;
+}
+
+/**
+ * Single deterministic Multi-Part segment splitter (when selected range L = E - S > 15s):
+ * Greedy 15s chunks with tail rebalancing so final chunk is always >= 4s:
+ * 17s -> 13+4, 20s -> 15+5, 30s -> 15+15, 32s -> 15+13+4.
+ */
+export function computeMultiPartSegments(startSeconds: number, endSeconds: number): MultiPartSegment[] {
+  const cleanStart = Math.max(0, Number(startSeconds) || 0);
+  const cleanEnd = Math.max(cleanStart, Number(endSeconds) || 0);
+  const total = Number((cleanEnd - cleanStart).toFixed(3));
+  if (total <= 0) return [];
+  if (total <= 15) {
+    return [
+      {
+        partIndex: 1,
+        startSeconds: cleanStart,
+        endSeconds: cleanEnd,
+        durationSeconds: total
+      }
+    ];
+  }
+  const segments: MultiPartSegment[] = [];
+  let cursor = cleanStart;
+  let idx = 1;
+  while (Number((cleanEnd - cursor).toFixed(3)) > 15) {
+    const remaining = Number((cleanEnd - cursor).toFixed(3));
+    if (remaining >= 19) {
+      const segEnd = Number((cursor + 15).toFixed(3));
+      segments.push({
+        partIndex: idx++,
+        startSeconds: cursor,
+        endSeconds: segEnd,
+        durationSeconds: 15
+      });
+      cursor = segEnd;
+    } else {
+      const splitPoint = Number((cleanEnd - 4).toFixed(3));
+      segments.push({
+        partIndex: idx++,
+        startSeconds: cursor,
+        endSeconds: splitPoint,
+        durationSeconds: Number((splitPoint - cursor).toFixed(3))
+      });
+      cursor = splitPoint;
+    }
+  }
+  const finalRemaining = Number((cleanEnd - cursor).toFixed(3));
+  if (finalRemaining > 0.01) {
+    segments.push({
+      partIndex: idx++,
+      startSeconds: cursor,
+      endSeconds: cleanEnd,
+      durationSeconds: finalRemaining
+    });
+  }
+  return segments;
+}
+
+export interface MultiPartFaceSwapSegmentQuote {
+  partIndex: number;
+  startSeconds: number;
+  endSeconds: number;
+  sourceDurationSeconds: number;
+  requestedOutputDurationSeconds: number;
+  billableDurationSeconds: number;
+  estimatedProviderCostUsd: number;
+  estimatedCreditsWeight: number;
+}
+
+export interface MultiPartFaceSwapQuote {
+  status: 'QUOTED' | 'EVALUATION_ONLY' | 'FX_EXPIRED' | 'UNSUPPORTED' | 'UNCONFIGURED';
+  modelId: string;
+  resolution: '480p' | '720p';
+  routingMode: 'auto' | 'manual';
+  longVideoPreference: 'auto_multipart' | 'single_continuous';
+  isMultiPart: boolean;
+  partCount: number;
+  startSeconds: number;
+  endSeconds: number;
+  sourceVideoDurationSeconds: number;
+  requestedOutputDurationSeconds: number;
+  billableDurationSeconds: number;
+  segments: MultiPartFaceSwapSegmentQuote[];
+  providerRatePerSecondUsd: number | null;
+  costUsd: number | null;
+  usdToInrRate: number | null;
+  credits: number;
+  quoteBasis?: 'ACCOUNT_QUOTE' | 'PUBLISHED_LIST_PRICE';
+  billingBasisStatus: 'VERIFIED_ACCOUNT_BILLING' | 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE';
+  reason?: string;
+}
+
+/**
+ * Computes authoritative single-part or multi-part FaceSwap quote:
+ * - Default selection = 7s (or full clip when 4s <= source < 7s)
+ * - Auto-selects Genjutsu Light (4-15s) or Multi-Part (>15s), OR Standard Genjutsu (4-30s) when continuous long mode selected on AUTO/Create Own
+ * - Sums part USD costs BEFORE applying +40% markup strictly once
+ */
+export function calculateMultiPartFaceSwapQuote(params: {
+  routingMode?: 'auto' | 'manual';
+  pinnedModelId?: string;
+  workflow?: string;
+  resolution?: '480p' | '720p' | '1080p';
+  startSeconds?: number;
+  endSeconds?: number;
+  totalSourceDurationSeconds?: number;
+  longVideoPreference?: 'auto_multipart' | 'single_continuous';
+  fxRateOverride?: number;
+}): MultiPartFaceSwapQuote {
+  const routingMode: 'auto' | 'manual' = params.routingMode === 'manual' ? 'manual' : 'auto';
+  const longPref: 'auto_multipart' | 'single_continuous' =
+    params.longVideoPreference === 'single_continuous' ? 'single_continuous' : 'auto_multipart';
+
+  if (params.resolution === '1080p') {
+    return {
+      status: 'UNSUPPORTED',
+      modelId: resolveCanonicalModelId(params.pinnedModelId || 'hf_mult_motion_control_flash') || 'hf_mult_motion_control_flash',
+      resolution: '720p',
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: 0,
+      endSeconds: 0,
+      sourceVideoDurationSeconds: 0,
+      requestedOutputDurationSeconds: 0,
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: '1080p FaceSwap is out of scope; choose 480p or 720p.'
+    };
+  }
+
+  const workflowUpper = (params.workflow || 'MOTION_TRANSFER').trim().toUpperCase();
+  const isObjectSwap = workflowUpper === 'OBJECT_SWAP' || params.pinnedModelId === 'hf_mult_replace_object_flash';
+  const totalSrc =
+    params.totalSourceDurationSeconds && Number.isFinite(params.totalSourceDurationSeconds) && params.totalSourceDurationSeconds > 0
+      ? Number(params.totalSourceDurationSeconds)
+      : undefined;
+
+  let startSec = Math.max(0, Number(params.startSeconds) || 0);
+  if (totalSrc !== undefined && startSec > Math.max(0, totalSrc - 4)) {
+    startSec = Math.max(0, Number((totalSrc - 4).toFixed(3)));
+  }
+
+  // Default 7s selection (never silently expand to entire uploaded clip; clamp to clip length if clip < 7s)
+  const rawEnd =
+    params.endSeconds !== undefined && Number.isFinite(Number(params.endSeconds))
+      ? Number(params.endSeconds)
+      : totalSrc !== undefined
+      ? Math.min(totalSrc, startSec + 7)
+      : startSec + 7;
+  const maxEnd = totalSrc !== undefined ? totalSrc : rawEnd;
+  let endSec = Math.min(maxEnd, rawEnd);
+  if (endSec - startSec < 4 && totalSrc !== undefined && totalSrc >= 4) {
+    endSec = Math.min(totalSrc, startSec + 4);
+  }
+  const selectedSeconds = Number(Math.max(0, endSec - startSec).toFixed(3));
+
+  if (selectedSeconds < 3.8) {
+    return {
+      status: 'UNSUPPORTED',
+      modelId: resolveCanonicalModelId(params.pinnedModelId || 'hf_mult_motion_control_flash') || 'hf_mult_motion_control_flash',
+      resolution: params.resolution === '720p' ? '720p' : '480p',
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: `Selected clip range (${selectedSeconds.toFixed(1)}s) must be at least 4.0 seconds.`
+    };
+  }
+
+  // Model selection respecting AUTO vs MANUAL pinned boundary
+  let chosenModelId = resolveCanonicalModelId(params.pinnedModelId || '') || 'hf_mult_motion_control_flash';
+  if (routingMode === 'auto') {
+    if (isObjectSwap) {
+      chosenModelId = 'hf_mult_replace_object_flash';
+    } else if (selectedSeconds > 15 && longPref === 'single_continuous') {
+      chosenModelId = 'hf_genjutsu_motion_transfer_standard';
+    } else {
+      chosenModelId = 'hf_mult_motion_control_flash';
+    }
+  }
+
+  const entry = getRegisteredModelEntry(chosenModelId);
+  if (!entry) {
+    return {
+      status: 'UNCONFIGURED',
+      modelId: chosenModelId,
+      resolution: '480p',
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: `Model '${chosenModelId}' is not registered in MODEL_REGISTRY.`
+    };
+  }
+
+  const resolution: '480p' | '720p' =
+    params.resolution === '720p' || chosenModelId === 'hf_mult_replace_object_flash' ? '720p' : '480p';
+  const tariff = entry.resolutionTariffs[resolution];
+  if (!tariff || tariff.supportStatus === 'UNSUPPORTED') {
+    return {
+      status: 'UNSUPPORTED',
+      modelId: chosenModelId,
+      resolution,
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: `Resolution '${resolution}' is unsupported for model '${chosenModelId}'.`
+    };
+  }
+
+  const isContinuousStandard = chosenModelId === 'hf_genjutsu_motion_transfer_standard';
+  if (isContinuousStandard && selectedSeconds > (entry.maxDurationSeconds ?? 30)) {
+    return {
+      status: 'UNSUPPORTED',
+      modelId: chosenModelId,
+      resolution,
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: `Single continuous Standard Genjutsu supports up to ${entry.maxDurationSeconds ?? 30}s. Switch to Auto Multi-Part for >30s ranges.`
+    };
+  }
+  if (routingMode === 'manual' && !isContinuousStandard && selectedSeconds > (entry.maxDurationSeconds ?? 15)) {
+    return {
+      status: 'UNSUPPORTED',
+      modelId: chosenModelId,
+      resolution,
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: `Manual pinned model '${chosenModelId}' supports max ${entry.maxDurationSeconds ?? 15}s per run.`
+    };
+  }
+
+  const fxRes = params.fxRateOverride
+    ? { available: true, rate: params.fxRateOverride }
+    : getAuthoritativeFxForCustomerPricing();
+  if (!fxRes.available || !fxRes.rate) {
+    return {
+      status: 'FX_EXPIRED',
+      modelId: chosenModelId,
+      resolution,
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: !isContinuousStandard && selectedSeconds > 15,
+      partCount: !isContinuousStandard && selectedSeconds > 15 ? computeMultiPartSegments(startSec, endSec).length : 1,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: null,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: (fxRes as any).reason || 'Live USD/INR FX rate expired or unavailable.'
+    };
+  }
+
+  const verifiedOverride = getConfiguredHiggsfieldAccountRateOverride(resolution, chosenModelId);
+  const hasAccountQuote = Boolean((verifiedOverride && verifiedOverride > 0) || (tariff.accountQuotePerSecondUsd && tariff.accountQuotePerSecondUsd > 0));
+  const rate =
+    verifiedOverride ??
+    tariff.accountQuotePerSecondUsd ??
+    tariff.openApiDocPricePerSecondUsd ??
+    tariff.publishedListPricePerSecondUsd;
+
+  if (!rate || rate <= 0) {
+    return {
+      status: 'UNCONFIGURED',
+      modelId: chosenModelId,
+      resolution,
+      routingMode,
+      longVideoPreference: longPref,
+      isMultiPart: false,
+      partCount: 0,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      sourceVideoDurationSeconds: selectedSeconds,
+      requestedOutputDurationSeconds: Math.ceil(selectedSeconds),
+      billableDurationSeconds: 0,
+      segments: [],
+      providerRatePerSecondUsd: null,
+      costUsd: null,
+      usdToInrRate: fxRes.rate,
+      credits: 0,
+      billingBasisStatus: 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE',
+      reason: `Conservative USD/sec rate missing for ${chosenModelId} @ ${resolution}.`
+    };
+  }
+
+  const rawSegments: MultiPartSegment[] = isContinuousStandard
+    ? [{ partIndex: 1, startSeconds: startSec, endSeconds: endSec, durationSeconds: selectedSeconds }]
+    : computeMultiPartSegments(startSec, endSec);
+
+  let aggregateUsd = 0;
+  let totalBillableSec = 0;
+  let totalRequestedOutSec = 0;
+
+  const partQuotes: MultiPartFaceSwapSegmentQuote[] = rawSegments.map((seg) => {
+    const reqOut = Math.max(4, Math.ceil(seg.durationSeconds));
+    const billSec = entry.billsSourceVideo === true
+      ? Number((Math.min(15, seg.durationSeconds) + reqOut).toFixed(3))
+      : reqOut;
+    const partUsd = Number((billSec * rate).toFixed(4));
+    aggregateUsd += partUsd;
+    totalBillableSec += billSec;
+    totalRequestedOutSec += reqOut;
+    return {
+      partIndex: seg.partIndex,
+      startSeconds: seg.startSeconds,
+      endSeconds: seg.endSeconds,
+      sourceDurationSeconds: seg.durationSeconds,
+      requestedOutputDurationSeconds: reqOut,
+      billableDurationSeconds: billSec,
+      estimatedProviderCostUsd: partUsd,
+      estimatedCreditsWeight: 0
+    };
+  });
+
+  const cleanAggregateUsd = Number(aggregateUsd.toFixed(4));
+  // Single +40% markup applied strictly ONCE on Aggregate USD across all parts
+  const totalCredits = calculateEstimatedCustomerCredits(cleanAggregateUsd, fxRes.rate);
+
+  // Proportional per-part reservation credit weights summing strictly to totalCredits
+  let assignedSum = 0;
+  for (let i = 0; i < partQuotes.length; i++) {
+    if (i === partQuotes.length - 1) {
+      partQuotes[i].estimatedCreditsWeight = Math.max(1, totalCredits - assignedSum);
+    } else {
+      const share = cleanAggregateUsd > 0 ? partQuotes[i].estimatedProviderCostUsd / cleanAggregateUsd : 1 / partQuotes.length;
+      const w = Math.max(1, Math.round(totalCredits * share));
+      partQuotes[i].estimatedCreditsWeight = w;
+      assignedSum += w;
+    }
+  }
+
+  return {
+    status: 'QUOTED',
+    modelId: chosenModelId,
+    resolution,
+    routingMode,
+    longVideoPreference: longPref,
+    isMultiPart: rawSegments.length > 1,
+    partCount: rawSegments.length,
+    startSeconds: startSec,
+    endSeconds: endSec,
+    sourceVideoDurationSeconds: selectedSeconds,
+    requestedOutputDurationSeconds: totalRequestedOutSec,
+    billableDurationSeconds: Number(totalBillableSec.toFixed(3)),
+    segments: partQuotes,
+    providerRatePerSecondUsd: rate,
+    costUsd: cleanAggregateUsd,
+    usdToInrRate: fxRes.rate,
+    credits: totalCredits,
+    quoteBasis: hasAccountQuote ? 'ACCOUNT_QUOTE' : 'PUBLISHED_LIST_PRICE',
+    billingBasisStatus: hasAccountQuote ? 'VERIFIED_ACCOUNT_BILLING' : 'UNVERIFIED_CONSERVATIVE_LIST_ESTIMATE'
+  };
+}
+
+export type AdminTemplateOperation =
+  | 'MOTION_TRANSFER'
+  | 'VIDEO_FACE_REPLACEMENT'
+  | 'OBJECT_SWAP'
+  | 'PHOTO_GENERATION'
+  | 'PHOTO_EDIT'
+  | 'SMART_CANVAS';
+
+export interface CompatibleOperationModelOption {
+  modelId: string;
+  modelLabel: string;
+  provider: string;
+  adapterId: string;
+  engine: 'AI_GENERATION' | 'SMART_TEMPLATE';
+  supportedResolutions: Array<'480p' | '720p' | '1080p'>;
+  defaultResolution: '480p' | '720p' | '1080p';
+  defaultDurationSeconds: number;
+  maxDurationSeconds?: number;
+  indicativeUsd: number | null;
+  indicativeCredits: number | null;
+  quoteStatus: string;
+  isRecommended: boolean;
+}
+
+export interface AdminOperationRecommendation {
+  operation: AdminTemplateOperation;
+  templateType: 'photo' | 'video';
+  engine: 'AI_GENERATION' | 'SMART_TEMPLATE';
+  provider: string;
+  adapterId: string;
+  recommendedModelId: string;
+  modelLabel: string;
+  workflow: string;
+  defaultResolution: '480p' | '720p' | '1080p';
+  defaultDurationSeconds: number;
+  reason: string;
+  indicativeCredits: number | null;
+  indicativeUsd: number | null;
+  usdToInrRate: number | null;
+  indicativeQuoteStatus: string;
+  compatibleModels: CompatibleOperationModelOption[];
+}
+
+export function getCompatibleModelsForOperation(params: {
+  operation: string;
+  templateType?: 'photo' | 'video';
+  durationSeconds?: number;
+  resolution?: '480p' | '720p' | '1080p';
+  fxRateOverride?: number;
+}): CompatibleOperationModelOption[] {
+  const op = (params.operation || 'PHOTO_GENERATION').trim().toUpperCase();
+  const isSmartOp = op === 'SMART_CANVAS';
+  const inferredType: 'photo' | 'video' =
+    params.templateType ||
+    (op === 'MOTION_TRANSFER' || op === 'VIDEO_FACE_REPLACEMENT' || op === 'OBJECT_SWAP' ? 'video' : 'photo');
+
+  const matches: Array<{ entry: ModelRegistryEntry; scoreUsd: number }> = [];
+  for (const entry of Object.values(MODEL_REGISTRY)) {
+    if (entry.isEvaluationOnly) continue; // Never auto-recommend eval models
+    if (isSmartOp) {
+      if (entry.engine !== 'SMART_TEMPLATE') continue;
+      if (!entry.templateTypes.includes(inferredType)) continue;
+      matches.push({ entry, scoreUsd: 0 });
+      continue;
+    }
+    if (entry.engine !== 'AI_GENERATION') continue;
+    if (!entry.templateTypes.includes(inferredType)) continue;
+
+    const wfSet = new Set(entry.supportedWorkflows.map((w) => w.workflow.toUpperCase()));
+    wfSet.add(entry.workflow.toUpperCase());
+    if (!wfSet.has(op)) continue;
+
+    const capRes = resolveTemplateCapability({
+      type: inferredType,
+      engine: entry.engine,
+      provider: entry.provider,
+      adapter: entry.adapterId,
+      model: entry.modelId,
+      workflow: op
+    });
+    if (!capRes.generationSupported) continue;
+
+    const defRes = entry.appDefaultResolution || (inferredType === 'photo' ? '1080p' : '480p');
+    const dur = inferredType === 'photo' ? 1 : Math.ceil(Number(params.durationSeconds) || entry.appDefaultDurationSeconds || 7);
+    const est = calculateEstimatedProviderCostUsd({
+      modelId: entry.modelId,
+      resolution: defRes,
+      sourceVideoDurationSeconds: entry.billsSourceVideo === true ? Math.min(15, dur) : undefined,
+      requestedOutputDurationSeconds: dur,
+      allowPublishedListPriceFallback: true
+    });
+    const score = est.estimatedProviderCostUsd ?? 999999;
+    matches.push({ entry, scoreUsd: score });
+  }
+
+  matches.sort((a, b) => a.scoreUsd - b.scoreUsd);
+
+  return matches.map(({ entry }, idx) => {
+    const supportedRes = (Object.entries(entry.resolutionTariffs) as Array<['480p' | '720p' | '1080p', ResolutionTariff]>)
+      .filter(([, t]) => t.supportStatus === 'SUPPORTED')
+      .map(([r]) => r);
+    const defRes =
+      (params.resolution && supportedRes.includes(params.resolution) ? params.resolution : undefined) ||
+      entry.appDefaultResolution ||
+      supportedRes[0] ||
+      '480p';
+    const defDur = entry.billingUnit === 'per_image' ? 1 : Math.min(entry.maxDurationSeconds ?? 15, Math.max(entry.minDurationSeconds ?? 4, Number(params.durationSeconds) || entry.appDefaultDurationSeconds || 7));
+    let qStatus = 'QUOTED';
+    let qUsd: number | null = 0;
+    let qCredits: number | null = 10;
+
+    if (entry.engine === 'SMART_TEMPLATE') {
+      qUsd = 0;
+      qCredits = inferredType === 'video' ? 12 : 6;
+    } else if (entry.provider === 'higgsfield' && defRes !== '1080p') {
+      const mpQ = calculateMultiPartFaceSwapQuote({
+        routingMode: 'manual',
+        pinnedModelId: entry.modelId,
+        workflow: op,
+        resolution: defRes,
+        startSeconds: 0,
+        endSeconds: defDur,
+        fxRateOverride: params.fxRateOverride
+      });
+      qStatus = mpQ.status;
+      qUsd = mpQ.costUsd;
+      qCredits = mpQ.status === 'QUOTED' ? mpQ.credits : null;
+    } else {
+      const q = calculateCustomerTemplateQuote({
+        modelId: entry.modelId,
+        type: inferredType,
+        resolution: defRes,
+        durationSeconds: defDur,
+        sourceVideoDurationSeconds: entry.billsSourceVideo === true ? Math.min(15, defDur) : undefined,
+        fxRateOverride: params.fxRateOverride
+      });
+      qStatus = q.status;
+      qUsd = q.estimatedProviderCostUsd;
+      qCredits = q.status === 'QUOTED' ? q.credits : null;
+    }
+
+    return {
+      modelId: entry.modelId,
+      modelLabel: entry.modelLabel || entry.modelId,
+      provider: entry.provider,
+      adapterId: entry.adapterId,
+      engine: entry.engine,
+      supportedResolutions: supportedRes,
+      defaultResolution: defRes,
+      defaultDurationSeconds: defDur,
+      maxDurationSeconds: entry.maxDurationSeconds,
+      indicativeUsd: qUsd,
+      indicativeCredits: qCredits,
+      quoteStatus: qStatus,
+      isRecommended: idx === 0
+    };
+  });
+}
+
+/**
+ * Recommends the cheapest verified compatible non-evaluation Model & Adapter for Admin Template Creation.
+ */
+export function recommendModelForOperation(params: {
+  operation: AdminTemplateOperation | string;
+  templateType?: 'photo' | 'video';
+  durationSeconds?: number;
+  resolution?: '480p' | '720p' | '1080p';
+  preferContinuousLongVideo?: boolean;
+  fxRateOverride?: number;
+}): AdminOperationRecommendation {
+  const op = ((params.operation || 'PHOTO_GENERATION').trim().toUpperCase()) as AdminTemplateOperation;
+  const inferredType: 'photo' | 'video' =
+    params.templateType ||
+    (op === 'MOTION_TRANSFER' || op === 'VIDEO_FACE_REPLACEMENT' || op === 'OBJECT_SWAP' ? 'video' : 'photo');
+  const compatible = getCompatibleModelsForOperation({
+    operation: op,
+    templateType: inferredType,
+    durationSeconds: params.durationSeconds,
+    resolution: params.resolution,
+    fxRateOverride: params.fxRateOverride
+  });
+
+  let picked = compatible[0];
+  if (
+    (op === 'MOTION_TRANSFER' || op === 'VIDEO_FACE_REPLACEMENT') &&
+    params.preferContinuousLongVideo &&
+    Number(params.durationSeconds || 0) > 15
+  ) {
+    const std = compatible.find((m) => m.modelId === 'hf_genjutsu_motion_transfer_standard');
+    if (std) picked = std;
+  }
+
+  if (!picked) {
+    const fallbackModel = inferredType === 'video' ? 'hf_mult_motion_control_flash' : 'gemini-2.5-flash-image';
+    const entry = MODEL_REGISTRY[fallbackModel];
+    return {
+      operation: op,
+      templateType: inferredType,
+      engine: entry.engine,
+      provider: entry.provider,
+      adapterId: entry.adapterId,
+      recommendedModelId: entry.modelId,
+      modelLabel: entry.modelLabel || entry.modelId,
+      workflow: op === 'SMART_CANVAS' ? (inferredType === 'video' ? 'synthwave-grid-animation' : 'retro-polaroid-warm') : op,
+      defaultResolution: entry.appDefaultResolution || '480p',
+      defaultDurationSeconds: entry.appDefaultDurationSeconds || (inferredType === 'photo' ? 1 : 7),
+      reason: 'Default compatible model selected from MODEL_REGISTRY.',
+      indicativeCredits: null,
+      indicativeUsd: null,
+      usdToInrRate: getLiveFxStatus().rate,
+      indicativeQuoteStatus: 'FX_EXPIRED',
+      compatibleModels: compatible
+    };
+  }
+
+  const fx = params.fxRateOverride ?? getLiveFxStatus().rate;
+  let reason = `Cheapest verified compatible model in MODEL_REGISTRY for ${op}`;
+  if (picked.modelId === 'hf_mult_motion_control_flash') {
+    reason = 'Genjutsu Light recommended: lowest conservative tariff ($0.0739/s @ 480p), 4–15s native & Auto Multi-Part >15s.';
+  } else if (picked.modelId === 'hf_genjutsu_motion_transfer_standard') {
+    reason = 'Standard Genjutsu selected for single continuous long-video output (4–30s @ $0.318/s 480p).';
+  } else if (picked.modelId === 'hf_mult_replace_object_flash') {
+    reason = 'Object Swap Flash recommended for character/object replacement at 720p ($0.1471/s).';
+  } else if (picked.modelId === 'gemini-2.5-flash-image') {
+    reason = 'Gemini 2.5 Flash Image recommended: lowest per-image cost ($0.039/image) for reference-faithful photo workflows.';
+  } else if (picked.engine === 'SMART_TEMPLATE') {
+    reason = 'Local Resvg/FFmpeg Smart Canvas engine recommended ($0 AI provider cost).';
+  }
+
+  const resolvedWorkflow =
+    op === 'SMART_CANVAS'
+      ? inferredType === 'video'
+        ? 'synthwave-grid-animation'
+        : 'retro-polaroid-warm'
+      : op;
+
+  return {
+    operation: op,
+    templateType: inferredType,
+    engine: picked.engine,
+    provider: picked.provider,
+    adapterId: picked.adapterId,
+    recommendedModelId: picked.modelId,
+    modelLabel: picked.modelLabel,
+    workflow: resolvedWorkflow,
+    defaultResolution: picked.defaultResolution,
+    defaultDurationSeconds: picked.defaultDurationSeconds,
+    reason,
+    indicativeCredits: picked.indicativeCredits,
+    indicativeUsd: picked.indicativeUsd,
+    usdToInrRate: fx,
+    indicativeQuoteStatus: picked.quoteStatus,
+    compatibleModels: compatible.map((m) => ({ ...m, isRecommended: m.modelId === picked.modelId }))
+  };
+}
+
 export const HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION = {
   genjutsuLight: {
     family: 'Genjutsu Light',
     motionTransferEndpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0',
     objectSwapEndpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0',
-    maxOutputDurationSeconds: 4,
+    maxOutputDurationSeconds: 15,
+    appDefaultDurationSeconds: 7,
     billingFormula: 'Math.min(sourceVideoDurationSeconds, 15) + Math.ceil(outputDurationSeconds)',
     playgroundRatesUsd: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
     openApiDocRatesUsd: { '480p': 0.0739, '720p': 0.1471, '1080p': 0.2936 }
   },
   standardGenjutsu: {
-    family: 'Standard Genjutsu (Legacy / Separate Workflow)',
-    endpoint: 'https://api.higgsfield.ai/workflows/genjutsu',
-    customerEnabled: false,
-    note: 'Not registered for customer generation; distinct from Genjutsu Light v1.0 endpoints.'
+    family: 'Standard Genjutsu (Continuous 4–30s)',
+    endpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0',
+    customerEnabled: true,
+    maxDurationSeconds: 30,
+    ratesUsd: { '480p': 0.318, '720p': 0.681 },
+    billingFormula: 'Math.ceil(outputDurationSeconds)',
+    note: '480p ($0.318/s) and 720p ($0.681/s) reconciled against endpoint API pricing; 1080p excluded.'
   }
 } as const;
 
@@ -1932,7 +2702,7 @@ export function measureActualProviderCostUsd(params: {
     };
   }
   const tariff = entry?.resolutionTariffs[params.resolution];
-  const verifiedOverride = entry?.provider === 'higgsfield' ? getConfiguredHiggsfieldAccountRateOverride(params.resolution) : undefined;
+  const verifiedOverride = entry?.provider === 'higgsfield' ? getConfiguredHiggsfieldAccountRateOverride(params.resolution, entry.modelId) : undefined;
   const rate = verifiedOverride ?? (tariff?.accountQuotePerSecondUsd || tariff?.publishedListPricePerSecondUsd || 0);
   const billableSec = params.actualBillableDurationSeconds || 0;
   const calculatedCost = billableSec * rate;

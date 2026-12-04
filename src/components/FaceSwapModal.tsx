@@ -1,32 +1,32 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
   Sparkles,
-  Upload,
   ArrowRight,
   ArrowLeft,
   Check,
   Video as VideoIcon,
-  User,
   Wand2,
   AlertCircle,
-  Play,
-  RotateCw,
   Clock,
   Layers,
   ShieldCheck,
   Plus,
-  Trash2,
   Copy,
-  HelpCircle
+  HelpCircle,
+  ChevronDown,
+  ChevronUp,
+  Sliders
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { FaceSwapScene, FaceSwapGenerateRequest, Template } from '../types';
+import { FaceSwapScene, FaceSwapGenerateRequest, Template, TutorialPlacementId } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
-import { getRegisteredModelEntry } from '../services/pricing/pricingService';
+import { computeMultiPartSegments } from '../services/pricing/pricingService';
 import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
-import { FaceSwapHelpModal } from './FaceSwapHelpModal';
+import { FaceSwapHelpModal, TutorialPlayerModal, HowItWorksControls } from './FaceSwapHelpModal';
+
+const MAX_FACESWAP_VIDEO_BYTES = 25 * 1024 * 1024;
+const DEFAULT_FACESWAP_DURATION_SECONDS = 7;
 
 export const FaceSwapModal: React.FC = () => {
   const {
@@ -35,6 +35,9 @@ export const FaceSwapModal: React.FC = () => {
     faceSwapInitialMode,
     faceSwapHelpOpen,
     setFaceSwapHelpOpen,
+    faceSwapHelpPlacement,
+    setFaceSwapHelpPlacement,
+    openFaceSwapHelp,
     faceSwapScenes,
     templates,
     setSelectedTemplate,
@@ -58,7 +61,7 @@ export const FaceSwapModal: React.FC = () => {
       ? selectedFaceSwapScene
       : null) || validCustomerScenes[0];
 
-  // 1. Source Video State (Authoritative original driving video)
+  // 1. Source Video State
   const [videoSourceMode, setVideoSourceMode] = useState<'upload' | 'preset'>('upload');
   const [sourceVideoFile, setSourceVideoFile] = useState<File | null>(null);
   const [sourceVideoBase64, setSourceVideoBase64] = useState<string | null>(null);
@@ -66,38 +69,40 @@ export const FaceSwapModal: React.FC = () => {
     activeScene?.sourceVideoPreview || ''
   );
 
-  useEffect(() => {
-    if (activeScene) {
-      setSelectedPresetVideo(activeScene.sourceVideoPreview || '');
-    }
-  }, [activeScene]);
-
-  useEffect(() => {
-    if (!faceSwapModalOpen) return;
-    setVideoSourceMode(faceSwapInitialMode === 'preset' ? 'preset' : 'upload');
-    if (faceSwapInitialMode === 'upload' && !selectedFaceSwapScene) {
-      setSelectedPresetVideo('');
-    }
-  }, [faceSwapModalOpen, faceSwapInitialMode, selectedFaceSwapScene]);
-
-  const activeModelEntry = getRegisteredModelEntry(activeScene?.model || 'hf_mult_motion_control_flash');
-  const minAllowedDuration = activeModelEntry?.minDurationSeconds ?? 4;
-  const maxAllowedDuration = activeModelEntry?.maxDurationSeconds ?? 4;
-
-  // 2. Output Duration Trimmer (strictly bounded by verified Genjutsu Light model limits, 4s default)
-  const [durationSeconds, setDurationSeconds] = useState<number>(minAllowedDuration);
+  // Duration & Trim State (7s default, Start/End trimmers inside Advanced Settings)
   const [detectedVideoDuration, setDetectedVideoDuration] = useState<number | null>(null);
+  const [startSeconds, setStartSeconds] = useState<number>(0);
+  const [endSeconds, setEndSeconds] = useState<number>(DEFAULT_FACESWAP_DURATION_SECONDS);
+  const [selectedResolution, setSelectedResolution] = useState<'480p' | '720p'>('480p');
+  const [longVideoPreference, setLongVideoPreference] = useState<'auto_multipart' | 'single_continuous'>('auto_multipart');
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState<boolean>(false);
 
-  // 3. Face Reference Images (1 to 8 photos, recommended 4-5, starts strictly with 0 customer references)
+  // Face Reference Images (1 to 8 photos)
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
 
-  // 4. Custom Instructions (Optional, Hindi/English/Hinglish)
+  // Custom Instructions (Optional)
   const [customInstructions, setCustomInstructions] = useState<string>('');
 
-  // 5. Authoritative Credit Calculation (Live FX + Server Tariff, Credits Only)
+  // Required Likeness Consent
+  const [likenessConsentAccepted, setLikenessConsentAccepted] = useState<boolean>(false);
+
+  // Tutorial Modal State
+  const [tutorialModalPlacement, setTutorialModalPlacement] = useState<TutorialPlacementId | null>(null);
+
+  // Authoritative Credit Calculation
   const [calculatedCredits, setCalculatedCredits] = useState<number>(activeScene?.creditCost || 27);
+  const [quotePartCount, setQuotePartCount] = useState<number>(1);
+  const [quoteModelUsed, setQuoteModelUsed] = useState<string>('hf_mult_motion_control_flash');
   const [isCalculating, setIsCalculating] = useState<boolean>(false);
   const [fxUnavailableMessage, setFxUnavailableMessage] = useState<string | null>(null);
+
+  // Price-Increase Confirmation State (409 flow)
+  const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | null>(null);
+  const [priceConfirmation, setPriceConfirmation] = useState<{
+    previousCredits: number;
+    newRequiredCredits: number;
+    idempotencyKey: string;
+  } | null>(null);
 
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -118,32 +123,72 @@ export const FaceSwapModal: React.FC = () => {
   const videoInputRef = useRef<HTMLInputElement>(null);
   const imagesInputRef = useRef<HTMLInputElement>(null);
 
-  // Dynamic cost calculation when duration or active scene changes
+  useEffect(() => {
+    if (activeScene) {
+      setSelectedPresetVideo(activeScene.sourceVideoPreview || '');
+      const resInit = activeScene.resolution === '720p' ? '720p' : '480p';
+      setSelectedResolution(resInit);
+    }
+  }, [activeScene]);
+
+  useEffect(() => {
+    if (!faceSwapModalOpen) return;
+    setVideoSourceMode(faceSwapInitialMode === 'preset' ? 'preset' : 'upload');
+    setPriceConfirmation(null);
+    setPendingIdempotencyKey(null);
+    if (faceSwapInitialMode === 'upload' && !selectedFaceSwapScene) {
+      setSelectedPresetVideo('');
+    }
+    if (faceSwapInitialMode === 'preset' && activeScene) {
+      const clipLen = Math.max(4, Math.round(activeScene.durationSeconds || DEFAULT_FACESWAP_DURATION_SECONDS));
+      setStartSeconds(0);
+      setEndSeconds(Math.min(DEFAULT_FACESWAP_DURATION_SECONDS, clipLen));
+    }
+  }, [faceSwapModalOpen, faceSwapInitialMode, selectedFaceSwapScene]);
+
+  const clipTotalDuration =
+    videoSourceMode === 'upload'
+      ? Math.max(4, detectedVideoDuration || DEFAULT_FACESWAP_DURATION_SECONDS)
+      : Math.max(4, Math.round(activeScene?.durationSeconds || 15));
+
+  const safeStart = Math.max(0, Math.min(startSeconds, Math.max(0, clipTotalDuration - 4)));
+  const safeEnd = Math.max(safeStart + 4, Math.min(endSeconds, clipTotalDuration));
+  const selectedDuration = Math.max(4, Math.round(safeEnd - safeStart));
+  const isLongRange = selectedDuration > 15;
+  const canUseSingleContinuous = selectedDuration <= 30;
+  const multiPartSegments = isLongRange ? computeMultiPartSegments(selectedDuration, safeStart) : [];
+
+  // Dynamic server cost calculation whenever selection or resolution changes
   useEffect(() => {
     let isMounted = true;
     const fetchCost = async () => {
       setIsCalculating(true);
       setFxUnavailableMessage(null);
       try {
-        const effectiveSourceSeconds =
-          videoSourceMode === 'upload'
-            ? (detectedVideoDuration ? Math.min(15, detectedVideoDuration) : durationSeconds)
-            : (activeScene?.durationSeconds ? Math.min(15, activeScene.durationSeconds) : durationSeconds);
+        const effectiveLongPref =
+          isLongRange && longVideoPreference === 'single_continuous' && canUseSingleContinuous
+            ? 'single_continuous'
+            : 'auto_multipart';
         const res = await fetch('/api/faceswap/calculate-cost', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            durationSeconds,
-            sourceVideoDurationSeconds: effectiveSourceSeconds,
+            startSeconds: safeStart,
+            endSeconds: safeEnd,
+            durationSeconds: selectedDuration,
+            sourceVideoDurationSeconds: clipTotalDuration,
             sceneId: videoSourceMode === 'preset' ? activeScene?.id : undefined,
             model: activeScene?.model,
-            resolution: activeScene?.resolution
+            resolution: selectedResolution,
+            longVideoPreference: effectiveLongPref
           })
         });
         const data = await res.json().catch(() => null);
         if (res.ok && data && typeof data.credits === 'number' && data.credits > 0) {
           if (isMounted) {
             setCalculatedCredits(data.credits);
+            setQuotePartCount(Number(data.partCount || 1));
+            setQuoteModelUsed(String(data.modelId || 'hf_mult_motion_control_flash'));
             setFxUnavailableMessage(null);
           }
         } else if (isMounted) {
@@ -154,7 +199,7 @@ export const FaceSwapModal: React.FC = () => {
             setFxUnavailableMessage('Selected scene model is currently reserved for Owner evaluation.');
             setCalculatedCredits(0);
           } else {
-            setFxUnavailableMessage(data?.error || 'Quote unavailable for selected scene.');
+            setFxUnavailableMessage(data?.error || 'Quote unavailable for selected configuration.');
           }
         }
       } catch {
@@ -170,41 +215,67 @@ export const FaceSwapModal: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [durationSeconds, detectedVideoDuration, videoSourceMode, activeScene?.id, activeScene?.model, activeScene?.resolution, activeScene?.durationSeconds]);
+  }, [
+    safeStart,
+    safeEnd,
+    selectedDuration,
+    clipTotalDuration,
+    selectedResolution,
+    longVideoPreference,
+    isLongRange,
+    canUseSingleContinuous,
+    videoSourceMode,
+    activeScene?.id,
+    activeScene?.model
+  ]);
 
   if (!faceSwapModalOpen) return null;
 
   const userBalance = wallet?.balance ?? 0;
   const hasCredits = calculatedCredits > 0 && userBalance >= calculatedCredits;
 
-  // Handle Video Upload
+  // Handle Video Upload (Unified 25MB MP4/MOV limit)
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     setErrorMessage(null);
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 80 * 1024 * 1024) {
-      setErrorMessage('Video exceeds 80MB limit. Please upload a smaller video.');
+    const isMp4OrMov =
+      file.type === 'video/mp4' ||
+      file.type === 'video/quicktime' ||
+      /\.(mp4|mov)$/i.test(file.name);
+    if (!isMp4OrMov) {
+      setErrorMessage('केवल MP4 या MOV वीडियो अपलोड करें (Unsupported format). Only MP4 and MOV videos are supported.');
       return;
     }
 
-    // Client-side duration detection via temporary HTMLVideoElement
+    if (file.size > MAX_FACESWAP_VIDEO_BYTES) {
+      setErrorMessage('Video size 25MB limit से ज्यादा है। कृपया 25MB से छोटा MP4/MOV वीडियो चुनें (Max 25MB).');
+      return;
+    }
+
     const tempVideoUrl = URL.createObjectURL(file);
     const tempVideo = document.createElement('video');
     tempVideo.preload = 'metadata';
     tempVideo.onloadedmetadata = () => {
       URL.revokeObjectURL(tempVideoUrl);
       const dur = tempVideo.duration;
-      if (dur < 3.8) {
-        setErrorMessage(`Video is too short (${dur.toFixed(1)}s). Minimum 4 seconds required for Face Swap.`);
+      if (!Number.isFinite(dur) || dur < 3.8) {
+        setErrorMessage(`Video is too short (${Number.isFinite(dur) ? dur.toFixed(1) : '0'}s). Minimum 4 seconds required.`);
         setSourceVideoFile(null);
         setSourceVideoBase64(null);
         setDetectedVideoDuration(null);
         return;
       }
-      setDetectedVideoDuration(Math.min(15, Math.ceil(dur)));
-      const targetSec = Math.max(minAllowedDuration, Math.min(maxAllowedDuration, Math.ceil(dur)));
-      setDurationSeconds(targetSec);
+      const roundedTotal = Math.max(4, Math.ceil(dur));
+      setDetectedVideoDuration(roundedTotal);
+      // Keep default selection strictly at 7s (or full clip if 4-6s); NEVER silently expand to full clip!
+      setStartSeconds(0);
+      setEndSeconds(Math.min(DEFAULT_FACESWAP_DURATION_SECONDS, roundedTotal));
+      if (roundedTotal > 15) {
+        setLongVideoPreference('auto_multipart');
+      }
     };
     tempVideo.src = tempVideoUrl;
 
@@ -229,13 +300,11 @@ export const FaceSwapModal: React.FC = () => {
     }
 
     const filesToProcess = files.slice(0, remainingSlots);
-
     filesToProcess.forEach((file) => {
       if (file.size > 20 * 1024 * 1024) {
         setErrorMessage('One or more images exceed 20MB limit.');
         return;
       }
-
       const reader = new FileReader();
       reader.onload = (ev) => {
         if (ev.target?.result) {
@@ -253,7 +322,6 @@ export const FaceSwapModal: React.FC = () => {
     setReferenceImages((prev) => prev.filter((_, i) => i !== index));
   };
 
-  // Route Preset Scene click directly to that selected template's full-screen TemplateDetailModal
   const handleOpenPresetDetail = (scene: FaceSwapScene) => {
     const existingTemplate = templates.find(
       (t) => t.faceSwapSceneId === scene.id || t.id === scene.id
@@ -286,7 +354,7 @@ export const FaceSwapModal: React.FC = () => {
         }
       ],
       creditCost: scene.creditCost || 45,
-      durationSeconds: scene.durationSeconds || 4,
+      durationSeconds: scene.durationSeconds || DEFAULT_FACESWAP_DURATION_SECONDS,
       resolutionLabel: scene.resolution || '480p',
       engine: 'AI_GENERATION',
       provider: scene.provider || 'higgsfield',
@@ -307,25 +375,22 @@ export const FaceSwapModal: React.FC = () => {
     setSelectedTemplate(targetTemplate);
   };
 
-  // Execute Generation
-  const handleGenerate = async () => {
+  const submitGenerationRequest = async (opts?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string }) => {
     setErrorMessage(null);
-
-    // Validate Source Video
     const videoUrl = videoSourceMode === 'upload' ? sourceVideoBase64 : selectedPresetVideo;
     if (!videoUrl) {
-      setErrorMessage('Please upload a source video or select a preset scene.');
+      setErrorMessage('Please upload a source video (MP4/MOV, max 25MB) or select a preset scene.');
       return;
     }
-
-    // Validate Face References
     if (referenceImages.length === 0) {
-      setErrorMessage('Please upload at least 1 face reference image (4-5 recommended).');
+      setErrorMessage('Please upload at least 1 face reference image (4–5 photos recommended).');
       return;
     }
-
-    // Validate Credits
-    if (!hasCredits) {
+    if (!likenessConsentAccepted) {
+      setErrorMessage('कृपया जारी रखने से पहले Likeness Consent की पुष्टि करें (Confirm rights/consent above).');
+      return;
+    }
+    if (!hasCredits && !opts?.confirmedCreditCost) {
       setInsufficientCreditsModal({
         open: true,
         requiredCredits: calculatedCredits,
@@ -334,15 +399,30 @@ export const FaceSwapModal: React.FC = () => {
       return;
     }
 
+    const activeIdemKey =
+      opts?.reuseIdempotencyKey ||
+      pendingIdempotencyKey ||
+      `fsv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setPendingIdempotencyKey(activeIdemKey);
+
     setIsGenerating(true);
-    setErrorMessage(null);
     setDiagnosticDetails(null);
 
     const payload: FaceSwapGenerateRequest = {
       sceneId: videoSourceMode === 'preset' ? activeScene?.id : undefined,
       sourceVideoUrl: videoSourceMode === 'preset' ? (activeScene?.sourceVideoPreview || selectedPresetVideo) : undefined,
       sourceVideoBase64: videoSourceMode === 'upload' ? sourceVideoBase64! : undefined,
-      durationSeconds,
+      durationSeconds: selectedDuration,
+      startSeconds: safeStart,
+      endSeconds: safeEnd,
+      resolution: selectedResolution,
+      longVideoPreference:
+        isLongRange && longVideoPreference === 'single_continuous' && canUseSingleContinuous
+          ? 'single_continuous'
+          : 'auto_multipart',
+      confirmedCreditCost: opts?.confirmedCreditCost ?? calculatedCredits,
+      likenessConsentAccepted: true,
+      idempotencyKey: activeIdemKey,
       faceReferenceBase64List: referenceImages,
       customInstructions: customInstructions.trim() ? customInstructions.trim().slice(0, 300) : undefined
     };
@@ -351,8 +431,17 @@ export const FaceSwapModal: React.FC = () => {
     setIsGenerating(false);
 
     if (res.success) {
+      setPriceConfirmation(null);
+      setPendingIdempotencyKey(null);
       setFaceSwapModalOpen(false);
+    } else if (res.errorCode === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' && res.priceIncrease) {
+      setPriceConfirmation({
+        previousCredits: res.priceIncrease.previousCredits,
+        newRequiredCredits: res.priceIncrease.newRequiredCredits,
+        idempotencyKey: activeIdemKey
+      });
     } else {
+      setPendingIdempotencyKey(null);
       setErrorMessage(res.error || 'Face swap request failed');
       setDiagnosticDetails({
         httpStatus: res.httpStatus ?? 400,
@@ -368,6 +457,26 @@ export const FaceSwapModal: React.FC = () => {
       });
     }
   };
+
+  const hasSourceVideo = Boolean(videoSourceMode === 'upload' ? sourceVideoBase64 : selectedPresetVideo);
+  const missingInputsHint = !hasSourceVideo
+    ? 'Upload source MP4/MOV video (max 25MB) or pick a preset'
+    : referenceImages.length === 0
+    ? 'Upload at least 1 face reference photo (4–5 recommended)'
+    : !likenessConsentAccepted
+    ? 'Confirm likeness & media usage consent checkbox above'
+    : !hasCredits
+    ? `Need ${calculatedCredits} credits (Balance: ${userBalance})`
+    : null;
+
+  const isReadyToGenerate =
+    hasSourceVideo &&
+    referenceImages.length >= 1 &&
+    likenessConsentAccepted &&
+    hasCredits &&
+    !isCalculating &&
+    !fxUnavailableMessage &&
+    calculatedCredits > 0;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#08080a] flex flex-col justify-between overflow-y-auto no-scrollbar">
@@ -391,12 +500,15 @@ export const FaceSwapModal: React.FC = () => {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setFaceSwapHelpOpen(true)}
+            onClick={() => {
+              setFaceSwapHelpPlacement('faceswap_studio');
+              setFaceSwapHelpOpen(true);
+            }}
             aria-label="How Face Swap works"
-            className="min-h-[36px] flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-amber-200 cursor-pointer transition-colors"
+            className="min-h-[38px] flex items-center gap-1 px-2.5 py-1 rounded-full luxury-irid-thin text-[11px] font-bold text-[#f5d77f] cursor-pointer"
           >
-            <HelpCircle className="w-3.5 h-3.5 text-[#d4af37]" />
-            <span className="hidden xs:inline">How It Works</span>
+            <HelpCircle className="w-3.5 h-3.5 text-[#f5d77f]" />
+            <span className="hidden xs:inline">Help</span>
           </button>
 
           <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#1b1914] border border-[#d4af37]/40 text-xs font-bold text-[#f5d77f]">
@@ -407,52 +519,70 @@ export const FaceSwapModal: React.FC = () => {
       </header>
 
       {/* Main Form Body */}
-      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-6 pb-40 flex-1">
+      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-6 pb-44 flex-1">
         {/* Architecture & Specs Banner */}
-        <section className="p-4 rounded-3xl bg-gradient-to-r from-amber-950/30 via-[#18161f] to-stone-900 border border-[#d4af37]/30 shadow-lg space-y-2">
-          <div className="flex items-center justify-between">
+        <section className="p-4 rounded-3xl luxury-surface-card space-y-2.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#d4af37] text-black text-[10px] font-black uppercase tracking-wider">
-              Higgsfield Genjutsu Light
+              {quoteModelUsed === 'hf_genjutsu_motion_transfer_standard'
+                ? 'Higgsfield Standard Genjutsu'
+                : 'Higgsfield Genjutsu Light'}
             </span>
             <span className="text-[10px] text-amber-200/90 font-mono font-bold">
-              {activeScene?.resolution || '480p'} Motion Transfer · {durationSeconds}s
+              {selectedResolution} · {selectedDuration}s ({safeStart}s→{safeEnd}s)
+              {quotePartCount > 1 ? ` · ${quotePartCount} Parts` : ''}
             </span>
           </div>
           <h2 className="text-base sm:text-lg font-bold text-white leading-snug">
-            Motion Transfer Face & Character Synthesis
+            Motion Transfer Face &amp; Character Synthesis
           </h2>
           <p className="text-xs text-stone-300 leading-relaxed">
-            Replaces the character in your video with the identity from your uploaded reference photos.
-            Original motion, camera timing, and lighting are faithfully preserved.
+            Default 7-second clip selection keeps credits affordable. Trim any Start/End range or choose 480p / 720p in Advanced Settings.
           </p>
+          <div className="pt-0.5">
+            <HowItWorksControls
+              placement="faceswap_studio"
+              compact
+              onOpenHelp={() => openFaceSwapHelp('faceswap_studio')}
+              onOpenVideo={(pl) => setTutorialModalPlacement(pl)}
+            />
+          </div>
         </section>
 
-        {/* STEP 1: Source Video Selection & Trimming */}
-        <section className="space-y-3 p-4 rounded-3xl bg-[#111116] border border-white/10 shadow-md">
-          <div className="flex items-center justify-between">
+        {/* STEP 1: Source Video Selection & Start/End Trimming */}
+        <section className="space-y-3 p-4 rounded-3xl luxury-surface-card">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">1</span>
               <span>Select or Upload Source Video</span>
             </label>
-            <div className="flex items-center p-0.5 rounded-full bg-black/60 border border-white/10 text-[10px] font-bold">
-              <button
-                type="button"
-                onClick={() => setVideoSourceMode('upload')}
-                className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                  videoSourceMode === 'upload' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
-                }`}
-              >
-                Upload Video
-              </button>
-              <button
-                type="button"
-                onClick={() => setVideoSourceMode('preset')}
-                className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                  videoSourceMode === 'preset' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
-                }`}
-              >
-                Preset Scene
-              </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <HowItWorksControls
+                placement="faceswap_create_own"
+                compact
+                onOpenHelp={() => openFaceSwapHelp('faceswap_create_own')}
+                onOpenVideo={(pl) => setTutorialModalPlacement(pl)}
+              />
+              <div className="flex items-center p-0.5 rounded-full bg-black/60 border border-white/10 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setVideoSourceMode('upload')}
+                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                    videoSourceMode === 'upload' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
+                  }`}
+                >
+                  Upload Video
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoSourceMode('preset')}
+                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                    videoSourceMode === 'preset' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
+                  }`}
+                >
+                  Preset Scene
+                </button>
+              </div>
             </div>
           </div>
 
@@ -461,7 +591,7 @@ export const FaceSwapModal: React.FC = () => {
               <input
                 ref={videoInputRef}
                 type="file"
-                accept="video/mp4,video/quicktime,video/webm"
+                accept="video/mp4,video/quicktime,.mp4,.mov"
                 className="hidden"
                 onChange={handleVideoUpload}
               />
@@ -472,7 +602,9 @@ export const FaceSwapModal: React.FC = () => {
                 >
                   <VideoIcon className="w-8 h-8 text-stone-400 mx-auto mb-2" />
                   <p className="text-xs font-bold text-white">Tap to upload your video (MP4 / MOV)</p>
-                  <p className="text-[10px] text-stone-500 mt-1">Recommended: dance, walking, or reaction clips up to 80MB</p>
+                  <p className="text-[10px] text-stone-400 mt-1">
+                    Max 25MB · MP4 or MOV only · Default 7s trim (Start/End editable in Advanced Settings)
+                  </p>
                 </div>
               ) : (
                 <div className="relative rounded-2xl overflow-hidden bg-black aspect-video max-h-56 flex items-center justify-center border border-amber-500/40">
@@ -482,6 +614,9 @@ export const FaceSwapModal: React.FC = () => {
                     onClick={() => {
                       setSourceVideoBase64(null);
                       setSourceVideoFile(null);
+                      setDetectedVideoDuration(null);
+                      setStartSeconds(0);
+                      setEndSeconds(DEFAULT_FACESWAP_DURATION_SECONDS);
                     }}
                     className="absolute top-2 right-2 p-1.5 rounded-full bg-black/80 hover:bg-rose-900/80 text-white transition-colors cursor-pointer"
                   >
@@ -504,10 +639,10 @@ export const FaceSwapModal: React.FC = () => {
                   <div
                     key={scene.id}
                     onClick={() => handleOpenPresetDetail(scene)}
-                    className={`relative rounded-xl overflow-hidden aspect-[9/16] cursor-pointer border transition-all ${
+                    className={`relative rounded-xl overflow-hidden aspect-[9/16] cursor-pointer transition-all ${
                       isSelected
-                        ? 'border-[#d4af37] ring-2 ring-[#d4af37]/30 shadow-lg'
-                        : 'border-white/10 opacity-70 hover:opacity-100'
+                        ? 'luxury-irid-thin-selected'
+                        : 'border border-white/10 opacity-75 hover:opacity-100'
                     }`}
                   >
                     {isVideo ? (
@@ -537,62 +672,192 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           )}
 
-          {/* VERIFIED OUTPUT DURATION CONTROL (Bounded by Genjutsu Light limits) */}
-          <div className="p-3.5 rounded-2xl bg-black/40 border border-white/5 space-y-2 mt-3">
+          {/* Selected Range Summary + Collapsible Advanced Settings */}
+          <div className="p-3.5 rounded-2xl bg-black/40 border border-white/10 space-y-2.5 mt-3">
             <div className="flex items-center justify-between text-xs">
               <span className="text-stone-300 font-semibold flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-amber-400" />
-                <span>Verified Output Duration:</span>
+                <span>Selected Clip Range:</span>
               </span>
-              <span className="font-mono font-bold text-amber-300 text-sm">
-                {durationSeconds} Seconds
+              <span className="font-mono font-bold text-amber-300 text-xs sm:text-sm">
+                {selectedDuration}s ({safeStart}s → {safeEnd}s) · {selectedResolution}
               </span>
             </div>
 
-            {minAllowedDuration < maxAllowedDuration ? (
-              <>
-                <input
-                  type="range"
-                  min={minAllowedDuration}
-                  max={maxAllowedDuration}
-                  step={1}
-                  value={durationSeconds}
-                  onChange={(e) => setDurationSeconds(Number(e.target.value))}
-                  className="w-full accent-amber-400 cursor-pointer"
-                />
-                <div className="flex justify-between text-[10px] text-stone-500 font-mono">
-                  <span>Min: {minAllowedDuration}s</span>
-                  <span>Max: {maxAllowedDuration}s</span>
+            {isLongRange && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-1">
+                <div className="font-bold flex items-center justify-between">
+                  <span>Long Video ({selectedDuration}s &gt; 15s)</span>
+                  <span className="font-mono">
+                    {quotePartCount > 1 ? `${quotePartCount} Parts` : 'Continuous ≤30s'}
+                  </span>
                 </div>
-              </>
-            ) : (
-              <div className="flex items-center justify-between text-[10px] text-stone-400 font-mono pt-0.5">
-                <span>Verified Output: {minAllowedDuration}s (API Fixed · Source ≤ 15s)</span>
-                <span>Server Verified</span>
+                {quotePartCount > 1 && multiPartSegments.length > 1 && (
+                  <p className="text-[10px] text-amber-300/90 font-mono">
+                    Split Plan: {multiPartSegments.map((seg) => `${seg.durationSeconds}s`).join(' + ')}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowAdvancedSettings((prev) => !prev)}
+              className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-bold text-stone-200 flex items-center justify-between cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
+                <span>Advanced Settings (Resolution, Start/End Trim{isLongRange ? ', Multi-Part' : ''})</span>
+              </span>
+              {showAdvancedSettings ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
+            </button>
+
+            {showAdvancedSettings && (
+              <div className="pt-2 space-y-3 border-t border-white/10">
+                {/* Quality Selection: 480p / 720p only (1080p Unsupported) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-stone-300 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Output Quality</span>
+                    </span>
+                    <span className="text-[10px] text-stone-400">1080p Unsupported</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['480p', '720p'] as const).map((res) => (
+                      <button
+                        key={res}
+                        type="button"
+                        onClick={() => setSelectedResolution(res)}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                          selectedResolution === res
+                            ? 'bg-gradient-to-r from-[#f5d77f] to-[#d4af37] text-stone-950 font-black shadow'
+                            : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                        }`}
+                      >
+                        {res} {res === '480p' ? '(Economy)' : '(HD 720p)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Start & End Time Trimmers */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
+                      <span className="font-bold">Start Time</span>
+                      <span className="font-mono text-amber-300">{safeStart}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0, clipTotalDuration - 4)}
+                      step={1}
+                      value={safeStart}
+                      onChange={(e) => {
+                        const nextStart = Number(e.target.value);
+                        setStartSeconds(nextStart);
+                        if (endSeconds < nextStart + 4) {
+                          setEndSeconds(Math.min(clipTotalDuration, nextStart + 4));
+                        }
+                      }}
+                      className="w-full accent-[#d4af37] cursor-pointer"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
+                      <span className="font-bold">End Time</span>
+                      <span className="font-mono text-amber-300">{safeEnd}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={Math.min(clipTotalDuration, safeStart + 4)}
+                      max={clipTotalDuration}
+                      step={1}
+                      value={safeEnd}
+                      onChange={(e) => {
+                        const nextEnd = Number(e.target.value);
+                        setEndSeconds(Math.max(safeStart + 4, nextEnd));
+                      }}
+                      className="w-full accent-[#d4af37] cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[10px] text-stone-400">
+                  <span>Clip Duration: {clipTotalDuration}s · Selected: {selectedDuration}s</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStartSeconds(0);
+                      setEndSeconds(Math.min(DEFAULT_FACESWAP_DURATION_SECONDS, clipTotalDuration));
+                    }}
+                    className="text-amber-300 hover:underline font-bold cursor-pointer"
+                  >
+                    Reset to Default 7s
+                  </button>
+                </div>
+
+                {/* Multi-Part vs Single Continuous Toggle for > 15s */}
+                {isLongRange && (
+                  <div className="space-y-1.5 pt-1 border-t border-white/10">
+                    <span className="text-[11px] font-bold text-stone-300 block">
+                      Long Range Mode (&gt;15s)
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLongVideoPreference('auto_multipart')}
+                        className={`p-2 rounded-xl text-left text-[11px] border transition-all cursor-pointer ${
+                          longVideoPreference === 'auto_multipart' || !canUseSingleContinuous
+                            ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
+                            : 'bg-white/5 border-white/10 text-stone-300'
+                        }`}
+                      >
+                        <span className="font-bold block">Auto Multi-Part (Cheaper)</span>
+                        <span className="text-[10px] text-stone-400">15s Genjutsu Light chunks</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canUseSingleContinuous}
+                        onClick={() => canUseSingleContinuous && setLongVideoPreference('single_continuous')}
+                        className={`p-2 rounded-xl text-left text-[11px] border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          longVideoPreference === 'single_continuous' && canUseSingleContinuous
+                            ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
+                            : 'bg-white/5 border-white/10 text-stone-300'
+                        }`}
+                      >
+                        <span className="font-bold block">Single Continuous ≤30s</span>
+                        <span className="text-[10px] text-stone-400">
+                          {canUseSingleContinuous ? 'Standard Genjutsu (1 clip)' : 'Unavailable >30s'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
         </section>
 
         {/* STEP 2: 1 to 8 Face Reference Images (Recommended 4-5) */}
-        <section className="space-y-3 p-4 rounded-3xl bg-[#111116] border border-white/10 shadow-md">
+        <section className="space-y-3 p-4 rounded-3xl luxury-surface-card">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">2</span>
               <span>Upload Face Reference Photos ({referenceImages.length}/8)</span>
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[10px] font-semibold text-amber-300/90">
                 4–5 Photos Recommended
               </span>
-              <button
-                type="button"
-                onClick={() => setFaceSwapHelpOpen(true)}
-                className="min-h-[30px] px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-bold text-amber-200 flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <HelpCircle className="w-3 h-3 text-[#d4af37]" />
-                <span>How It Works?</span>
-              </button>
+              <HowItWorksControls
+                placement="faceswap_reference_photos"
+                compact
+                onOpenHelp={() => openFaceSwapHelp('faceswap_reference_photos')}
+                onOpenVideo={(pl) => setTutorialModalPlacement(pl)}
+              />
             </div>
           </div>
 
@@ -639,7 +904,7 @@ export const FaceSwapModal: React.FC = () => {
         </section>
 
         {/* STEP 3: Custom Instructions (Optional) */}
-        <section className="space-y-2 p-4 rounded-3xl bg-[#111116] border border-white/10 shadow-md">
+        <section className="space-y-2 p-4 rounded-3xl luxury-surface-card">
           <div className="flex items-center justify-between">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-white/10 text-stone-300 flex items-center justify-center text-[10px] font-black">3</span>
@@ -648,7 +913,7 @@ export const FaceSwapModal: React.FC = () => {
             <span className="text-[10px] text-stone-400">Hindi · English · Hinglish</span>
           </div>
 
-          <div className="relative rounded-2xl bg-black/40 border border-white/10 p-2.5 focus-within:border-amber-400 transition-colors">
+          <div className="relative rounded-2xl p-2.5 luxury-input-focus focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_18px_-4px_rgba(245,215,127,0.36)]">
             <textarea
               value={customInstructions}
               onChange={(e) => setCustomInstructions(e.target.value)}
@@ -664,15 +929,36 @@ export const FaceSwapModal: React.FC = () => {
           </div>
         </section>
 
-        {/* STEP 4: Authoritative Real-Time Cost Calculation Card */}
-        <section className="p-4 rounded-3xl bg-[#14121a] border border-[#d4af37]/30 shadow-xl space-y-3">
+        {/* STEP 4: Required Likeness Consent */}
+        <section className="p-4 rounded-3xl luxury-surface-card">
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={likenessConsentAccepted}
+              onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
+            />
+            <div className="space-y-1 text-xs">
+              <span className="font-bold text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
+                <span>Likeness &amp; Media Consent (आवश्यक अनुमति) *</span>
+              </span>
+              <p className="text-[11px] text-stone-300 leading-relaxed">
+                मैं पुष्टि करता/करती हूँ कि अपलोड की गई फोटो व वीडियो मेरी अपनी हैं या मुझे इनके उपयोग व AI FaceSwap की स्पष्ट अनुमति है। I confirm I own or have explicit permission for the uploaded face photos and video.
+              </p>
+            </div>
+          </label>
+        </section>
+
+        {/* STEP 5: Authoritative Real-Time Cost Calculation Card */}
+        <section className="p-4 rounded-3xl luxury-surface-card space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="text-stone-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-amber-400" />
               <span>Authoritative Credit Cost</span>
             </span>
             <span className="text-[11px] font-mono text-stone-400">
-              {activeScene?.resolution || '480p'} · {durationSeconds}s · {activeScene?.workflow === 'OBJECT_SWAP' ? 'Object Swap' : 'Motion Transfer'}
+              {selectedResolution} · {selectedDuration}s{quotePartCount > 1 ? ` (${quotePartCount} Parts)` : ''}
             </span>
           </div>
 
@@ -696,8 +982,8 @@ export const FaceSwapModal: React.FC = () => {
               </div>
             </div>
 
-            <div className={`p-3 rounded-2xl border flex items-center justify-between ${
-              hasCredits ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-rose-500/10 border-rose-500/30'
+            <div className={`p-3 rounded-2xl luxury-irid-thin flex items-center justify-between ${
+              hasCredits ? 'ring-1 ring-emerald-500/25' : 'ring-1 ring-rose-500/25'
             }`}>
               <div>
                 <span className="text-[10px] uppercase font-bold text-stone-400 block">Your Balance</span>
@@ -754,77 +1040,34 @@ export const FaceSwapModal: React.FC = () => {
                 onClick={() => {
                   const statusVal = diagnosticDetails?.httpStatus ?? 400;
                   const statusStr = statusVal === 0 ? '0 (Network / Proxy Interception)' : String(statusVal);
-                  const codeStr = diagnosticDetails?.errorCode || 'FACESWAP_FAILED';
-                  const stageStr = diagnosticDetails?.stage || 'validation';
-                  const corrIdStr = diagnosticDetails?.correlationId || 'N/A';
-                  const timeStr = diagnosticDetails?.timestamp || new Date().toISOString();
-                  const refundStr = diagnosticDetails?.refunded
-                    ? '100% Verified Refund Completed'
-                    : (stageStr === 'validation' || stageStr === 'proxy_or_gateway' || stageStr === 'network' || statusVal === 400 || statusVal === 402 || statusVal === 0 ? 'Credits Not Deducted' : 'Pending Server Verification');
-
                   const safeLog = JSON.stringify({
                     reportType: 'AI Prime Studio FaceSwap Diagnostic Report',
                     sceneId: activeScene?.id || 'custom_upload',
-                    sceneTitle: activeScene?.title || 'Custom Video',
-                    durationSeconds,
+                    selectedDuration,
+                    startSeconds: safeStart,
+                    endSeconds: safeEnd,
+                    resolution: selectedResolution,
                     httpStatus: statusStr,
-                    errorCode: codeStr,
-                    stage: stageStr,
-                    isHtmlResponse: Boolean(diagnosticDetails?.isHtmlResponse),
-                    contentType: diagnosticDetails?.contentType,
-                    redirected: diagnosticDetails?.redirected,
-                    finalUrl: diagnosticDetails?.finalUrl,
-                    correlationId: corrIdStr,
+                    errorCode: diagnosticDetails?.errorCode || 'FACESWAP_FAILED',
+                    stage: diagnosticDetails?.stage || 'validation',
+                    correlationId: diagnosticDetails?.correlationId || 'N/A',
                     error: errorMessage,
-                    refundStatus: refundStr,
-                    timestamp: timeStr
+                    timestamp: diagnosticDetails?.timestamp || new Date().toISOString()
                   }, null, 2);
                   navigator.clipboard?.writeText(safeLog);
                   setCopiedDetails(true);
                   setTimeout(() => setCopiedDetails(false), 2000);
                 }}
                 className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-stone-300 hover:text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                title="Copy safe error diagnostics"
               >
                 {copiedDetails ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                 <span>{copiedDetails ? 'Copied' : 'Copy Details'}</span>
               </button>
             </div>
             <p className="text-xs text-rose-200 leading-relaxed">{errorMessage}</p>
-
-            {/* Diagnostic Badges */}
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-rose-500/20 text-[9.5px] font-mono">
-              <span className="px-2 py-0.5 rounded bg-black/60 border border-white/10 text-stone-300">
-                HTTP {diagnosticDetails?.httpStatus === 0 ? '0 (Proxy/Net)' : (diagnosticDetails?.httpStatus ?? 400)}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-black/60 border border-white/10 text-rose-300">
-                {diagnosticDetails?.errorCode || 'ERROR'}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-black/60 border border-white/10 text-amber-300">
-                stage:{diagnosticDetails?.stage || 'validation'}
-              </span>
-              {diagnosticDetails?.isHtmlResponse && (
-                <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/30 text-purple-200">
-                  HTML Proxy
-                </span>
-              )}
-              {diagnosticDetails?.correlationId && (
-                <span className="px-2 py-0.5 rounded bg-black/60 border border-white/10 text-sky-300 truncate max-w-[150px]">
-                  id:{diagnosticDetails.correlationId}
-                </span>
-              )}
-              {diagnosticDetails?.refunded ? (
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold">
-                  ✓ Credits 100% Refunded
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/30 text-sky-300 font-bold">
-                  Credits Preserved (0 Deducted)
-                </span>
-              )}
-            </div>
           </div>
         )}
+
         {fxUnavailableMessage && (
           <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
@@ -833,31 +1076,32 @@ export const FaceSwapModal: React.FC = () => {
         )}
       </main>
 
-      {/* Sticky Bottom Generate Button */}
+      {/* Sticky Bottom Generate Button (Gold-outline + subtle glow when disabled, never flat gray) */}
       <footer className="sticky bottom-0 inset-x-0 z-40 p-4 bg-gradient-to-t from-[#08080a] via-[#08080a]/95 to-transparent backdrop-blur-xl border-t border-white/5">
         <div className="max-w-md mx-auto space-y-2">
           <button
             type="button"
-            onClick={handleGenerate}
-            disabled={isGenerating || isCalculating || Boolean(fxUnavailableMessage) || calculatedCredits <= 0}
-            className={`w-full py-4 px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-              hasCredits && !fxUnavailableMessage
-                ? 'gold-button'
-                : 'bg-stone-800 text-stone-400 border border-white/10 hover:bg-stone-700'
+            onClick={() => submitGenerationRequest()}
+            disabled={isGenerating || !isReadyToGenerate}
+            className={`w-full min-h-[44px] py-3.5 sm:py-4 px-5 sm:px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl ${
+              isReadyToGenerate
+                ? 'luxury-cta-primary cursor-pointer'
+                : 'luxury-cta-disabled cursor-not-allowed'
             }`}
           >
-            <div className="flex items-center gap-2">
-              <Wand2 className="w-5 h-5 fill-current" />
-              <span>
+            <span className="luxury-sheen" aria-hidden="true" />
+            <div className="relative z-[1] flex items-center gap-2 min-w-0">
+              <Wand2 className="w-5 h-5 fill-current shrink-0" />
+              <span className="text-sm sm:text-base truncate">
                 {isGenerating
                   ? 'Synthesizing Genjutsu Video...'
                   : fxUnavailableMessage
                   ? 'FX Rate Unavailable'
-                  : `Generate Face Video (${durationSeconds}s)`}
+                  : `Generate Face Video (${selectedDuration}s)`}
               </span>
             </div>
 
-            <div className="flex items-center gap-1 px-3 py-1 rounded-xl bg-black/30 text-xs font-bold text-stone-950 tabular-nums">
+            <div className="relative z-[1] flex items-center gap-1 px-3 py-1 rounded-xl bg-black/55 text-[#f5d77f] border border-[#d4af37]/45 text-xs font-bold tabular-nums shrink-0">
               <span>
                 {calculatedCredits > 0
                   ? `${calculatedCredits} Credits`
@@ -871,16 +1115,66 @@ export const FaceSwapModal: React.FC = () => {
           <p className="text-[11px] text-center text-stone-400">
             {fxUnavailableMessage
               ? fxUnavailableMessage
-              : hasCredits
-              ? 'Server-authoritative pipeline with 100% exact credit refund on any failure.'
-              : `You need ${calculatedCredits} credits (Balance: ${userBalance}). Tap button above to get credits.`}
+              : missingInputsHint
+              ? missingInputsHint
+              : 'Server-authoritative pipeline with 100% exact credit refund on any failure.'}
           </p>
         </div>
       </footer>
 
+      {/* 409 Price Increase Confirmation Modal */}
+      {priceConfirmation && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="max-w-sm w-full bg-[#121118] border border-[#d4af37]/50 rounded-3xl p-5 space-y-4 shadow-2xl">
+            <h3 className="text-base font-extrabold text-white">Credit Cost Updated</h3>
+            <p className="text-xs text-stone-300 leading-relaxed">
+              Server routing / clip range recalculation updated the required credits from{' '}
+              <strong className="text-stone-100">{priceConfirmation.previousCredits} Credits</strong> to{' '}
+              <strong className="text-[#f5d77f]">{priceConfirmation.newRequiredCredits} Credits</strong>.
+              आपकी पुष्टि के बिना कोई अतिरिक्त क्रेडिट नहीं काटा गया है।
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPriceConfirmation(null);
+                  setPendingIdempotencyKey(null);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-stone-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const confirmCredits = priceConfirmation.newRequiredCredits;
+                  const idem = priceConfirmation.idempotencyKey;
+                  setCalculatedCredits(confirmCredits);
+                  setPriceConfirmation(null);
+                  submitGenerationRequest({
+                    confirmedCreditCost: confirmCredits,
+                    reuseIdempotencyKey: idem
+                  });
+                }}
+                className="flex-1 py-2.5 rounded-xl gold-button text-xs font-black cursor-pointer"
+              >
+                Confirm {priceConfirmation.newRequiredCredits} ✦
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <FaceSwapHelpModal
         isOpen={faceSwapHelpOpen}
+        placement={faceSwapHelpPlacement}
         onClose={() => setFaceSwapHelpOpen(false)}
+      />
+
+      <TutorialPlayerModal
+        isOpen={Boolean(tutorialModalPlacement)}
+        onClose={() => setTutorialModalPlacement(null)}
+        placement={tutorialModalPlacement || 'faceswap_create_own'}
       />
     </div>
   );

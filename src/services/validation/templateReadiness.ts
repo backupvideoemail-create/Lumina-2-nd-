@@ -87,10 +87,10 @@ function normalizeSlotRole(
 
   const lower = roleStr.toLowerCase();
   if (isCouple) {
-    if (lower === 'person_a' || slotId === 'partner_1' || slotId === 'slot_1' || index === 0) {
+    if (lower === 'person_a' || slotId === 'partner_1' || slotId === 'slot_1') {
       return 'CUSTOMER_SOURCE_PHOTO_PERSON_A';
     }
-    if (lower === 'person_b' || slotId === 'partner_2' || slotId === 'slot_2' || index === 1) {
+    if (lower === 'person_b' || slotId === 'partner_2' || slotId === 'slot_2') {
       return 'CUSTOMER_SOURCE_PHOTO_PERSON_B';
     }
   }
@@ -547,6 +547,28 @@ export function validateTemplateReadiness(
   } else if (tpl.type === 'photo' && isRegistryVideoOnlyWorkflow(resolvedWorkflow)) {
     errors.push(`Photo template cannot use video workflow '${resolvedWorkflow}'.`);
     promptAndWorkflow = false;
+  }
+
+  const declaredOp = String(tpl.operation || tpl.recipe?.operation || '').trim().toUpperCase();
+  if (declaredOp && declaredOp !== 'SMART_CANVAS') {
+    if (tpl.type === 'photo' && ['MOTION_TRANSFER', 'OBJECT_SWAP', 'VIDEO_FACE_REPLACEMENT'].includes(declaredOp)) {
+      errors.push(`Photo template cannot declare video operation '${declaredOp}'.`);
+      promptAndWorkflow = false;
+    } else if (tpl.type === 'video' && ['PHOTO_GENERATION', 'PHOTO_EDIT'].includes(declaredOp)) {
+      errors.push(`Video template cannot declare photo operation '${declaredOp}'.`);
+      promptAndWorkflow = false;
+    }
+    if (resolvedModel && engine !== 'SMART_TEMPLATE') {
+      const regForOp = getRegisteredModelEntry(resolvedModel);
+      if (regForOp) {
+        const wfSet = new Set(regForOp.supportedWorkflows.map((w) => w.workflow.toUpperCase()));
+        wfSet.add(regForOp.workflow.toUpperCase());
+        if (!wfSet.has(declaredOp)) {
+          errors.push(`Selected model '${resolvedModel}' is incompatible with operation '${declaredOp}'.`);
+          modelValid = false;
+        }
+      }
+    }
   }
 
   if (engine !== 'SMART_TEMPLATE') {
@@ -1126,7 +1148,9 @@ export function didTemplateExecutionRecipeChange(
     'sampleBefore',
     'referenceImageUrl',
     'drivingVideoUrl',
-    'inputType'
+    'inputType',
+    'routingMode',
+    'operation'
   ];
 
   for (const key of scalarKeys) {

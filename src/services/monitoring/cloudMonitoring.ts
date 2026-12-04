@@ -317,10 +317,12 @@ export function getHiggsfieldDiagnosticStatus(): {
     endpointReconciliation: {
       genjutsuLightMotionTransfer: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0',
       genjutsuLightObjectSwap: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0',
-      standardGenjutsuLegacy: 'https://api.higgsfield.ai/workflows/genjutsu (not used for customer routes)',
+      standardGenjutsuLegacy: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0 ($0.318/s @ 480p, $0.681/s @ 720p; 4-30s)',
+      standardGenjutsuMotionTransfer: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0',
+      standardGenjutsuRatesUsd: { '480p': 0.318, '720p': 0.681 },
       playgroundRatesUsd: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
       openApiDocRatesUsd: { '480p': 0.0739, '720p': 0.1471, '1080p': 0.2936 }
-    },
+    } as any,
     estimatedSingleRun: {
       model: 'hf_mult_motion_control_flash',
       workflow: 'MOTION_TRANSFER',

@@ -124,7 +124,13 @@ export const CreationsView: React.FC = () => {
   const filteredGenerations = generations.filter((g) => {
     if (statusFilter === 'all') return true;
     if (statusFilter === 'processing') {
-      return g.status === 'processing' || g.status === 'preparing' || g.status === 'uploading' || g.status === 'finalizing';
+      return (
+        g.status === 'processing' ||
+        g.status === 'preparing' ||
+        g.status === 'uploading' ||
+        g.status === 'finalizing' ||
+        g.status === 'submission_unknown'
+      );
     }
     return g.status === statusFilter;
   });
@@ -282,11 +288,16 @@ export const CreationsView: React.FC = () => {
                     <div className="absolute inset-0 bg-gradient-to-t from-black via-black/20 to-transparent pointer-events-none" />
 
                     {/* Status Badge */}
-                    <div className="absolute top-3 left-3 z-10">
+                    <div className="absolute top-3 left-3 z-10 flex flex-col gap-1">
                       {isProcessing ? (
                         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#1c1912]/90 border border-[#d4af37]/60 text-[10px] font-bold text-[#f5d77f] shadow-lg">
                           <span className="w-2 h-2 rounded-full bg-[#d4af37] animate-ping" />
                           <span>Synthesizing...</span>
+                        </div>
+                      ) : gen.status === 'submission_unknown' ? (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/90 border border-amber-400/60 text-[10px] font-bold text-amber-200 shadow-lg">
+                          <Clock className="w-3 h-3 text-amber-300" />
+                          <span>Verifying Submission...</span>
                         </div>
                       ) : gen.status === 'completed' ? (
                         <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
@@ -296,6 +307,11 @@ export const CreationsView: React.FC = () => {
                         <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-950/80 border border-red-500/40 text-[10px] font-bold text-red-300">
                           <AlertCircle className="w-3 h-3" />
                           <span>Failed (Refunded)</span>
+                        </div>
+                      )}
+                      {gen.partCount && gen.partCount > 1 && gen.partIndex && (
+                        <div className="w-fit px-2 py-0.5 rounded-full bg-black/80 border border-[#d4af37]/50 text-[9px] font-bold text-[#f5d77f]">
+                          Part {gen.partIndex}/{gen.partCount}
                         </div>
                       )}
                     </div>

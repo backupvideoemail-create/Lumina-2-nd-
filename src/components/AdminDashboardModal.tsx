@@ -334,6 +334,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const [readinessData, setReadinessData] = useState<any | null>(null);
   const [readinessError, setReadinessError] = useState<string | null>(null);
 
+  const [submissionUnknownList, setSubmissionUnknownList] = useState<any[]>([]);
+  const [submissionUnknownLoading, setSubmissionUnknownLoading] = useState(false);
+  const [submissionUnknownError, setSubmissionUnknownError] = useState<string | null>(null);
+  const [reconcilingGenId, setReconcilingGenId] = useState<string | null>(null);
+  const [reconcileInputs, setReconcileInputs] = useState<Record<string, { jobId: string; videoUrl: string; note: string }>>({});
+
   const [cacheStats, setCacheStats] = useState<MediaCacheTelemetry | null>(null);
   const [queueStats, setQueueStats] = useState<QueueStats | null>(null);
 
@@ -520,9 +526,64 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
           setReadinessData(null);
           setReadinessError(err?.message || 'Network error');
         }
+      })(),
+      (async () => {
+        setSubmissionUnknownLoading(true);
+        try {
+          const res = await fetch('/api/admin/generations/submission-unknown', { headers: getHeaders() });
+          if (res.ok) {
+            const data = await res.json();
+            setSubmissionUnknownList(Array.isArray(data?.items) ? data.items : []);
+            setSubmissionUnknownError(null);
+          } else {
+            const errData = await res.json().catch(() => ({}));
+            setSubmissionUnknownError(errData?.error || `HTTP ${res.status}`);
+          }
+        } catch (err: any) {
+          setSubmissionUnknownError(err?.message || 'Network error');
+        } finally {
+          setSubmissionUnknownLoading(false);
+        }
       })()
     ]);
   }, [getHeaders]);
+
+  const handleReconcileUnknownGeneration = useCallback(async (
+    genId: string,
+    action: 'attach_provider_job' | 'completed' | 'failed_uncharged'
+  ) => {
+    setReconcilingGenId(genId);
+    setSubmissionUnknownError(null);
+    const input = reconcileInputs[genId] || { jobId: '', videoUrl: '', note: '' };
+    try {
+      const res = await fetch(`/api/admin/generations/${encodeURIComponent(genId)}/reconcile-unknown`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getHeaders()
+        },
+        body: JSON.stringify({
+          action,
+          ...(action === 'attach_provider_job' && input.jobId.trim()
+            ? input.jobId.trim().startsWith('http')
+              ? { providerStatusUrl: input.jobId.trim() }
+              : { providerRequestId: input.jobId.trim() }
+            : {}),
+          ...(action === 'completed' && input.videoUrl.trim() ? { resultVideoUrl: input.videoUrl.trim() } : {}),
+          ...(input.note.trim() ? { note: input.note.trim() } : {})
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Reconciliation failed (HTTP ${res.status})`);
+      }
+      await fetchDiagnosticsSummary();
+    } catch (err: any) {
+      setSubmissionUnknownError(err?.message || 'Failed to reconcile generation');
+    } finally {
+      setReconcilingGenId(null);
+    }
+  }, [getHeaders, reconcileInputs, fetchDiagnosticsSummary]);
 
   const fetchLogs = useCallback(async (page: number) => {
     setLogsLoading(true);
@@ -1753,6 +1814,124 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
                   </div>
                 </div>
               )}
+
+              {/* Uncertain Provider Submissions (SUBMISSION_UNKNOWN) Reconciliation Panel */}
+              <div className="p-4 rounded-2xl bg-black/40 border border-amber-500/30 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    <h5 className="text-xs font-bold uppercase tracking-wider text-white">
+                      Uncertain Provider Submissions (SUBMISSION_UNKNOWN Reconciliation)
+                    </h5>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-[10px] tabular-nums">
+                    Pending: {submissionUnknownList.length}
+                  </span>
+                </div>
+
+                {submissionUnknownError && (
+                  <div className="p-2.5 rounded-xl bg-rose-950/30 border border-rose-500/40 text-rose-200 text-xs">
+                    {submissionUnknownError}
+                  </div>
+                )}
+
+                {submissionUnknownLoading ? (
+                  <div className="text-xs text-stone-400 py-3">Checking uncertain provider submissions...</div>
+                ) : submissionUnknownList.length === 0 ? (
+                  <div className="text-xs text-stone-400 py-2">
+                    No uncertain submissions awaiting reconciliation. Timeout-protected jobs never auto-refund blindly until verified here.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {submissionUnknownList.map((genItem) => {
+                      const fields = reconcileInputs[genItem.id] || { jobId: '', videoUrl: '', note: '' };
+                      const isBusy = reconcilingGenId === genItem.id;
+                      return (
+                        <div key={genItem.id} className="p-3 rounded-xl bg-black/60 border border-amber-500/25 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-bold text-white">{genItem.templateTitle || 'Generation Job'}</span>
+                              <span className="ml-2 font-mono text-[10px] text-amber-300">
+                                {genItem.id} · {genItem.creditCost}✦ reserved
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-stone-400">
+                              User: {genItem.userId} · {genItem.model}
+                            </span>
+                          </div>
+                          {genItem.error && (
+                            <p className="text-[11px] text-amber-200/90 font-mono break-words">{genItem.error}</p>
+                          )}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={fields.jobId}
+                              onChange={(e) =>
+                                setReconcileInputs((prev) => ({
+                                  ...prev,
+                                  [genItem.id]: { ...fields, jobId: e.target.value }
+                                }))
+                              }
+                              placeholder="Provider Request ID or Status URL"
+                              className="px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-[11px] text-white font-mono focus:outline-none focus:border-amber-400"
+                            />
+                            <input
+                              type="text"
+                              value={fields.videoUrl}
+                              onChange={(e) =>
+                                setReconcileInputs((prev) => ({
+                                  ...prev,
+                                  [genItem.id]: { ...fields, videoUrl: e.target.value }
+                                }))
+                              }
+                              placeholder="Result Video URL (if completed)"
+                              className="px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-[11px] text-white font-mono focus:outline-none focus:border-amber-400"
+                            />
+                            <input
+                              type="text"
+                              value={fields.note}
+                              onChange={(e) =>
+                                setReconcileInputs((prev) => ({
+                                  ...prev,
+                                  [genItem.id]: { ...fields, note: e.target.value }
+                                }))
+                              }
+                              placeholder="Admin verification note"
+                              className="px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-[11px] text-white focus:outline-none focus:border-amber-400"
+                            />
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy || !fields.jobId.trim()}
+                              onClick={() => handleReconcileUnknownGeneration(genItem.id, 'attach_provider_job')}
+                              className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 font-bold text-[11px] cursor-pointer disabled:opacity-40"
+                            >
+                              Attach Provider Job
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleReconcileUnknownGeneration(genItem.id, 'completed')}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-bold text-[11px] cursor-pointer disabled:opacity-40"
+                            >
+                              Mark Completed
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleReconcileUnknownGeneration(genItem.id, 'failed_uncharged')}
+                              className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 font-bold text-[11px] cursor-pointer disabled:opacity-40"
+                            >
+                              Verify Uncharged & Refund Credits
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

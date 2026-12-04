@@ -22,7 +22,10 @@ import {
   Wallet,
   Trash2,
   Users,
-  Video as VideoIcon
+  Video as VideoIcon,
+  ChevronDown,
+  ChevronUp,
+  Sliders
 } from 'lucide-react';
 import { Template, TemplateInputDef, FxRateStatus } from '../types';
 import {
@@ -37,11 +40,14 @@ import {
   calculateAuthoritativeTemplateCost,
   calculateCustomerTemplateQuote,
   calculateEstimatedProviderCostUsd,
+  calculateMultiPartFaceSwapQuote,
+  computeMultiPartSegments,
   getRegisteredModelEntry,
   MODEL_REGISTRY,
   resolveCanonicalModelId,
   resolveTemplateCapability
 } from '../services/pricing/pricingService';
+import { WatchVideoButton, TutorialPlayerModal, HowItWorksControls } from './FaceSwapHelpModal';
 import { queueHdDownload, protectMediaUrl, unprotectMediaUrl, isCachedBlobUrl } from '../services/media/hdDownloadQueue';
 import {
   getNetworkPlaybackProfile,
@@ -141,6 +147,12 @@ export const TemplateDetailModal: React.FC = () => {
     setIsDraggingSlider(false);
     setCopiedError(false);
     setFaceRefPhotos([]);
+    setShowAdvancedSettings(false);
+    setLikenessConsentAccepted(false);
+    setTutorialModalOpen(false);
+    setUploadedSlotVideoDuration(null);
+    setPriceConfirmation(null);
+    setPendingIdempotencyKey(null);
   }, [selectedTemplate?.id]);
 
   const pointerStartRef = useRef<{ x: number; y: number; isHorizontalDrag: boolean } | null>(null);
@@ -380,7 +392,20 @@ export const TemplateDetailModal: React.FC = () => {
   const [wardrobeSourceA, setWardrobeSourceA] = useState<'AUTO' | 'CUSTOMER_PHOTO' | 'TEMPLATE_VIDEO'>('AUTO');
   const [wardrobeSourceB, setWardrobeSourceB] = useState<'AUTO' | 'CUSTOMER_PHOTO' | 'TEMPLATE_VIDEO'>('AUTO');
   const [selectedResolution, setSelectedResolution] = useState<'480p' | '720p' | '1080p'>('720p');
-  const [selectedDuration, setSelectedDuration] = useState<number>(5);
+  const [selectedDuration, setSelectedDuration] = useState<number>(7);
+  const [startSeconds, setStartSeconds] = useState<number>(0);
+  const [endSeconds, setEndSeconds] = useState<number>(7);
+  const [uploadedSlotVideoDuration, setUploadedSlotVideoDuration] = useState<number | null>(null);
+  const [longVideoPreference, setLongVideoPreference] = useState<'auto_multipart' | 'single_continuous'>('auto_multipart');
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState<boolean>(false);
+  const [likenessConsentAccepted, setLikenessConsentAccepted] = useState<boolean>(false);
+  const [tutorialModalOpen, setTutorialModalOpen] = useState<boolean>(false);
+  const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | null>(null);
+  const [priceConfirmation, setPriceConfirmation] = useState<{
+    previousCredits: number;
+    newRequiredCredits: number;
+    idempotencyKey: string;
+  } | null>(null);
 
   useEffect(() => {
     if (selectedTemplate) {
@@ -390,8 +415,15 @@ export const TemplateDetailModal: React.FC = () => {
       const cap = resolveTemplateCapability(selectedTemplate);
       const modelEntry = cap.modelEntry || getRegisteredModelEntry(selectedTemplate.model);
       const isSmartSelected = cap.isSmartCanvas || Boolean((selectedTemplate as any).smartAssetRole);
+      const isHiggsfieldSelected = Boolean(
+        selectedTemplate.isFaceSwap ||
+        modelEntry?.provider === 'higgsfield' ||
+        (selectedTemplate.model || '').startsWith('hf_')
+      );
       const verifiedResolutions = cap.supportedResolutions;
-      if (verifiedResolutions.length > 0) {
+      if (isHiggsfieldSelected) {
+        setSelectedResolution(modelEntry?.appDefaultResolution === '720p' ? '720p' : '480p');
+      } else if (verifiedResolutions.length > 0) {
         setSelectedResolution(verifiedResolutions[0]);
       } else if (modelEntry?.appDefaultResolution) {
         setSelectedResolution(modelEntry.appDefaultResolution);
@@ -402,6 +434,12 @@ export const TemplateDetailModal: React.FC = () => {
       }
       if (isSmartSelected) {
         setSelectedDuration(selectedTemplate.durationSeconds || 5);
+      } else if (isHiggsfieldSelected) {
+        const clipMax = Math.max(4, Math.round(selectedTemplate.durationSeconds || 15));
+        const defaultTarget = Math.min(7, clipMax);
+        setSelectedDuration(defaultTarget);
+        setStartSeconds(0);
+        setEndSeconds(defaultTarget);
       } else if (modelEntry?.appDefaultDurationSeconds) {
         setSelectedDuration(modelEntry.appDefaultDurationSeconds);
       } else if (selectedTemplate.durationSeconds) {
@@ -424,8 +462,16 @@ export const TemplateDetailModal: React.FC = () => {
 
   const canonicalModel = tplCapability.canonicalModel || resolveCanonicalModelId(tpl.model) || tpl.model || '';
   const modelEntry = tplCapability.modelEntry || getRegisteredModelEntry(tpl.model);
+  const isHiggsfieldMotionTemplate = Boolean(
+    tpl.isFaceSwap ||
+    modelEntry?.provider === 'higgsfield' ||
+    canonicalModel.startsWith('hf_')
+  );
+
   const supportedResolutions: Array<'480p' | '720p' | '1080p'> = isSmartTemplate
     ? ['720p', '1080p']
+    : isHiggsfieldMotionTemplate
+    ? ['480p', '720p']
     : modelEntry
     ? (() => {
         const explicitlySupported = (Object.entries(modelEntry.resolutionTariffs) as Array<['480p' | '720p' | '1080p', any]>)
@@ -440,9 +486,21 @@ export const TemplateDetailModal: React.FC = () => {
       })()
     : tplCapability.supportedResolutions;
 
+  const clipTotalDuration = isHiggsfieldMotionTemplate
+    ? Math.max(4, Math.round(uploadedSlotVideoDuration || tpl.durationSeconds || matchingScene?.durationSeconds || 15))
+    : Math.max(4, Math.round(tpl.durationSeconds || 7));
+  const safeStart = Math.max(0, Math.min(startSeconds, Math.max(0, clipTotalDuration - 4)));
+  const safeEnd = Math.max(safeStart + 4, Math.min(endSeconds, clipTotalDuration));
+  const trimmedDuration = Math.max(4, Math.round(safeEnd - safeStart));
+  const isLongRange = isHiggsfieldMotionTemplate && trimmedDuration > 15;
+  const canUseSingleContinuous = trimmedDuration <= 30;
+  const multiPartSegments = isLongRange ? computeMultiPartSegments(trimmedDuration, safeStart) : [];
+
   const selectedResolutionTariff = modelEntry?.resolutionTariffs[selectedResolution];
   const isResolutionSupported = isSmartTemplate
     ? true
+    : isHiggsfieldMotionTemplate
+    ? (selectedResolution === '480p' || selectedResolution === '720p')
     : modelEntry
     ? Boolean(
         selectedResolutionTariff?.supportStatus === 'SUPPORTED' ||
@@ -452,24 +510,46 @@ export const TemplateDetailModal: React.FC = () => {
 
   const isDurationSupported = isSmartTemplate || modelEntry?.billingUnit === 'per_image' || tplCapability.isLegacyCustomOverride
     ? true
+    : isHiggsfieldMotionTemplate
+    ? (trimmedDuration >= 4 && trimmedDuration <= 60)
     : (modelEntry?.minDurationSeconds !== undefined && modelEntry?.maxDurationSeconds !== undefined
         ? (selectedDuration >= modelEntry.minDurationSeconds && selectedDuration <= modelEntry.maxDurationSeconds)
         : (modelEntry?.appDefaultDurationSeconds !== undefined ? selectedDuration === modelEntry.appDefaultDurationSeconds : false));
 
-  const customerQuote = calculateCustomerTemplateQuote({
-    modelId: canonicalModel,
-    type: tpl.type,
-    resolution: (selectedResolution === '480p' || selectedResolution === '720p' || selectedResolution === '1080p') ? selectedResolution : undefined,
-    durationSeconds: selectedDuration || tpl.durationSeconds,
-    sourceVideoDurationSeconds:
-      modelEntry?.provider === 'higgsfield' || canonicalModel.startsWith('hf_')
-        ? Math.min(15, tpl.durationSeconds || selectedDuration || 4)
-        : undefined,
-    engine: tpl.engine,
-    creditCost: tpl.creditCost,
-    providerCostUsd: tpl.providerCostUsd,
-    fxRateOverride: liveFxStatus?.isFresh && liveFxStatus.rate ? liveFxStatus.rate : undefined
-  });
+  const hfMultiPartQuote = isHiggsfieldMotionTemplate
+    ? calculateMultiPartFaceSwapQuote({
+        routingMode: tpl.routingMode || 'auto',
+        pinnedModelId: canonicalModel || 'hf_mult_motion_control_flash',
+        workflow: tpl.workflow,
+        resolution: selectedResolution === '720p' ? '720p' : '480p',
+        startSeconds: safeStart,
+        endSeconds: safeEnd,
+        totalSourceDurationSeconds: clipTotalDuration,
+        longVideoPreference:
+          isLongRange && longVideoPreference === 'single_continuous' && canUseSingleContinuous
+            ? 'single_continuous'
+            : 'auto_multipart',
+        fxRateOverride: liveFxStatus?.isFresh && liveFxStatus.rate ? liveFxStatus.rate : undefined
+      })
+    : null;
+
+  const customerQuote = hfMultiPartQuote
+    ? ({
+        status: hfMultiPartQuote.status,
+        credits: hfMultiPartQuote.credits,
+        fxRate: hfMultiPartQuote.usdToInrRate
+      } as any)
+    : calculateCustomerTemplateQuote({
+        modelId: canonicalModel,
+        type: tpl.type,
+        resolution: (selectedResolution === '480p' || selectedResolution === '720p' || selectedResolution === '1080p') ? selectedResolution : undefined,
+        durationSeconds: selectedDuration || tpl.durationSeconds,
+        sourceVideoDurationSeconds: undefined,
+        engine: tpl.engine,
+        creditCost: tpl.creditCost,
+        providerCostUsd: tpl.providerCostUsd,
+        fxRateOverride: liveFxStatus?.isFresh && liveFxStatus.rate ? liveFxStatus.rate : undefined
+      });
 
   const isVerifiedAdminUser = Boolean(isAdmin && serverAdminVerified);
   const isCustomerPaused = Boolean(generationGate?.customerGenerationPaused && !isVerifiedAdminUser);
@@ -625,20 +705,47 @@ export const TemplateDetailModal: React.FC = () => {
       setUploadError('Selected file is empty (0 bytes). Please choose a valid photo or video.');
       return;
     }
-    const MAX_SIZE = 40 * 1024 * 1024;
-    if (file.size > MAX_SIZE) {
-      setUploadError('File size exceeds 40MB limit. Please upload a smaller file.');
-      return;
-    }
 
-    const isVideoFile = file.type.startsWith('video');
+    const isVideoFile =
+      file.type.startsWith('video') || /\.(mp4|mov|webm)$/i.test(file.name);
     if (activePickingSlot.type === 'image' && isVideoFile) {
       setUploadError('This slot requires a photo (JPG, PNG, WEBP).');
       return;
     }
-    if (activePickingSlot.type === 'video' && !isVideoFile) {
-      setUploadError('This slot requires a video (MP4, MOV).');
-      return;
+    if (activePickingSlot.type === 'video') {
+      const isMp4OrMov =
+        file.type === 'video/mp4' ||
+        file.type === 'video/quicktime' ||
+        /\.(mp4|mov)$/i.test(file.name);
+      if (!isMp4OrMov) {
+        setUploadError('केवल MP4 या MOV वीडियो अपलोड करें (Unsupported format). Only MP4 and MOV videos are supported.');
+        return;
+      }
+      if (file.size > 25 * 1024 * 1024) {
+        setUploadError('Video size 25MB limit से ज्यादा है। कृपया 25MB से छोटा MP4/MOV वीडियो चुनें (Max 25MB).');
+        return;
+      }
+      try {
+        const objUrl = URL.createObjectURL(file);
+        const vidEl = document.createElement('video');
+        vidEl.preload = 'metadata';
+        vidEl.onloadedmetadata = () => {
+          URL.revokeObjectURL(objUrl);
+          if (Number.isFinite(vidEl.duration) && vidEl.duration >= 3.8) {
+            const total = Math.max(4, Math.ceil(vidEl.duration));
+            setUploadedSlotVideoDuration(total);
+            setStartSeconds(0);
+            setEndSeconds(Math.min(7, total));
+          }
+        };
+        vidEl.src = objUrl;
+      } catch {}
+    } else {
+      const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
+      if (file.size > MAX_IMAGE_SIZE) {
+        setUploadError('Photo size exceeds 20MB limit. Please upload a smaller photo.');
+        return;
+      }
     }
 
     const slotTargetId = activePickingSlot.id;
@@ -665,7 +772,9 @@ export const TemplateDetailModal: React.FC = () => {
     openFaceSwapModal('upload', null);
   };
 
-  const handleGenerateClick = async () => {
+  const requiresLikenessConsent = Boolean(tpl.isFaceSwap || isHiggsfieldMotionTemplate);
+
+  const handleGenerateClick = async (confirmOverride?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string }) => {
     if (isSinglePersonFaceSwap) {
       if (faceRefPhotos.length < 1 || faceRefPhotos.length > 8) {
         setUploadError('Please upload 1 to 8 clear face photos of the same person (4–5 photos recommended).');
@@ -677,6 +786,11 @@ export const TemplateDetailModal: React.FC = () => {
       } else {
         setUploadError(`Please add all required inputs (${filledSlotsCount}/${totalSlots} added).`);
       }
+      return;
+    }
+
+    if (requiresLikenessConsent && !likenessConsentAccepted) {
+      setUploadError('कृपया जारी रखने से पहले Likeness Consent चेकबॉक्स की पुष्टि करें (Confirm likeness consent above).');
       return;
     }
 
@@ -747,9 +861,26 @@ export const TemplateDetailModal: React.FC = () => {
       return;
     }
 
+    const activeIdemKey =
+      confirmOverride?.reuseIdempotencyKey ||
+      pendingIdempotencyKey ||
+      `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setPendingIdempotencyKey(activeIdemKey);
+
+    const effectiveLongPref: 'auto_multipart' | 'single_continuous' =
+      isLongRange && longVideoPreference === 'single_continuous' && canUseSingleContinuous
+        ? 'single_continuous'
+        : 'auto_multipart';
+
     const generationOptions = {
       resolution: selectedResolution,
-      durationSeconds: selectedDuration,
+      durationSeconds: isHiggsfieldMotionTemplate ? trimmedDuration : selectedDuration,
+      startSeconds: isHiggsfieldMotionTemplate ? safeStart : undefined,
+      endSeconds: isHiggsfieldMotionTemplate ? safeEnd : undefined,
+      longVideoPreference: isHiggsfieldMotionTemplate ? effectiveLongPref : undefined,
+      confirmedCreditCost: confirmOverride?.confirmedCreditCost ?? (isVerifiedAdminUser ? 0 : liveCreditCost),
+      likenessConsentAccepted: requiresLikenessConsent ? true : undefined,
+      idempotencyKey: activeIdemKey,
       model: tpl.model,
       wardrobeSource,
       wardrobeSourceA,
@@ -768,7 +899,7 @@ export const TemplateDetailModal: React.FC = () => {
       return;
     }
 
-    if (!hasCredits) {
+    if (!hasCredits && !confirmOverride?.confirmedCreditCost) {
       setInsufficientCreditsModal({
         open: true,
         requiredCredits: liveCreditCost,
@@ -786,7 +917,14 @@ export const TemplateDetailModal: React.FC = () => {
         ? await generateFaceSwapVideo({
             sceneId: tpl.faceSwapSceneId || tpl.id,
             sourceVideoUrl: matchingScene?.sourceVideoPreview || tpl.drivingVideoUrl || tpl.sampleBefore,
-            durationSeconds: selectedDuration || tpl.durationSeconds || 4,
+            durationSeconds: trimmedDuration,
+            startSeconds: safeStart,
+            endSeconds: safeEnd,
+            resolution: selectedResolution === '720p' ? '720p' : '480p',
+            longVideoPreference: effectiveLongPref,
+            confirmedCreditCost: confirmOverride?.confirmedCreditCost ?? (isVerifiedAdminUser ? 0 : liveCreditCost),
+            likenessConsentAccepted: true,
+            idempotencyKey: activeIdemKey,
             faceReferenceBase64List: faceRefPhotos,
             customInstructions: finalPrompt ? finalPrompt.slice(0, 300) : undefined
           })
@@ -801,8 +939,17 @@ export const TemplateDetailModal: React.FC = () => {
     setIsGenerating(false);
 
     if (res.success) {
+      setPriceConfirmation(null);
+      setPendingIdempotencyKey(null);
       setSelectedTemplate(null);
+    } else if (res.errorCode === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' && res.priceIncrease) {
+      setPriceConfirmation({
+        previousCredits: res.priceIncrease.previousCredits,
+        newRequiredCredits: res.priceIncrease.newRequiredCredits,
+        idempotencyKey: activeIdemKey
+      });
     } else {
+      setPendingIdempotencyKey(null);
       setUploadError(res.error || 'Generation failed');
       setDiagnosticDetails({
         httpStatus: res.httpStatus ?? 400,
@@ -1330,6 +1477,25 @@ export const TemplateDetailModal: React.FC = () => {
           </section>
         )}
 
+        {/* MODE & TEMPLATE GUIDE BAR (Photo / Video + Template Detail Help) */}
+        <section className="p-3 rounded-2xl luxury-surface-card space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-300">
+              {isVideo ? 'Video Generation Guide' : 'Photo Generation Guide'}
+            </span>
+            <HowItWorksControls
+              placement={isVideo ? 'video_generation' : 'photo_generation'}
+              compact
+            />
+          </div>
+          <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-300">
+              Template Usage &amp; Preview Help
+            </span>
+            <HowItWorksControls placement="template_detail_help" compact />
+          </div>
+        </section>
+
         {/* 3. MULTI-INPUT SLOTS / DIRECT FACE SWAP PHOTOS AREA */}
         <section className="space-y-2.5">
           {isSinglePersonFaceSwap ? (
@@ -1343,9 +1509,12 @@ export const TemplateDetailModal: React.FC = () => {
                     {faceRefPhotos.length}/8
                   </span>
                 </div>
-                <span className="text-[10px] font-semibold text-amber-300/95">
-                  4–5 Photos Recommended
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-semibold text-amber-300/95">
+                    4–5 Photos Recommended
+                  </span>
+                  <HowItWorksControls placement="faceswap_reference_photos" compact />
+                </div>
               </div>
 
               <p className="text-[11px] text-stone-300 px-1 leading-relaxed">
@@ -1396,7 +1565,7 @@ export const TemplateDetailModal: React.FC = () => {
             </>
           ) : (
             <>
-              <div className="flex items-center justify-between px-1">
+              <div className="flex items-center justify-between px-1 gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-black uppercase tracking-wider text-white">
                     {hasVideoSlots ? 'Select Video' : 'Add User Face Photo'}
@@ -1406,9 +1575,14 @@ export const TemplateDetailModal: React.FC = () => {
                   </span>
                 </div>
 
-                <span className="text-[10px] text-stone-400 font-medium">
-                  {tpl.aspectRatio} Portrait
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] text-stone-400 font-medium">
+                    {tpl.aspectRatio} Portrait
+                  </span>
+                  {!hasVideoSlots && (
+                    <HowItWorksControls placement="faceswap_reference_photos" compact />
+                  )}
+                </div>
               </div>
 
               {/* DYNAMIC UPLOAD SLOTS GENERATED FROM CONTRACT */}
@@ -1512,7 +1686,165 @@ export const TemplateDetailModal: React.FC = () => {
           )}
 
           {/* VIDEO RESOLUTION & DURATION CONTROLS (IF VIDEO TEMPLATE) */}
-          {tpl.type === 'video' && (
+          {tpl.type === 'video' && isHiggsfieldMotionTemplate ? (
+            <div className="p-3 rounded-2xl bg-[#121018] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-white flex items-center gap-1.5">
+                  <Play className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Clip Duration &amp; Quality</span>
+                </span>
+                <span className="font-mono font-bold text-amber-300">
+                  {trimmedDuration}s ({safeStart}s→{safeEnd}s) · {selectedResolution}
+                  {hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` · ${hfMultiPartQuote.partCount} Parts` : ''}
+                </span>
+              </div>
+
+              {isLongRange && hfMultiPartQuote && (
+                <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-200 flex items-center justify-between">
+                  <span>
+                    {hfMultiPartQuote.partCount > 1
+                      ? `Multi-Part (${hfMultiPartQuote.partCount} parts: ${multiPartSegments.map((s) => `${s.durationSeconds}s`).join(' + ')})`
+                      : 'Single Continuous ≤ 30s (Standard Genjutsu)'}
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowAdvancedSettings((prev) => !prev)}
+                className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-bold text-stone-200 flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
+                  <span>Advanced Settings (Resolution, Start/End Trim{isLongRange ? ', Multi-Part' : ''})</span>
+                </span>
+                {showAdvancedSettings ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
+              </button>
+
+              {showAdvancedSettings && (
+                <div className="pt-2 space-y-3 border-t border-white/10">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-stone-300 flex items-center gap-1.5">
+                        <Layers className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Output Quality</span>
+                      </span>
+                      <span className="text-[10px] text-stone-400">480p / 720p Supported</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['480p', '720p'] as const).map((res) => (
+                        <button
+                          key={res}
+                          type="button"
+                          onClick={() => setSelectedResolution(res)}
+                          className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            selectedResolution === res
+                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
+                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                          }`}
+                        >
+                          {res} {res === '480p' ? '(Economy)' : '(Standard)'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Start / End Time Trimmer (also works on compatible preset FaceSwap videos!) */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
+                        <span className="font-bold">Start Time</span>
+                        <span className="font-mono text-amber-300">{safeStart}s</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, clipTotalDuration - 4)}
+                        step={1}
+                        value={safeStart}
+                        onChange={(e) => {
+                          const nextStart = Number(e.target.value);
+                          setStartSeconds(nextStart);
+                          if (endSeconds < nextStart + 4) {
+                            setEndSeconds(Math.min(clipTotalDuration, nextStart + 4));
+                          }
+                        }}
+                        className="w-full accent-[#d4af37] cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
+                        <span className="font-bold">End Time</span>
+                        <span className="font-mono text-amber-300">{safeEnd}s</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={Math.min(clipTotalDuration, safeStart + 4)}
+                        max={clipTotalDuration}
+                        step={1}
+                        value={safeEnd}
+                        onChange={(e) => setEndSeconds(Math.max(safeStart + 4, Number(e.target.value)))}
+                        className="w-full accent-[#d4af37] cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-stone-400">
+                    <span>Clip Max: {clipTotalDuration}s · Selected: {trimmedDuration}s</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStartSeconds(0);
+                        setEndSeconds(Math.min(7, clipTotalDuration));
+                      }}
+                      className="text-amber-300 hover:underline font-bold cursor-pointer"
+                    >
+                      Reset 7s
+                    </button>
+                  </div>
+
+                  {isLongRange && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => setLongVideoPreference('auto_multipart')}
+                        className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer ${
+                          longVideoPreference === 'auto_multipart' || !canUseSingleContinuous
+                            ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
+                            : 'bg-white/5 border-white/10 text-stone-300'
+                        }`}
+                      >
+                        <span className="font-bold block">Auto Multi-Part</span>
+                        <span className="text-[10px] text-stone-400">Cheaper 15s chunks</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canUseSingleContinuous}
+                        onClick={() => canUseSingleContinuous && setLongVideoPreference('single_continuous')}
+                        className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer disabled:opacity-40 ${
+                          longVideoPreference === 'single_continuous' && canUseSingleContinuous
+                            ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
+                            : 'bg-white/5 border-white/10 text-stone-300'
+                        }`}
+                      >
+                        <span className="font-bold block">Single Continuous ≤30s</span>
+                        <span className="text-[10px] text-stone-400">
+                          {canUseSingleContinuous ? 'Standard Genjutsu' : 'Unavailable >30s'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isQuotePending && isVerifiedAdminUser && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                  <span>⚡ Admin notice: Provider quote or model tariff needs check ({customerQuote.status}).</span>
+                </div>
+              )}
+            </div>
+          ) : tpl.type === 'video' && (
             <div className="p-3 rounded-2xl bg-[#121018] border border-white/10 space-y-3">
               {/* Quality / Resolution Selection */}
               <div className="space-y-1.5">
@@ -1602,7 +1934,7 @@ export const TemplateDetailModal: React.FC = () => {
                       ))
                   ) : (
                     <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
-                      {tpl.durationSeconds || 4}s Standard Output
+                      {tpl.durationSeconds || 7}s Standard Output
                     </div>
                   )}
                 </div>
@@ -1719,7 +2051,7 @@ export const TemplateDetailModal: React.FC = () => {
           {(() => {
             const isSmartCanvasCustom = isSmartCanvasCustomization(tpl);
             return (
-              <div className="space-y-2.5 p-3.5 rounded-2xl bg-[#121018] border border-white/10">
+              <div className="space-y-2.5 p-3.5 rounded-2xl luxury-surface-card">
                 <div className="flex items-center justify-between gap-2">
                   <label htmlFor="custom-instructions-input" className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-amber-400" />
@@ -1756,7 +2088,7 @@ export const TemplateDetailModal: React.FC = () => {
                         }}
                         className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
                           isSelected
-                            ? 'bg-amber-400/15 border-amber-400/70 text-amber-100'
+                            ? 'luxury-irid-thin-selected text-amber-100'
                             : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
                         }`}
                       >
@@ -1778,7 +2110,7 @@ export const TemplateDetailModal: React.FC = () => {
                       ? 'Optional: Write a short caption, date note, or greeting for this frame...'
                       : 'Optional: e.g. Remove sunglasses, navy suit, or leave blank for exact template style...'
                   }
-                  className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 transition-colors resize-none"
+                  className="w-full px-3 py-2 rounded-xl luxury-input-focus text-xs text-white placeholder-stone-500 resize-none"
                 />
                 <p className="text-[10px] text-stone-400 leading-tight">
                   {isSmartCanvasCustom
@@ -1788,6 +2120,29 @@ export const TemplateDetailModal: React.FC = () => {
               </div>
             );
           })()}
+
+          {/* REQUIRED LIKENESS CONSENT (FaceSwap / Higgsfield Motion Transfer) */}
+          {requiresLikenessConsent && (
+            <div className="p-3.5 rounded-2xl luxury-surface-card">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={likenessConsentAccepted}
+                  onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
+                />
+                <div className="space-y-0.5 text-xs">
+                  <span className="font-bold text-white flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
+                    <span>Likeness Consent (आवश्यक अनुमति) *</span>
+                  </span>
+                  <p className="text-[10.5px] text-stone-300 leading-relaxed">
+                    मैं पुष्टि करता/करती हूँ कि अपलोड की गई फोटो मेरी अपनी है या मुझे इसके AI FaceSwap उपयोग की अनुमति है। I confirm I have consent for all uploaded likenesses.
+                  </p>
+                </div>
+              </label>
+            </div>
+          )}
 
           {/* SAFE DIAGNOSTIC ERROR DISPLAY WITH COPY DETAILS */}
           {uploadError && (
@@ -1903,11 +2258,11 @@ export const TemplateDetailModal: React.FC = () => {
 
         {/* 5. SECONDARY CREATE OWN CTA FOR FACE SWAP TEMPLATES ONLY */}
         {tpl.isFaceSwap && (
-          <section className="pt-3 border-t border-white/10">
+          <section className="pt-3 border-t border-white/10 space-y-2.5">
             <button
               type="button"
               onClick={handleOpenCreateOwnStudio}
-              className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-stone-200 hover:text-white text-xs font-bold flex items-center justify-between transition-all cursor-pointer"
+              className="w-full min-h-[44px] py-3 px-4 rounded-2xl luxury-surface-card hover:brightness-110 text-stone-100 text-xs font-bold flex items-center justify-between transition-all cursor-pointer"
             >
               <div className="flex items-center gap-2.5 text-left">
                 <VideoIcon className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -1920,6 +2275,13 @@ export const TemplateDetailModal: React.FC = () => {
               </div>
               <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
             </button>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+              <span className="text-[11px] text-stone-400">
+                Create Own Tutorial Guide
+              </span>
+              <HowItWorksControls placement="faceswap_create_own" compact />
+            </div>
           </section>
         )}
       </main>
@@ -1938,62 +2300,80 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           )}
 
-          <button
-            onClick={handleGenerateClick}
-            disabled={
-              isGenerating ||
-              isCustomerPaused ||
-              isTemplateBlockedForCustomer ||
-              !isReadyForSubmit ||
-              isQuotePending ||
-              liveCreditCost <= 0
-            }
-            className={`w-full py-3.5 sm:py-4 px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+          {(() => {
+            const isCtaReady =
+              !isGenerating &&
               !isCustomerPaused &&
               !isTemplateBlockedForCustomer &&
               isReadyForSubmit &&
+              (!requiresLikenessConsent || likenessConsentAccepted) &&
               !isQuotePending &&
-              liveCreditCost > 0
-                ? 'gold-button shadow-[0_10px_30px_rgba(212,175,55,0.35)]'
-                : 'bg-stone-800 text-stone-400 border border-white/10'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {isGenerating ? (
-                <>
-                  <RefreshCw className="w-5 h-5 animate-spin" />
-                  <span>Generating AI Result...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-5 h-5 fill-current" />
-                  <span>
-                    {isCustomerPaused
-                      ? 'Generation Temporarily Paused'
-                      : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
-                      ? (isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable')
-                      : isSinglePersonFaceSwap
-                      ? (isReadyForSubmit ? 'Swap Face Now' : 'Add Face Photos (4–5 Recommended)')
-                      : tpl.isFaceSwap
-                      ? (isAllInputsReady ? 'Swap Face Now' : 'Upload Couple Photos to Continue')
-                      : isAllInputsReady
-                      ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
-                      : (tpl.category === 'Couple'
-                          ? (filledSlotsCount === 0 ? 'Upload 2 Photos to Continue' : 'Upload Partner Photo to Continue')
-                          : `Add ${totalSlots - filledSlotsCount} More ${hasVideoSlots ? 'Video' : 'Photo'}`)}
-                  </span>
-                </>
-              )}
-            </div>
+              liveCreditCost > 0;
+            return (
+              <button
+                onClick={() => handleGenerateClick()}
+                disabled={
+                  isGenerating ||
+                  isCustomerPaused ||
+                  isTemplateBlockedForCustomer ||
+                  !isReadyForSubmit ||
+                  (requiresLikenessConsent && !likenessConsentAccepted) ||
+                  isQuotePending ||
+                  liveCreditCost <= 0
+                }
+                className={`w-full min-h-[44px] py-3.5 sm:py-4 px-5 sm:px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl ${
+                  isCtaReady
+                    ? 'luxury-cta-primary cursor-pointer'
+                    : 'luxury-cta-disabled cursor-not-allowed'
+                }`}
+              >
+                <span className="luxury-sheen" aria-hidden="true" />
+                <div className="relative z-[1] flex items-center gap-2 min-w-0">
+                  {isGenerating ? (
+                    <>
+                      <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
+                      <span className="truncate">Generating AI Result...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-5 h-5 fill-current shrink-0" />
+                      <span className="truncate text-sm sm:text-base">
+                        {isCustomerPaused
+                          ? 'Generation Temporarily Paused'
+                          : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
+                          ? (isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable')
+                          : isSinglePersonFaceSwap
+                          ? (!isReadyForSubmit
+                              ? 'Add Face Photos (4–5 Recommended)'
+                              : requiresLikenessConsent && !likenessConsentAccepted
+                              ? 'Confirm Likeness Consent'
+                              : 'Swap Face Now')
+                          : tpl.isFaceSwap
+                          ? (!isAllInputsReady
+                              ? 'Upload Couple Photos to Continue'
+                              : requiresLikenessConsent && !likenessConsentAccepted
+                              ? 'Confirm Likeness Consent'
+                              : 'Swap Face Now')
+                          : isAllInputsReady
+                          ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
+                          : (tpl.category === 'Couple'
+                              ? (filledSlotsCount === 0 ? 'Upload 2 Photos to Continue' : 'Upload Partner Photo to Continue')
+                              : `Add ${totalSlots - filledSlotsCount} More ${hasVideoSlots ? 'Video' : 'Photo'}`)}
+                      </span>
+                    </>
+                  )}
+                </div>
 
-            <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/40 text-xs font-black text-white tabular-nums">
-              <span>
-                {isVerifiedAdminUser
-                  ? '0 Credits (Admin)'
-                  : (liveCreditCost > 0 ? `${liveCreditCost} Credits` : `${tpl.creditCost || 0} Credits`)}
-              </span>
-            </div>
-          </button>
+                <div className="relative z-[1] flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/55 text-[#f5d77f] border border-[#d4af37]/45 text-xs font-black tabular-nums shrink-0">
+                  <span>
+                    {isVerifiedAdminUser
+                      ? '0 Credits (Admin)'
+                      : (liveCreditCost > 0 ? `${liveCreditCost} Credits` : `${tpl.creditCost || 0} Credits`)}
+                  </span>
+                </div>
+              </button>
+            );
+          })()}
 
           <p className="text-[10.5px] text-center text-stone-400">
             {isCustomerPaused
@@ -2004,12 +2384,62 @@ export const TemplateDetailModal: React.FC = () => {
               ? 'Evaluation model is currently reserved for Studio testing.'
               : isQuotePending || liveCreditCost <= 0
               ? 'This template is temporarily unavailable right now.'
+              : requiresLikenessConsent && !likenessConsentAccepted
+              ? 'Please accept the Likeness Consent checkbox above before generating.'
               : !hasCredits
               ? `Requires ${liveCreditCost} credits (Your Balance: ${userBalance})`
               : 'Server-guaranteed generation with 100% exact refund on failure'}
           </p>
         </div>
       </footer>
+
+      {/* 409 Price Increase Confirmation Modal */}
+      {priceConfirmation && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="max-w-sm w-full bg-[#121118] border border-[#d4af37]/50 rounded-3xl p-5 space-y-4 shadow-2xl">
+            <h3 className="text-base font-extrabold text-white">Credit Cost Updated</h3>
+            <p className="text-xs text-stone-300 leading-relaxed">
+              Server quote recalculation updated required credits from{' '}
+              <strong className="text-stone-100">{priceConfirmation.previousCredits} Credits</strong> to{' '}
+              <strong className="text-[#f5d77f]">{priceConfirmation.newRequiredCredits} Credits</strong>.
+              आपकी पुष्टि के बिना कोई अतिरिक्त क्रेडिट नहीं काटा गया है।
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPriceConfirmation(null);
+                  setPendingIdempotencyKey(null);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-stone-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const confirmCredits = priceConfirmation.newRequiredCredits;
+                  const idem = priceConfirmation.idempotencyKey;
+                  setPriceConfirmation(null);
+                  handleGenerateClick({
+                    confirmedCreditCost: confirmCredits,
+                    reuseIdempotencyKey: idem
+                  });
+                }}
+                className="flex-1 py-2.5 rounded-xl gold-button text-xs font-black cursor-pointer"
+              >
+                Confirm {priceConfirmation.newRequiredCredits} ✦
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <TutorialPlayerModal
+        isOpen={tutorialModalOpen}
+        onClose={() => setTutorialModalOpen(false)}
+        placement="template_detail_help"
+      />
 
       {/* 6. MOBILE BOTTOM SHEET MEDIA PICKER */}
       <AnimatePresence>

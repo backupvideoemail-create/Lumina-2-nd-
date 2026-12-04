@@ -928,7 +928,7 @@ export const HomeView: React.FC = () => {
 
       {/* 4. OVERLAPPING SEARCH BAR WITH SLIDER FILTER (Matching Reference Screenshot) */}
       <section className="px-3.5 pt-2 pb-1 max-w-4xl mx-auto">
-        <div className="relative flex items-center rounded-2xl bg-[#121118] border border-white/15 shadow-[0_8px_25px_rgba(0,0,0,0.6)] p-1.5 transition-all focus-within:border-[#ff9f00] focus-within:shadow-[0_0_20px_rgba(255,159,0,0.25)]">
+        <div className="relative flex items-center rounded-2xl luxury-surface-card luxury-input-focus p-1.5 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_20px_-4px_rgba(245,215,127,0.36)]">
           {/* Amber Magnifying Glass */}
           <div className="w-8 h-8 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] flex items-center justify-center ml-1 text-black shadow-md shrink-0">
             <Search className="w-4 h-4 stroke-[3]" />

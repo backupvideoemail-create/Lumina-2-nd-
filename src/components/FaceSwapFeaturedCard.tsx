@@ -24,6 +24,7 @@ import {
   selectMediaRendition,
   subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
+import { HowItWorksControls } from './FaceSwapHelpModal';
 
 export const FaceSwapFeaturedCard: React.FC = () => {
   const {
@@ -240,7 +241,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
       <motion.div
         whileHover={{ y: -2 }}
         transition={{ type: 'spring', stiffness: 350, damping: 25 }}
-        className="relative rounded-[22px] overflow-hidden bg-gradient-to-b from-[#181613] via-[#101015] to-[#0a0a0e] border border-[#d4af37]/40 shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.15)] group"
+        className="relative rounded-[22px] overflow-hidden luxury-irid-thin shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.18)] group"
       >
         {/* Top reflection sweep */}
         <div className="absolute top-0 inset-x-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#f5d77f]/60 to-transparent pointer-events-none z-20" />
@@ -499,16 +500,20 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               </p>
             </div>
 
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.96 }}
-              onClick={handleOpenFaceSwap}
-              className="py-2 px-4 gold-button rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(212,175,55,0.35)] cursor-pointer shrink-0"
-            >
-              <Wand2 className="w-3.5 h-3.5" />
-              <span>Try Face Swap</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </motion.button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <HowItWorksControls placement="faceswap_studio" compact />
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
+                onClick={handleOpenFaceSwap}
+                className="min-h-[44px] py-2 px-4 luxury-cta-primary rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <span className="luxury-sheen" aria-hidden="true" />
+                <Wand2 className="w-3.5 h-3.5 text-[#f5d77f] relative z-[1]" />
+                <span className="relative z-[1]">Try Face Swap</span>
+                <ArrowRight className="w-3.5 h-3.5 relative z-[1]" />
+              </motion.button>
+            </div>
           </div>
 
           {/* Quick Scene Chips */}

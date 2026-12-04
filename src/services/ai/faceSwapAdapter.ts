@@ -46,21 +46,67 @@ export interface GenjutsuMotionTransferParams {
   resolution?: '480p' | '720p' | '1080p';
   durationSeconds?: number;
   ownerUserId?: string;
-  model?: 'hf_mult_motion_control_flash' | 'hf_mult_replace_object_flash' | 'higgsfield/genjutsu-light/motion-transfer/v1.0' | string;
+  model?:
+    | 'hf_mult_motion_control_flash'
+    | 'hf_genjutsu_motion_transfer_standard'
+    | 'hf_mult_replace_object_flash'
+    | 'higgsfield/genjutsu-light/motion-transfer/v1.0'
+    | 'higgsfield/genjutsu/motion-transfer/v1.0'
+    | string;
   provider?: string;
   adapter?: string;
   workflow?: string;
   isCouple?: boolean;
+  idempotencyKey?: string;
   inputMedia?: Array<{ slotId?: string; role?: string; type?: string; media?: string; mediaUrl?: string }>;
 }
 
 export interface HiggsfieldSubmittedJob {
   requestId?: string;
   statusUrl?: string;
+  cancelUrl?: string;
   endpoint: string;
   model: string;
   providerStatus: string;
   immediateVideoUrl?: string;
+}
+
+export function isUncertainSubmissionError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  const name = String((err as any)?.name || '').toLowerCase();
+  if (
+    msg.includes('higgsfield_api_key is not configured') ||
+    msg.includes('provider_routing_mismatch') ||
+    msg.includes('validation_error') ||
+    msg.includes('unsupported_resolution') ||
+    msg.includes('invalid_customer_input') ||
+    msg.includes('missing_partner_photo') ||
+    msg.includes('invalid_couple_slots') ||
+    msg.includes('missing videourl') ||
+    msg.includes('at least 1 face reference image')
+  ) {
+    return false;
+  }
+  if (/returned http 4(00|01|03|04|09|22)/.test(msg)) {
+    return false;
+  }
+  if (
+    name.includes('abort') ||
+    name.includes('timeout') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted') ||
+    msg.includes('econnreset') ||
+    msg.includes('econnrefused') ||
+    msg.includes('epipe') ||
+    msg.includes('socket hang up') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    /returned http 5(02|03|04)/.test(msg)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export interface HiggsfieldStatusCheckResult {
@@ -170,8 +216,12 @@ export class HiggsfieldGenjutsuAdapter {
 
     const rawModel = (params.model || this.primaryModelName).trim();
     const canonicalModel = resolveCanonicalModelId(rawModel);
+    const isStandardGenjutsu =
+      canonicalModel === 'hf_genjutsu_motion_transfer_standard' ||
+      rawModel === 'higgsfield/genjutsu/motion-transfer/v1.0';
     const isMotionControl =
       canonicalModel === 'hf_mult_motion_control_flash' ||
+      isStandardGenjutsu ||
       rawModel.includes('motion-transfer');
     const isObjectSwap =
       canonicalModel === 'hf_mult_replace_object_flash' ||
@@ -273,9 +323,14 @@ Never blend, average, cross-apply, or fuse their faces.`;
     }
 
     const selectedModel = canonicalModel || rawModel;
-    const requestedResolution = params.resolution || '480p';
+    const requestedResolution = params.resolution || (isObjectSwap ? '720p' : '480p');
+    if (requestedResolution === '1080p') {
+      throw new Error('UNSUPPORTED_RESOLUTION: 1080p FaceSwap is excluded; choose 480p or 720p.');
+    }
     const targetEndpoint = isObjectSwap
       ? 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0'
+      : isStandardGenjutsu
+      ? 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0'
       : 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0';
 
     const payload: Record<string, any> = {
@@ -285,9 +340,14 @@ Never blend, average, cross-apply, or fuse their faces.`;
       resolution: requestedResolution
     };
 
+    const requestHeaders: Record<string, string> = { ...headers };
+    if (params.idempotencyKey && process.env.HIGGSFIELD_IDEMPOTENCY_HEADER_SUPPORTED === 'true') {
+      requestHeaders['Idempotency-Key'] = params.idempotencyKey;
+    }
+
     const requestInit: RequestInit = {
       method: 'POST',
-      headers,
+      headers: requestHeaders,
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(30000)
     };
@@ -308,6 +368,9 @@ Never blend, average, cross-apply, or fuse their faces.`;
     const statusUrl =
       data.status_url ||
       (requestId ? `https://api.higgsfield.ai/requests/${requestId}/status` : undefined);
+    const cancelUrl =
+      data.cancel_url ||
+      (requestId ? `https://api.higgsfield.ai/v1/requests/${requestId}/cancel` : undefined);
 
     if (!immediateVideoUrl && !requestId && !statusUrl) {
       throw new Error('Higgsfield Genjutsu API response lacked request_id, status_url, and result video URL.');
@@ -316,11 +379,43 @@ Never blend, average, cross-apply, or fuse their faces.`;
     return {
       requestId,
       statusUrl,
+      cancelUrl,
       endpoint: targetEndpoint,
       model: selectedModel,
       providerStatus: String(data.status || (immediateVideoUrl ? 'completed' : 'queued')).toLowerCase(),
       immediateVideoUrl
     };
+  }
+
+  /**
+   * Cancels an in-flight/queued Higgsfield request using provider-returned cancel_url when available.
+   */
+  async cancelFaceSwapJob(
+    params: { requestId?: string; cancelUrl?: string },
+    fetchImpl: typeof fetch = fetch
+  ): Promise<{ canceled: boolean; status?: string; error?: string }> {
+    const cancelEndpoint =
+      params.cancelUrl ||
+      (params.requestId ? `https://api.higgsfield.ai/v1/requests/${params.requestId}/cancel` : '');
+    if (!cancelEndpoint) {
+      return { canceled: false, error: 'Missing provider cancel_url and requestId.' };
+    }
+    try {
+      const headers = this.getAuthHeaders();
+      const res = await fetchImpl(cancelEndpoint, {
+        method: 'POST',
+        headers,
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        return { canceled: false, error: `HTTP ${res.status}: ${txt}` };
+      }
+      const data = await res.json().catch(() => ({}));
+      return { canceled: true, status: String((data as any)?.status || 'canceled') };
+    } catch (err: any) {
+      return { canceled: false, error: err?.message || 'Cancel request failed' };
+    }
   }
 
   /**
@@ -512,6 +607,10 @@ Never blend, average, cross-apply, or fuse their faces.`;
         }
       }
     };
+  }
+
+  public isUncertainSubmissionError(err: unknown): boolean {
+    return isUncertainSubmissionError(err);
   }
 }
 

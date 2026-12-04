@@ -99,7 +99,7 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
     refresh: refreshAuthorizedMedia,
     handleMediaLoadError
   } = useAuthorizedMedia(rawMediaUrl, {
-    isActive: !isProcessing && gen.status !== 'failed' && Boolean(rawMediaUrl)
+    isActive: !isProcessing && gen.status !== 'failed' && gen.status !== 'submission_unknown' && Boolean(rawMediaUrl)
   });
 
   useEffect(() => {
@@ -368,6 +368,24 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
               <span className="text-[#d4af37]">Micro Contrast</span>
               <span aria-hidden="true" className="text-stone-600">→</span>
               <span className="text-stone-300 animate-pulse">Final Render</span>
+            </div>
+          </div>
+        ) : gen.status === 'submission_unknown' ? (
+          /* SUBMISSION_UNKNOWN STATE: NO BLIND RE-SUBMIT OR PREMATURE REFUND */
+          <div className="w-full text-center space-y-5 py-12">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-950/60 border border-amber-500/50 flex items-center justify-center">
+              <RefreshCw className="w-8 h-8 text-amber-300" />
+            </div>
+            <div>
+              <h3 className="text-xl font-bold text-white">Verifying Provider Submission</h3>
+              <p className="text-sm text-stone-300 mt-2 max-w-sm mx-auto leading-relaxed">
+                Provider response timed out before returning a job ID. To prevent duplicate charges or duplicate jobs, this request is held safely for verification rather than re-submitted automatically.
+              </p>
+              {gen.partCount && gen.partCount > 1 && gen.partIndex && (
+                <p className="text-xs font-mono text-[#f5d77f] mt-2">
+                  Part {gen.partIndex} of {gen.partCount}
+                </p>
+              )}
             </div>
           </div>
         ) : gen.status === 'failed' ? (

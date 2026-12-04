@@ -78,9 +78,15 @@ export interface TemplateExecutionRecipe {
     maxDurationSeconds?: number;
     maxFileSizeMb?: number;
   };
+  routingMode?: TemplateRoutingMode;
+  operation?: string;
+  recommendedModel?: string;
+  recommendationReason?: string;
   imageWorkflow?: TemplateWorkflowConfig;
   videoWorkflow?: TemplateWorkflowConfig;
 }
+
+export type TemplateRoutingMode = 'auto' | 'manual';
 
 export type SemanticInputRole =
   | 'CUSTOMER_SOURCE_PHOTO'
@@ -173,6 +179,10 @@ export interface Template {
   draftOfTemplateId?: string;
   requiresVerificationBeforeCustomerUse?: boolean;
   legacyOperational?: boolean;
+  routingMode?: TemplateRoutingMode;
+  operation?: string;
+  recommendedModel?: string;
+  recommendationReason?: string;
 }
 
 export interface UserProfile {
@@ -233,6 +243,7 @@ export type GenerationState =
   | 'preparing'
   | 'uploading'
   | 'processing'
+  | 'submission_unknown'
   | 'finalizing'
   | 'completed'
   | 'failed';
@@ -315,16 +326,33 @@ export interface Generation {
   actualProviderCostUsd?: number;
   providerRequestId?: string;
   providerStatusUrl?: string;
+  providerCancelUrl?: string;
   providerEndpoint?: string;
   providerSubmittedAt?: string;
   providerLastPolledAt?: string;
   providerStatus?: string;
+  idempotencyKey?: string;
+  submissionState?: 'NONE' | 'DISPATCHING' | 'SUBMITTED' | 'SUBMISSION_UNKNOWN' | 'RECONCILED_FAILED';
   pollLeaseUntil?: string;
   pollLeaseOwner?: string;
   refundStatus?: 'none' | 'refund_pending' | 'refunded';
   refundError?: string;
   chargeStatus?: 'reserved' | 'finalized' | 'refunded' | 'admin_free';
   parentGenerationId?: string;
+  partGroupId?: string;
+  partIndex?: number;
+  partCount?: number;
+  startSeconds?: number;
+  endSeconds?: number;
+  startFrame?: number;
+  endFrame?: number;
+  tempInputMediaFileIds?: string[];
+  likenessConsent?: {
+    accepted: boolean;
+    acceptedAt: string;
+    version: string;
+    userId?: string;
+  };
   isIterativeEdit?: boolean;
   customPrompt?: string;
   pipelineDiagnostics?: GenerationPipelineDiagnostics;
@@ -479,6 +507,10 @@ export interface FaceSwapScene {
   lastTestDurationSeconds?: number;
   lastTestCostUsd?: number;
   lastTestGenerationId?: string;
+  routingMode?: TemplateRoutingMode;
+  operation?: string;
+  recommendedModel?: string;
+  recommendationReason?: string;
 }
 
 export interface FxRateStatus {
@@ -553,10 +585,58 @@ export interface FaceSwapGenerateRequest {
   sourceVideoUrl?: string;
   sourceVideoBase64?: string;
   durationSeconds?: number;
+  startSeconds?: number;
+  endSeconds?: number;
+  resolution?: '480p' | '720p';
+  longVideoPreference?: 'auto_multipart' | 'single_continuous';
+  confirmedCreditCost?: number;
+  likenessConsentAccepted?: boolean;
+  idempotencyKey?: string;
   faceReferenceUrls?: string[];
   faceReferenceBase64List?: string[];
   customInstructions?: string;
 }
+
+export type TutorialPlacementId =
+  | 'faceswap_create_own'
+  | 'faceswap_reference_photos'
+  | 'template_detail_help'
+  | 'profile_support'
+  | 'photo_generation'
+  | 'video_generation'
+  | 'faceswap_studio';
+
+export interface TutorialVideoItem {
+  id: string;
+  placement: TutorialPlacementId;
+  title: string;
+  description?: string;
+  videoUrl: string;
+  isPublished: boolean;
+  order: number;
+  durationLabel?: string;
+  durationSeconds?: number;
+  sizeBytes?: number;
+  storageProvider?: 'cloudflare_r2';
+  r2Key?: string;
+  fileId?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type TutorialsByPlacement = Record<TutorialPlacementId, TutorialVideoItem[]>;
+
+export interface TutorialPlacementGuide {
+  placement: TutorialPlacementId;
+  titleHi: string;
+  titleEn: string;
+  guideTextHi: string;
+  guideTextEn: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type TutorialGuidesByPlacement = Record<TutorialPlacementId, TutorialPlacementGuide>;
 
 export interface FaceSwapTutorialVideoConfig {
   videoUrl: string;
@@ -582,4 +662,12 @@ export interface GenerationResult {
   contentType?: string;
   finalUrl?: string;
   redirected?: boolean;
+  generations?: Generation[];
+  priceIncrease?: {
+    previousCredits: number;
+    newRequiredCredits: number;
+    deltaCredits?: number;
+    reason?: string;
+    quote?: any;
+  };
 }

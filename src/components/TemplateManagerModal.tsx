@@ -41,7 +41,19 @@ import {
   FlaskConical
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { Template, TemplateEngine, TemplateInputType, TemplateInputDef, TemplateExecutionRecipe, FaceSwapScene } from '../types';
+import {
+  Template,
+  TemplateEngine,
+  TemplateInputType,
+  TemplateInputDef,
+  TemplateExecutionRecipe,
+  FaceSwapScene,
+  TutorialPlacementId,
+  TutorialVideoItem,
+  TutorialsByPlacement,
+  TutorialPlacementGuide,
+  TutorialGuidesByPlacement
+} from '../types';
 import {
   normalizeTemplateReadinessStatus,
   normalizeFaceSwapSceneAdminStatus,
@@ -110,6 +122,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     faceSwapScenes,
     refreshFaceSwapScenes,
     refreshFaceSwapConfig,
+    refreshTutorials,
     generationGate,
     refreshGenerationGate
   } = useApp();
@@ -173,6 +186,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [sceneModel, setSceneModel] = useState<string>('hf_mult_motion_control_flash');
   const [sceneWorkflow, setSceneWorkflow] = useState<string>('MOTION_TRANSFER');
   const [sceneResolution, setSceneResolution] = useState<'480p' | '720p' | '1080p'>('480p');
+  const [sceneRoutingMode, setSceneRoutingMode] = useState<'auto' | 'manual'>('auto');
+  const [sceneOperation, setSceneOperation] = useState<string>('MOTION_TRANSFER');
+  const [showSceneManualOverride, setShowSceneManualOverride] = useState<boolean>(false);
+  const [sceneAutoRecPreview, setSceneAutoRecPreview] = useState<{
+    recommendedModelId: string;
+    modelLabel: string;
+    reason: string;
+    indicativeCredits: number | null;
+    indicativeUsd: number | null;
+  } | null>(null);
 
   // DEFAULT RECIPE PROMPTS (Standardized across Admin and Engine)
   const DEFAULT_MOTION_TRANSFER_RECIPE_PROMPT =
@@ -449,9 +472,25 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   );
 
   // Execution Recipe (Separated from display preview MP4/Photo)
+  const [tplRoutingMode, setTplRoutingMode] = useState<'auto' | 'manual'>('auto');
+  const [tplOperation, setTplOperation] = useState<string>('PHOTO_GENERATION');
+  const [showManualOverride, setShowManualOverride] = useState<boolean>(false);
+  const [autoRecPreview, setAutoRecPreview] = useState<{
+    recommendedModelId: string;
+    modelLabel: string;
+    provider: string;
+    adapterId: string;
+    engine: TemplateEngine;
+    workflow: string;
+    reason: string;
+    indicativeCredits: number | null;
+    indicativeUsd: number | null;
+    quoteStatus?: string;
+  } | null>(null);
+  const [isLoadingAutoRec, setIsLoadingAutoRec] = useState<boolean>(false);
   const [recipePreset, setRecipePreset] = useState<'gemini_photo' | 'higgsfield_motion' | 'higgsfield_object_swap' | 'smart_canvas' | 'custom'>('gemini_photo');
   const [recipeProvider, setRecipeProvider] = useState<string>('gemini');
-  const [recipeModel, setRecipeModel] = useState<string>('gemini-3.1-flash-lite-image');
+  const [recipeModel, setRecipeModel] = useState<string>('gemini-2.5-flash-image');
   const [recipeWorkflow, setRecipeWorkflow] = useState<string>('PHOTO_GENERATION');
   const [recipePrompt, setRecipePrompt] = useState<string>('Hyper-realistic commercial studio portrait, 8k resolution, photorealistic skin textures, dramatic softbox lighting, perfect face identity mapping, authentic color grading.');
   const [recipeDrivingVideoUrl, setRecipeDrivingVideoUrl] = useState<string>('');
@@ -514,16 +553,24 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [demoVideoPreview, setDemoVideoPreview] = useState('');
   const [demoVideoFile, setDemoVideoFile] = useState<File | null>(null);
 
-  // ADMIN TUTORIAL VIDEO STATE ("Create Own -> How It Works", strict Cloudflare R2)
+  // ADMIN MULTI-PLACEMENT TUTORIAL VIDEO & BILINGUAL GUIDE MANAGER STATE (strict Cloudflare R2, 25MB limit)
+  const [activeTutorialPlacement, setActiveTutorialPlacement] = useState<TutorialPlacementId>('faceswap_studio');
+  const [tutorialsMap, setTutorialsMap] = useState<Partial<TutorialsByPlacement>>({});
+  const [guidesMap, setGuidesMap] = useState<Partial<TutorialGuidesByPlacement>>({});
   const [tutorialVideoUrl, setTutorialVideoUrl] = useState('');
-  const [tutorialTitle, setTutorialTitle] = useState('Create Own FaceSwap Tutorial');
-  const [tutorialIsPublished, setTutorialIsPublished] = useState(false);
-  const [tutorialStorageProvider, setTutorialStorageProvider] = useState<string>('');
-  const [tutorialUpdatedAt, setTutorialUpdatedAt] = useState<string>('');
+  const [tutorialTitle, setTutorialTitle] = useState('');
+  const [tutorialDescription, setTutorialDescription] = useState('');
+  const [tutorialSizeBytes, setTutorialSizeBytes] = useState<number | undefined>(undefined);
+  const [tutorialIsPublished, setTutorialIsPublished] = useState(true);
+  const [guideTitleHi, setGuideTitleHi] = useState('');
+  const [guideTitleEn, setGuideTitleEn] = useState('');
+  const [guideTextHi, setGuideTextHi] = useState('');
+  const [guideTextEn, setGuideTextEn] = useState('');
   const [tutorialR2Configured, setTutorialR2Configured] = useState<boolean | null>(null);
   const [isLoadingTutorial, setIsLoadingTutorial] = useState(false);
   const [isUploadingTutorial, setIsUploadingTutorial] = useState(false);
   const [isSavingTutorial, setIsSavingTutorial] = useState(false);
+  const [isSavingGuide, setIsSavingGuide] = useState(false);
   const [tutorialError, setTutorialError] = useState<string | null>(null);
 
   // ADMIN SECURITY & AUTHORIZATION STATE (Pure server-side verified bearer session)
@@ -631,26 +678,47 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       .catch(() => {});
 
     setIsLoadingTutorial(true);
-    fetch('/api/admin/faceswap/tutorial-video', { headers: getAdminHeaders() })
+    fetch('/api/admin/tutorials', { headers: getAdminHeaders() })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) {
           if (typeof data.r2Configured === 'boolean') {
             setTutorialR2Configured(data.r2Configured);
           }
-          const tut = data.tutorial;
-          if (tut) {
-            setTutorialVideoUrl(tut.videoUrl || '');
-            setTutorialTitle(tut.title || 'Create Own FaceSwap Tutorial');
-            setTutorialIsPublished(Boolean(tut.isPublished));
-            setTutorialStorageProvider(tut.storageProvider || '');
-            setTutorialUpdatedAt(tut.updatedAt || '');
+          if (data.tutorials && typeof data.tutorials === 'object') {
+            setTutorialsMap(data.tutorials);
+          }
+          if (data.guides && typeof data.guides === 'object') {
+            setGuidesMap(data.guides);
+            const curGuide = data.guides[activeTutorialPlacement] as TutorialPlacementGuide | undefined;
+            if (curGuide) {
+              setGuideTitleHi(curGuide.titleHi || '');
+              setGuideTitleEn(curGuide.titleEn || '');
+              setGuideTextHi(curGuide.guideTextHi || '');
+              setGuideTextEn(curGuide.guideTextEn || '');
+            }
           }
         }
       })
       .catch(() => {})
       .finally(() => setIsLoadingTutorial(false));
   }, [isOpen, user]);
+
+  useEffect(() => {
+    const g = guidesMap?.[activeTutorialPlacement];
+    if (g) {
+      setGuideTitleHi(g.titleHi || '');
+      setGuideTitleEn(g.titleEn || '');
+      setGuideTextHi(g.guideTextHi || '');
+      setGuideTextEn(g.guideTextEn || '');
+    } else {
+      setGuideTitleHi('');
+      setGuideTitleEn('');
+      setGuideTextHi('');
+      setGuideTextEn('');
+    }
+    setTutorialError(null);
+  }, [activeTutorialPlacement, guidesMap]);
 
   if (!isOpen) return null;
 
@@ -681,6 +749,122 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const showNotification = (message: string, type: 'success' | 'error' = 'success') => {
     setFeedback({ message, type });
     setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const fetchTemplateOperationRecommendation = async (
+    operation: string,
+    templateType: 'photo' | 'video',
+    applyAutoFields: boolean = true
+  ) => {
+    setIsLoadingAutoRec(true);
+    try {
+      const qs = new URLSearchParams({
+        operation,
+        templateType
+      });
+      const res = await fetch(`/api/admin/templates/recommend-operation?${qs.toString()}`, {
+        headers: getAdminHeaders()
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data.recommendation) {
+        const rec = data.recommendation;
+        const iq = data.indicativeQuote;
+        const preview = {
+          recommendedModelId: rec.recommendedModelId,
+          modelLabel: rec.modelLabel || rec.recommendedModelId,
+          provider: rec.provider,
+          adapterId: rec.adapterId,
+          engine: rec.engine as TemplateEngine,
+          workflow: rec.workflow,
+          reason: rec.reason,
+          indicativeCredits:
+            iq && typeof iq.credits === 'number'
+              ? iq.credits
+              : typeof rec.indicativeCredits === 'number'
+              ? rec.indicativeCredits
+              : null,
+          indicativeUsd:
+            iq && typeof iq.estimatedProviderCostUsd === 'number'
+              ? iq.estimatedProviderCostUsd
+              : typeof rec.indicativeUsd === 'number'
+              ? rec.indicativeUsd
+              : null,
+          quoteStatus: iq?.status || rec.indicativeQuoteStatus
+        };
+        setAutoRecPreview(preview);
+        if (applyAutoFields) {
+          setTplEngine(rec.engine as TemplateEngine);
+          setRecipeProvider(rec.provider);
+          setRecipeModel(rec.recommendedModelId);
+          setRecipeWorkflow(rec.workflow);
+          const nextType = rec.templateType === 'video' ? 'video' : 'photo';
+          setTplDetectedType(nextType);
+          setTplResolutionLabel(rec.defaultResolution || (nextType === 'video' ? '480p' : '1080p'));
+          setTplDurationSeconds(nextType === 'video' ? (rec.defaultDurationSeconds || 7) : undefined);
+          if (preview.indicativeUsd !== null) {
+            setTplCostUsd(preview.indicativeUsd);
+          }
+          if (nextType === 'video') {
+            setTplInputType('IMAGE_ONLY');
+            setRecipePrompt((prev) => (prev === DEFAULT_PHOTO_RECIPE_PROMPT ? DEFAULT_MOTION_TRANSFER_RECIPE_PROMPT : prev));
+          } else {
+            setTplInputType('IMAGE_ONLY');
+            setRecipePrompt((prev) => (prev === DEFAULT_MOTION_TRANSFER_RECIPE_PROMPT ? DEFAULT_PHOTO_RECIPE_PROMPT : prev));
+          }
+        }
+      }
+    } catch {
+      // Optional preview fallback
+    } finally {
+      setIsLoadingAutoRec(false);
+    }
+  };
+
+  const fetchSceneOperationRecommendation = async (
+    operation: string,
+    durationSeconds: number,
+    applyAutoFields: boolean = true
+  ) => {
+    try {
+      const qs = new URLSearchParams({
+        operation,
+        templateType: 'video',
+        durationSeconds: String(Math.max(4, Math.min(15, durationSeconds || 7)))
+      });
+      const res = await fetch(`/api/admin/templates/recommend-operation?${qs.toString()}`, {
+        headers: getAdminHeaders()
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data.recommendation) {
+        const rec = data.recommendation;
+        const iq = data.indicativeQuote;
+        const creditsVal =
+          iq && typeof iq.credits === 'number'
+            ? iq.credits
+            : typeof rec.indicativeCredits === 'number'
+            ? rec.indicativeCredits
+            : null;
+        setSceneAutoRecPreview({
+          recommendedModelId: rec.recommendedModelId,
+          modelLabel: rec.modelLabel || rec.recommendedModelId,
+          reason: rec.reason,
+          indicativeCredits: creditsVal,
+          indicativeUsd: typeof rec.indicativeUsd === 'number' ? rec.indicativeUsd : null
+        });
+        if (applyAutoFields) {
+          setSceneProvider(rec.provider);
+          setSceneAdapter(rec.adapterId);
+          setSceneModel(rec.recommendedModelId);
+          setSceneWorkflow(rec.workflow);
+          setSceneResolution((rec.defaultResolution as '480p' | '720p' | '1080p') || '480p');
+          if (creditsVal !== null && creditsVal > 0) {
+            setSceneCreditCost(creditsVal);
+          }
+        }
+      }
+    } catch {
+      // Optional scene preview
+    }
   };
 
   // One-Time Reusable Automatic Presets hydrated from MODEL_REGISTRY (Omni excluded from customer presets)
@@ -1227,6 +1411,22 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       setRecipePreset('custom');
     }
 
+    const inferredOp =
+      tpl.operation ||
+      tpl.recipe?.operation ||
+      (restoredEngine === 'SMART_TEMPLATE'
+        ? 'SMART_CANVAS'
+        : restoredModel === 'hf_mult_replace_object_flash'
+        ? 'OBJECT_SWAP'
+        : tpl.type === 'video'
+        ? 'MOTION_TRANSFER'
+        : 'PHOTO_GENERATION');
+    const isAutoSaved = tpl.routingMode === 'auto';
+    setTplOperation(inferredOp);
+    setTplRoutingMode(isAutoSaved ? 'auto' : 'manual');
+    setShowManualOverride(!isAutoSaved);
+    fetchTemplateOperationRecommendation(inferredOp, tpl.type, false);
+
     setRecipeDrivingVideoPreview('');
     setSubTab('edit');
   };
@@ -1421,6 +1621,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         engine: tplEngine,
         prompt: recipePrompt.trim(),
         workflow: recipeWorkflow,
+        routingMode: tplRoutingMode,
+        operation: tplOperation,
+        ...(autoRecPreview ? { recommendedModel: autoRecPreview.recommendedModelId, recommendationReason: autoRecPreview.reason } : {}),
         aspectRatio: tplAspectRatio,
         duration: resolvedDuration,
         drivingVideoUrl: uploadedDrivingVideo || undefined,
@@ -1447,6 +1650,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             tags,
             type: tplDetectedType,
             inputType: tplInputType,
+            routingMode: tplRoutingMode,
+            operation: tplOperation,
             provider: recipeProvider,
             adapter: resolvedAdapter,
             workflow: recipeWorkflow,
@@ -1581,6 +1786,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             sampleBefore: uploadedSampleBefore || undefined,
             sampleResult: uploadedSampleResult || undefined,
             drivingVideoUrl: uploadedDrivingVideo || undefined,
+            routingMode: tplRoutingMode,
+            operation: tplOperation,
             provider: recipeProvider,
             adapter: resolvedAdapter,
             workflow: recipeWorkflow,
@@ -2782,19 +2989,25 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   };
 
-  // --- ADMIN TUTORIAL VIDEO HANDLERS ("Create Own -> How It Works", strict Cloudflare R2) ---
+  // --- ADMIN MULTI-PLACEMENT TUTORIAL VIDEO & BILINGUAL GUIDE HANDLERS (strict Cloudflare R2, 25MB limit) ---
   const handleTutorialVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
     setTutorialError(null);
-    if (!file.type.startsWith('video/')) {
+    const lowerName = file.name.toLowerCase();
+    const validType =
+      file.type.startsWith('video/') ||
+      lowerName.endsWith('.mp4') ||
+      lowerName.endsWith('.mov') ||
+      lowerName.endsWith('.webm');
+    if (!validType) {
       setTutorialError('Please select a valid video file (MP4, MOV, or WEBM).');
       return;
     }
-    if (file.size > 80 * 1024 * 1024) {
-      setTutorialError('Tutorial video exceeds the 80MB upload limit.');
+    if (file.size > 25 * 1024 * 1024) {
+      setTutorialError('Tutorial video exceeds the 25MB upload limit.');
       return;
     }
 
@@ -2808,7 +3021,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       if (token) uploadHeaders['Authorization'] = `Bearer ${token}`;
 
       const uploadUrl = `/api/admin/upload-media?requireR2=true&filename=${encodeURIComponent(
-        'tutorial_faceswap'
+        `tutorial_${activeTutorialPlacement}`
       )}&mimeType=${encodeURIComponent(file.type || 'video/mp4')}`;
 
       const res = await fetch(uploadUrl, {
@@ -2827,9 +3040,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       }
 
       setTutorialVideoUrl(data.url);
-      setTutorialStorageProvider(data.storageProvider || 'cloudflare_r2');
+      setTutorialSizeBytes(file.size);
+      if (!tutorialTitle.trim()) {
+        setTutorialTitle(file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Tutorial Walkthrough');
+      }
       setTutorialR2Configured(true);
-      showNotification('Tutorial video uploaded to Cloudflare R2. Click Save / Publish to make it live.');
+      showNotification('Video uploaded to Cloudflare R2! Click "Add Video Clip" to attach it to this placement.');
     } catch (err: any) {
       const msg = err?.message || 'Cloudflare R2 tutorial upload failed.';
       setTutorialError(msg);
@@ -2839,46 +3055,42 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   };
 
-  const handleSaveTutorialVideo = async (overridePublished?: boolean) => {
+  const handleAddTutorialVideo = async () => {
     setTutorialError(null);
     if (!tutorialVideoUrl.trim()) {
-      setTutorialError('Please upload a tutorial video to Cloudflare R2 first.');
+      setTutorialError('Please upload a tutorial video (<=25MB MP4/MOV) to Cloudflare R2 first.');
       return;
     }
-
-    const nextPublished =
-      typeof overridePublished === 'boolean' ? overridePublished : tutorialIsPublished;
-
+    const cleanTitle = tutorialTitle.trim() || 'Tutorial Walkthrough';
     setIsSavingTutorial(true);
     try {
-      const res = await fetch('/api/admin/faceswap/tutorial-video', {
-        method: 'PUT',
+      const existingCount = (tutorialsMap?.[activeTutorialPlacement] || []).length;
+      const res = await fetch('/api/admin/tutorials', {
+        method: 'POST',
         headers: getAdminHeaders(),
         body: JSON.stringify({
+          placement: activeTutorialPlacement,
+          title: cleanTitle,
+          description: tutorialDescription.trim() || undefined,
           videoUrl: tutorialVideoUrl.trim(),
-          title: tutorialTitle.trim() || 'Create Own FaceSwap Tutorial',
-          isPublished: nextPublished
+          isPublished: tutorialIsPublished,
+          sizeBytes: tutorialSizeBytes,
+          order: existingCount
         })
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Failed to save tutorial video (HTTP ${res.status})`);
+        throw new Error(data?.error || `Failed to save tutorial clip (HTTP ${res.status})`);
       }
-
-      const saved = data.tutorial;
-      setTutorialVideoUrl(saved?.videoUrl || tutorialVideoUrl.trim());
-      setTutorialTitle(saved?.title || tutorialTitle);
-      setTutorialIsPublished(Boolean(saved?.isPublished));
-      setTutorialStorageProvider(saved?.storageProvider || 'cloudflare_r2');
-      setTutorialUpdatedAt(saved?.updatedAt || new Date().toISOString());
-      await refreshFaceSwapConfig();
-      showNotification(
-        saved?.isPublished
-          ? 'Create Own Tutorial Video is now LIVE inside Customer "How It Works"!'
-          : 'Tutorial video saved as unpublished draft.'
-      );
+      if (data.tutorials) setTutorialsMap(data.tutorials);
+      setTutorialVideoUrl('');
+      setTutorialTitle('');
+      setTutorialDescription('');
+      setTutorialSizeBytes(undefined);
+      await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
+      showNotification(`Tutorial clip added to "${activeTutorialPlacement}"!`);
     } catch (err: any) {
-      const msg = err?.message || 'Failed to save tutorial video.';
+      const msg = err?.message || 'Failed to add tutorial clip.';
       setTutorialError(msg);
       showNotification(msg, 'error');
     } finally {
@@ -2886,30 +3098,110 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   };
 
-  const handleDeleteTutorialVideo = async () => {
+  const handleToggleTutorialPublish = async (item: TutorialVideoItem) => {
     setTutorialError(null);
     setIsSavingTutorial(true);
     try {
-      const res = await fetch('/api/admin/faceswap/tutorial-video', {
+      const res = await fetch(`/api/admin/tutorials/${encodeURIComponent(item.placement)}/${encodeURIComponent(item.id)}`, {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ isPublished: !item.isPublished })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Failed to update tutorial clip (HTTP ${res.status})`);
+      }
+      if (data.tutorials) setTutorialsMap(data.tutorials);
+      await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
+      showNotification(!item.isPublished ? 'Tutorial clip published live!' : 'Tutorial clip set to draft.');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to toggle publish status.';
+      setTutorialError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setIsSavingTutorial(false);
+    }
+  };
+
+  const handleMoveTutorialOrder = async (item: TutorialVideoItem, delta: -1 | 1) => {
+    const list = [...(tutorialsMap?.[item.placement] || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const idx = list.findIndex((t) => t.id === item.id);
+    const swapIdx = idx + delta;
+    if (idx === -1 || swapIdx < 0 || swapIdx >= list.length) return;
+    setIsSavingTutorial(true);
+    try {
+      const neighbor = list[swapIdx];
+      await fetch(`/api/admin/tutorials/${encodeURIComponent(item.placement)}/${encodeURIComponent(item.id)}`, {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ order: swapIdx })
+      });
+      const res2 = await fetch(`/api/admin/tutorials/${encodeURIComponent(neighbor.placement)}/${encodeURIComponent(neighbor.id)}`, {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ order: idx })
+      });
+      const data2 = await res2.json().catch(() => null);
+      if (data2?.tutorials) setTutorialsMap(data2.tutorials);
+      await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
+    } catch (err: any) {
+      showNotification(err?.message || 'Reorder failed', 'error');
+    } finally {
+      setIsSavingTutorial(false);
+    }
+  };
+
+  const handleDeleteTutorialItem = async (item: TutorialVideoItem) => {
+    setTutorialError(null);
+    setIsSavingTutorial(true);
+    try {
+      const res = await fetch(`/api/admin/tutorials/${encodeURIComponent(item.placement)}/${encodeURIComponent(item.id)}`, {
         method: 'DELETE',
         headers: getAdminHeaders()
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Failed to delete tutorial video (HTTP ${res.status})`);
+        throw new Error(data?.error || `Failed to delete tutorial clip (HTTP ${res.status})`);
       }
-      setTutorialVideoUrl('');
-      setTutorialIsPublished(false);
-      setTutorialStorageProvider('');
-      setTutorialUpdatedAt('');
-      await refreshFaceSwapConfig();
-      showNotification('Create Own Tutorial Video removed from Customer "How It Works".');
+      if (data.tutorials) setTutorialsMap(data.tutorials);
+      await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
+      showNotification('Tutorial clip deleted.');
     } catch (err: any) {
-      const msg = err?.message || 'Failed to clear tutorial video.';
+      const msg = err?.message || 'Failed to delete tutorial clip.';
       setTutorialError(msg);
       showNotification(msg, 'error');
     } finally {
       setIsSavingTutorial(false);
+    }
+  };
+
+  const handleSaveTutorialGuide = async () => {
+    setTutorialError(null);
+    setIsSavingGuide(true);
+    try {
+      const res = await fetch(`/api/admin/tutorials/${encodeURIComponent(activeTutorialPlacement)}/guide`, {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({
+          titleHi: guideTitleHi.trim(),
+          titleEn: guideTitleEn.trim(),
+          guideTextHi: guideTextHi.trim(),
+          guideTextEn: guideTextEn.trim()
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Failed to save guide text (HTTP ${res.status})`);
+      }
+      if (data.guides) setGuidesMap(data.guides);
+      await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
+      showNotification(`Bilingual Hindi/English guide saved for "${activeTutorialPlacement}"!`);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save bilingual guide.';
+      setTutorialError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setIsSavingGuide(false);
     }
   };
 
@@ -3153,18 +3445,22 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setSceneCategory('Viral & Trending');
     setSceneTags('Face Swap, Viral, Reels');
     setSceneCreditCost(45);
-    setSceneDurationSeconds(8);
+    setSceneDurationSeconds(7);
     setSceneAspectRatio('9:16');
     setSceneIsActive(true);
     setSceneStatus('published');
     setSceneIsFeatured(false);
     setSceneOrder(0);
     setSceneCoverSource('auto');
+    setSceneRoutingMode('auto');
+    setSceneOperation('MOTION_TRANSFER');
+    setShowSceneManualOverride(false);
     setSceneProvider('higgsfield');
     setSceneAdapter('faceSwapAdapter');
     setSceneModel('hf_mult_motion_control_flash');
     setSceneWorkflow('MOTION_TRANSFER');
     setSceneResolution('480p');
+    fetchSceneOperationRecommendation('MOTION_TRANSFER', 7, true);
 
     setSceneSampleFace('');
     setSceneSampleFaceName('');
@@ -3184,7 +3480,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setSceneCategory(scene.category || 'Viral & Trending');
     setSceneTags(Array.isArray(scene.tags) ? scene.tags.join(', ') : 'Face Swap, Viral');
     setSceneCreditCost(scene.creditCost || 45);
-    setSceneDurationSeconds(scene.durationSeconds || 8);
+    setSceneDurationSeconds(scene.durationSeconds || 7);
     setSceneAspectRatio(scene.aspectRatio || '9:16');
     setSceneIsActive(scene.isActive !== false);
     setSceneStatus(scene.status || 'published');
@@ -3196,6 +3492,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setSceneModel(scene.model || 'hf_mult_motion_control_flash');
     setSceneWorkflow(scene.workflow || 'MOTION_TRANSFER');
     setSceneResolution((scene.resolution as '480p' | '720p' | '1080p') || '480p');
+    const isAutoScene = scene.routingMode === 'auto';
+    const inferredSceneOp = scene.operation || (scene.workflow === 'OBJECT_SWAP' ? 'OBJECT_SWAP' : 'MOTION_TRANSFER');
+    setSceneRoutingMode(isAutoScene ? 'auto' : 'manual');
+    setSceneOperation(inferredSceneOp);
+    setShowSceneManualOverride(!isAutoScene);
+    fetchSceneOperationRecommendation(inferredSceneOp, scene.durationSeconds || 7, false);
 
     setSceneSampleFace(scene.sampleFace || '');
     setSceneSampleFaceName(scene.sampleFace ? 'Current sample face' : '');
@@ -3515,7 +3817,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         category: (sceneCategory || 'Viral & Trending').trim(),
         tags: sceneTags.split(',').map((t) => t.trim()).filter(Boolean),
         creditCost: Number(sceneCreditCost) || 45,
-        durationSeconds: Number(sceneDurationSeconds) || 8,
+        durationSeconds: Number(sceneDurationSeconds) || 7,
         aspectRatio: sceneAspectRatio,
         sampleFace: finalSampleFace || undefined,
         sourceVideoPreview: finalSourceVideo,
@@ -3526,6 +3828,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         isFeatured: sceneIsFeatured,
         order: Number(sceneOrder) || 0,
         coverSource: sceneCoverSource || 'auto',
+        routingMode: sceneRoutingMode,
+        operation: sceneOperation,
         provider: sceneProvider,
         adapter: sceneAdapter,
         model: sceneModel,
@@ -3945,7 +4249,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         setTplSampleFaceThumbnail('');
                         setRecipeDrivingVideoUrl('');
                         setRecipeDrivingVideoPreview('');
-                        applyRecipePreset('gemini_photo');
+                        setTplRoutingMode('auto');
+                        setTplOperation('PHOTO_GENERATION');
+                        setShowManualOverride(false);
+                        setRecipePrompt(DEFAULT_PHOTO_RECIPE_PROMPT);
+                        fetchTemplateOperationRecommendation('PHOTO_GENERATION', 'photo', true);
                         setSubTab('add');
                       }}
                       className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center gap-1.5 border border-white/15 active:scale-95 transition-all cursor-pointer"
@@ -5165,15 +5473,122 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </div>
                 </div>
 
-                {/* Step 3: Execution Recipe (Real AI Generation Engine) */}
+                {/* Step 3: Execution Recipe (AUTO Recommended + Collapsible Advanced Manual Override) */}
                 <div className="space-y-3 p-3.5 rounded-2xl bg-[#14121a] border border-amber-500/30 shadow-lg">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
                     <label className="text-xs font-black text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
                       <span className="w-4 h-4 rounded-full bg-[#ff9f00] text-black text-[10px] font-black flex items-center justify-center">3</span>
                       <span>Execution Recipe (AI Logic)</span>
                     </label>
-                    <span className="text-[10px] text-stone-400">Server-Authoritative</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTplRoutingMode('auto');
+                          setShowManualOverride(false);
+                          const inferredType: 'photo' | 'video' =
+                            tplOperation === 'PHOTO_GENERATION' || tplOperation === 'PHOTO_EDIT' ? 'photo' : 'video';
+                          fetchTemplateOperationRecommendation(tplOperation, inferredType, true);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                          tplRoutingMode === 'auto'
+                            ? 'bg-emerald-500 text-stone-950 shadow-sm'
+                            : 'bg-white/5 text-stone-300 hover:text-white border border-white/10'
+                        }`}
+                      >
+                        AUTO (RECOMMENDED)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTplRoutingMode('manual');
+                          setShowManualOverride(true);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                          tplRoutingMode === 'manual'
+                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                            : 'bg-white/5 text-stone-400 hover:text-white border border-white/10'
+                        }`}
+                      >
+                        Manual Override
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Operation Selector (Operation-First Auto Routing) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-stone-200">Intended Operation / Workflow</label>
+                      {isLoadingAutoRec && (
+                        <span className="text-[10px] text-amber-300 flex items-center gap-1">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>Updating recommendation...</span>
+                        </span>
+                      )}
+                    </div>
+                    <select
+                      value={tplOperation}
+                      onChange={(e) => {
+                        const op = e.target.value;
+                        setTplOperation(op);
+                        const inferredType: 'photo' | 'video' =
+                          op === 'PHOTO_GENERATION' || op === 'PHOTO_EDIT' ? 'photo' : 'video';
+                        if (tplRoutingMode === 'auto') {
+                          fetchTemplateOperationRecommendation(op, inferredType, true);
+                        } else {
+                          fetchTemplateOperationRecommendation(op, inferredType, false);
+                        }
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl bg-black border border-amber-500/30 text-white text-xs font-semibold focus:border-[#ff9f00] focus:outline-none"
+                    >
+                      <option value="PHOTO_GENERATION">Photo Portrait / Style Generation (Gemini Photo)</option>
+                      <option value="PHOTO_EDIT">Photo Editing & Retouching</option>
+                      <option value="MOTION_TRANSFER">Video Motion Transfer / Dance / FaceSwap</option>
+                      <option value="VIDEO_FACE_REPLACEMENT">Video Face Replacement</option>
+                      <option value="OBJECT_SWAP">Video Object / Outfit Replacement</option>
+                      <option value="SMART_CANVAS">Smart Canvas Frame Render (Local FFmpeg/Resvg)</option>
+                    </select>
+                  </div>
+
+                  {/* Recommended Model & Credit Preview Banner */}
+                  {(() => {
+                    const fallbackPricing = resolveAuthoritativeTemplatePricing({
+                      modelId: recipeModel,
+                      type: tplDetectedType,
+                      engine: tplEngine,
+                      resolution: tplResolutionLabel,
+                      durationSeconds: tplDurationSeconds,
+                      fallbackProviderCostUsd: tplCostUsd
+                    });
+                    const displayModelLabel = autoRecPreview?.modelLabel || recipeModel;
+                    const displayCredits =
+                      tplRoutingMode === 'auto' && autoRecPreview?.indicativeCredits !== null && autoRecPreview?.indicativeCredits !== undefined
+                        ? autoRecPreview.indicativeCredits
+                        : fallbackPricing.creditCost;
+
+                    return (
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="text-[11px] font-black text-emerald-300">
+                              {tplRoutingMode === 'auto' ? 'Recommended Model:' : 'Manual Model Active:'}
+                            </span>
+                            <code className="text-[11px] font-mono text-white bg-black/40 px-2 py-0.5 rounded border border-white/10">
+                              {displayModelLabel}
+                            </code>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-black">
+                            ≈ {displayCredits} Credits (Auto Pricing)
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-stone-300 leading-relaxed">
+                          {autoRecPreview?.reason ||
+                            'Selected automatically from MODEL_REGISTRY for best quality and lowest verified generation cost.'}
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   {/* Import Alert Notice (If provider model needs manual recipe setup) */}
                   {importNotice && (
@@ -5183,392 +5598,441 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     </div>
                   )}
 
-                  {/* RECIPE JSON INTEGRATION: Upload JSON or Paste JSON */}
-                  <div className="p-2.5 rounded-xl bg-black/40 border border-white/10 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-stone-300 flex items-center gap-1.5">
-                        <Sliders className="w-3.5 h-3.5 text-[#ff9f00]" />
-                        <span>Recipe JSON Import</span>
-                      </span>
-                      <span className="text-[9px] text-stone-500">Direct Configuration</span>
-                    </div>
-
-                    <input
-                      ref={recipeJsonFileRef}
-                      type="file"
-                      accept=".json,application/json"
-                      onChange={handleUploadRecipeJson}
-                      className="hidden"
-                    />
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => recipeJsonFileRef.current?.click()}
-                        className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-[#ff9f00]" />
-                        <span>Upload Recipe JSON</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowPasteJsonModal(true)}
-                        className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Paste Recipe JSON</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 1-Tap Reusable Presets (Customer-Active Providers Only; Omni Guarded as Evaluation-Only) */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-stone-300">Quick Recipe Presets (1-Click)</label>
-                      <span className="text-[9.5px] text-amber-300/90 font-semibold">Omni 1.2 = Evaluation-Only</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => applyRecipePreset('gemini_photo')}
-                        className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                          recipePreset === 'gemini_photo'
-                            ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
-                            : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
-                        }`}
-                      >
-                        <ImageIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <div className="truncate">
-                          <span>Gemini Photo</span>
-                          <span className="text-[9px] text-stone-400 block font-normal truncate">3.1 Flash Lite Image</span>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => applyRecipePreset('higgsfield_motion')}
-                        className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                          recipePreset === 'higgsfield_motion'
-                            ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
-                            : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
-                        }`}
-                      >
-                        <Zap className="w-3.5 h-3.5 text-pink-400 shrink-0" />
-                        <div className="truncate">
-                          <span>Higgsfield Motion</span>
-                          <span className="text-[9px] text-stone-400 block font-normal truncate">480p · 4s · Motion</span>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => applyRecipePreset('higgsfield_object_swap')}
-                        className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                          recipePreset === 'higgsfield_object_swap'
-                            ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
-                            : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
-                        }`}
-                      >
-                        <Wand2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        <div className="truncate">
-                          <span>Higgsfield Object Swap</span>
-                          <span className="text-[9px] text-stone-400 block font-normal truncate">720p · 4s · Replace</span>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => applyRecipePreset('smart_canvas')}
-                        className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                          recipePreset === 'smart_canvas'
-                            ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
-                            : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
-                        }`}
-                      >
-                        <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                        <div className="truncate">
-                          <span>Smart Canvas</span>
-                          <span className="text-[9px] text-stone-400 block font-normal truncate">Local Resvg + FFmpeg</span>
-                        </div>
-                      </button>
-                    </div>
-
+                  {/* Collapsible Advanced Manual Override (Recipe JSON, Presets, Provider/Model/Workflow) */}
+                  <div className="rounded-xl bg-black/40 border border-white/10 overflow-hidden">
                     <button
                       type="button"
-                      onClick={() => applyRecipePreset('custom')}
-                      className={`w-full p-2 rounded-xl border text-left text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
-                        recipePreset === 'custom'
-                          ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
-                          : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
-                      }`}
+                      onClick={() => setShowManualOverride((prev) => !prev)}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-[11px] font-bold text-stone-300 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
                     >
-                      <div className="flex items-center gap-2">
-                        <Sliders className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        <span>Custom Override (Preserve Existing Config)</span>
-                      </div>
-                      <span className="text-[9px] text-stone-400 font-normal">Advanced</span>
+                      <span className="flex items-center gap-1.5">
+                        <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>Advanced Manual Override (Provider, Model, Workflow &amp; JSON)</span>
+                      </span>
+                      <span className="text-[10px] text-stone-400">{showManualOverride ? '▲ Hide' : '▼ Show'}</span>
                     </button>
-                  </div>
 
-                  {/* Provider, Model & Workflow (Registry-Driven Cascading Selectors + Custom Override) */}
-                  {(() => {
-                    const providerOptions = getRegistryProviderOptions({ includeEvaluationOnly: true });
-                    const normalizedProvKey =
-                      recipeProvider === 'google_veo' || (recipeProvider === 'gemini' && recipeModel.includes('omni'))
-                        ? 'google_omni'
-                        : recipeProvider;
-                    const modelsForProvider = getRegistryModelsForProvider(normalizedProvKey, { includeEvaluationOnly: true });
-                    const activeModelEntry = getRegisteredModelEntry(recipeModel);
-                    const workflowsForModel = activeModelEntry ? getRegistryWorkflowsForModel(activeModelEntry.modelId) : [];
-                    const isKnownWorkflow = workflowsForModel.some(
-                      (w) => w.workflow.toLowerCase() === recipeWorkflow.toLowerCase()
-                    );
-                    const liveCap = resolveTemplateCapability({
-                      type: tplDetectedType,
-                      engine: tplEngine,
-                      provider: recipeProvider,
-                      model: recipeModel,
-                      workflow: recipeWorkflow,
-                      inputType: tplInputType,
-                      requiredInputs: tplRequiredInputs
-                    });
-
-                    const isCustomOverrideMode = recipePreset === 'custom' || liveCap.isLegacyCustomOverride;
-                    const editKindLabel =
-                      liveCap.iterativeEditKind === 'true_output_edit'
-                        ? 'True Output Photo Edit'
-                        : liveCap.iterativeEditKind === 'instruction_rerender'
-                        ? 'Video Instruction Re-Render'
-                        : liveCap.iterativeEditKind === 'caption_rerender'
-                        ? 'Caption Text Re-Render'
-                        : 'No Iterative Edit';
-
-                    return (
-                      <div className="space-y-2.5">
-                        {isCustomOverrideMode && (
-                          <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-[10.5px] text-cyan-200 flex items-center justify-between gap-2">
-                            <span>
-                              <strong>Custom Override Active:</strong> Legacy or custom provider/model/workflow fields are preserved intact without registry restrictions.
+                    {showManualOverride && (
+                      <div className="p-3 pt-2 border-t border-white/10 space-y-3">
+                        {/* RECIPE JSON INTEGRATION: Upload JSON or Paste JSON */}
+                        <div className="p-2.5 rounded-xl bg-black/40 border border-white/10 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-stone-300 flex items-center gap-1.5">
+                              <Sliders className="w-3.5 h-3.5 text-[#ff9f00]" />
+                              <span>Recipe JSON Import</span>
                             </span>
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <div>
-                            <label className="text-[11px] font-bold text-stone-300">AI / Render Provider</label>
-                            {isCustomOverrideMode && !providerOptions.some((p) => p.provider === normalizedProvKey) ? (
-                              <input
-                                type="text"
-                                value={recipeProvider}
-                                onChange={(e) => setRecipeProvider(e.target.value)}
-                                placeholder="e.g. gemini or custom provider"
-                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-cyan-500/40 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
-                              />
-                            ) : (
-                              <select
-                                value={normalizedProvKey}
-                                onChange={(e) => {
-                                  const nextProvider = e.target.value;
-                                  setRecipeProvider(nextProvider);
-                                  if (nextProvider === 'smart_template') {
-                                    setTplEngine('SMART_TEMPLATE');
-                                  } else {
-                                    setTplEngine('AI_GENERATION');
-                                  }
-                                  if (recipePreset !== 'custom') {
-                                    const nextModels = getRegistryModelsForProvider(nextProvider, { includeEvaluationOnly: true });
-                                    const firstModel = nextModels[0];
-                                    if (firstModel) {
-                                      setRecipeModel(firstModel.modelId);
-                                      const firstWf = firstModel.supportedWorkflows[0];
-                                      if (firstWf) {
-                                        setRecipeWorkflow(firstWf.workflow);
-                                        const nextType = firstWf.templateTypes[0] || 'photo';
-                                        setTplDetectedType(nextType);
-                                        setTplResolutionLabel(firstModel.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
-                                        setTplDurationSeconds(nextType === 'video' ? (firstModel.appDefaultDurationSeconds || 4) : undefined);
-                                      }
-                                      setTplCostUsd(firstModel.publishedPerImageUsd ?? 0.25);
-                                    }
-                                  }
-                                }}
-                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
-                              >
-                                {providerOptions.map((p) => (
-                                  <option key={p.provider} value={p.provider}>
-                                    {p.providerLabel}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
+                            <span className="text-[9px] text-stone-500">Direct Configuration</span>
                           </div>
 
-                          <div>
-                            <label className="text-[11px] font-bold text-stone-300">Model Name</label>
-                            {isCustomOverrideMode || modelsForProvider.length === 0 ? (
-                              <input
-                                type="text"
-                                value={recipeModel}
-                                onChange={(e) => setRecipeModel(e.target.value)}
-                                placeholder="e.g. gemini-3.1-flash-lite-image"
-                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none font-mono"
-                              />
-                            ) : (
-                              <select
-                                value={activeModelEntry && modelsForProvider.some((m) => m.modelId === activeModelEntry.modelId) ? activeModelEntry.modelId : recipeModel}
-                                onChange={(e) => {
-                                  const nextModelId = e.target.value;
-                                  setRecipeModel(nextModelId);
-                                  const nextEntry = getRegisteredModelEntry(nextModelId);
-                                  if (nextEntry) {
-                                    const nextWf = nextEntry.supportedWorkflows[0];
-                                    if (nextWf && (!nextEntry.allowCustomStyleWorkflows || isKnownWorkflow || !recipeWorkflow)) {
-                                      setRecipeWorkflow(nextWf.workflow);
-                                    }
-                                    const nextType = nextEntry.templateTypes[0] || 'photo';
-                                    setTplDetectedType(nextType);
-                                    setTplResolutionLabel(nextEntry.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
-                                    setTplDurationSeconds(nextType === 'video' ? (nextEntry.appDefaultDurationSeconds || 4) : undefined);
-                                    if (nextEntry.publishedPerImageUsd !== undefined) {
-                                      setTplCostUsd(nextEntry.publishedPerImageUsd);
-                                    }
-                                  }
-                                }}
-                                className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none font-mono"
-                              >
-                                {modelsForProvider.map((m) => (
-                                  <option key={m.modelId} value={m.modelId}>
-                                    {m.modelLabel || m.modelId}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </div>
-                        </div>
+                          <input
+                            ref={recipeJsonFileRef}
+                            type="file"
+                            accept=".json,application/json"
+                            onChange={handleUploadRecipeJson}
+                            className="hidden"
+                          />
 
-                        {/* Registry-Driven Workflow Selector (keeps SmartCanvas 7 workflows + style-slug inputs) */}
-                        {(tplEngine === 'SMART_TEMPLATE' || recipeProvider === 'smart_template') ? (
-                          <div>
-                            <label className="text-[11px] font-bold text-sky-300 block mb-1">
-                              Smart Canvas Workflow (All Native Registry Workflows)
-                            </label>
-                            <select
-                              value={SMART_CANVAS_WORKFLOW_OPTIONS.some((w) => w.value === recipeWorkflow) ? recipeWorkflow : SMART_CANVAS_WORKFLOW_OPTIONS[0]?.value || recipeWorkflow}
-                              onChange={(e) => {
-                                const wf = e.target.value;
-                                setRecipeWorkflow(wf);
-                                const matched = SMART_CANVAS_WORKFLOW_OPTIONS.find((w) => w.value === wf);
-                                if (matched) {
-                                  setTplDetectedType(matched.type);
-                                  setTplDurationSeconds(matched.type === 'video' ? 5 : undefined);
-                                  setTplResolutionLabel(matched.type === 'video' ? '720p' : '1080p');
-                                }
-                              }}
-                              className="w-full px-3 py-2 rounded-xl bg-black border border-sky-500/40 text-white text-xs focus:border-sky-400 focus:outline-none"
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => recipeJsonFileRef.current?.click()}
+                              className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                             >
-                              {SMART_CANVAS_WORKFLOW_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                              {!SMART_CANVAS_WORKFLOW_OPTIONS.some((w) => w.value === recipeWorkflow) && recipeWorkflow && (
-                                <option value={recipeWorkflow}>{recipeWorkflow} (Custom)</option>
-                              )}
-                            </select>
-                          </div>
-                        ) : !isCustomOverrideMode && workflowsForModel.length > 0 ? (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div>
-                              <label className="text-[11px] font-bold text-stone-300 block mb-1">
-                                Supported Workflow
-                              </label>
-                              <select
-                                value={isKnownWorkflow ? workflowsForModel.find((w) => w.workflow.toLowerCase() === recipeWorkflow.toLowerCase())?.workflow : '__custom_style__'}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  if (val === '__custom_style__') {
-                                    if (isKnownWorkflow) setRecipeWorkflow('custom-style-workflow');
-                                    return;
-                                  }
-                                  setRecipeWorkflow(val);
-                                  const wfSpec = workflowsForModel.find((w) => w.workflow === val);
-                                  if (wfSpec) {
-                                    const nextType = wfSpec.templateTypes[0] || tplDetectedType;
-                                    setTplDetectedType(nextType);
-                                    if (wfSpec.defaultInputType) setTplInputType(wfSpec.defaultInputType);
-                                  }
-                                }}
-                                className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
-                              >
-                                {workflowsForModel.map((wf) => (
-                                  <option key={wf.workflow} value={wf.workflow}>
-                                    {wf.workflowLabel}
-                                  </option>
-                                ))}
-                                {activeModelEntry?.allowCustomStyleWorkflows && (
-                                  <option value="__custom_style__">Custom Style Workflow Slug</option>
-                                )}
-                              </select>
-                            </div>
-                            {activeModelEntry?.allowCustomStyleWorkflows && !isKnownWorkflow && (
-                              <div>
-                                <label className="text-[11px] font-bold text-stone-300 block mb-1">
-                                  Style Workflow Slug
-                                </label>
-                                <input
-                                  type="text"
-                                  value={recipeWorkflow}
-                                  onChange={(e) => setRecipeWorkflow(e.target.value)}
-                                  placeholder="e.g. neural-portrait-studio"
-                                  className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs font-mono focus:border-[#ff9f00] focus:outline-none"
-                                />
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div>
-                            <label className="text-[11px] font-bold text-stone-300 block mb-1">
-                              Execution Workflow Identifier
-                            </label>
-                            <input
-                              type="text"
-                              value={recipeWorkflow}
-                              onChange={(e) => setRecipeWorkflow(e.target.value)}
-                              placeholder="e.g. PHOTO_GENERATION or MOTION_TRANSFER"
-                              className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs font-mono focus:border-[#ff9f00] focus:outline-none"
-                            />
-                          </div>
-                        )}
+                              <Upload className="w-3.5 h-3.5 text-[#ff9f00]" />
+                              <span>Upload Recipe JSON</span>
+                            </button>
 
-                        <div className="px-2.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-[10px] text-stone-300 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                            <span>Adapter: <strong className="text-amber-300">{liveCap.adapter}</strong></span>
-                            <span>Input Modality: <strong className="text-cyan-300">{tplInputType}</strong></span>
-                            <span>Output Modality: <strong className={tplDetectedType === 'video' ? 'text-pink-300' : 'text-emerald-300'}>{tplDetectedType.toUpperCase()}</strong></span>
-                            <span>Edit Mode: <strong className="text-sky-300">{editKindLabel}</strong></span>
-                            <span>Quote: <strong className="text-emerald-300">{liveCap.quoteVerificationMode}</strong></span>
+                            <button
+                              type="button"
+                              onClick={() => setShowPasteJsonModal(true)}
+                              className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>Paste Recipe JSON</span>
+                            </button>
                           </div>
-                          {isCustomOverrideMode && (
-                            <div className="flex items-center gap-1">
-                              {(['photo', 'video'] as const).map((m) => (
-                                <button
-                                  key={m}
-                                  type="button"
-                                  onClick={() => setTplDetectedType(m)}
-                                  className={`px-2 py-0.5 rounded font-bold uppercase text-[9.5px] cursor-pointer ${
-                                    tplDetectedType === m ? 'bg-amber-400 text-stone-950' : 'bg-white/5 text-stone-400 hover:text-white'
-                                  }`}
-                                >
-                                  Out: {m}
-                                </button>
-                              ))}
-                            </div>
-                          )}
                         </div>
+
+                        {/* 1-Tap Reusable Presets */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-bold text-stone-300">Quick Recipe Presets (1-Click)</label>
+                            <span className="text-[9.5px] text-amber-300/90 font-semibold">Omni 1.2 = Evaluation-Only</span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTplRoutingMode('manual');
+                                applyRecipePreset('gemini_photo');
+                              }}
+                              className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                                recipePreset === 'gemini_photo'
+                                  ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
+                                  : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
+                              }`}
+                            >
+                              <ImageIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <div className="truncate">
+                                <span>Gemini Photo</span>
+                                <span className="text-[9px] text-stone-400 block font-normal truncate">3.1 Flash Lite Image</span>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTplRoutingMode('manual');
+                                applyRecipePreset('higgsfield_motion');
+                              }}
+                              className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                                recipePreset === 'higgsfield_motion'
+                                  ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
+                                  : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
+                              }`}
+                            >
+                              <Zap className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                              <div className="truncate">
+                                <span>Higgsfield Motion</span>
+                                <span className="text-[9px] text-stone-400 block font-normal truncate">480p · 4s · Motion</span>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTplRoutingMode('manual');
+                                applyRecipePreset('higgsfield_object_swap');
+                              }}
+                              className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                                recipePreset === 'higgsfield_object_swap'
+                                  ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
+                                  : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
+                              }`}
+                            >
+                              <Wand2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                              <div className="truncate">
+                                <span>Higgsfield Object Swap</span>
+                                <span className="text-[9px] text-stone-400 block font-normal truncate">720p · 4s · Replace</span>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTplRoutingMode('manual');
+                                applyRecipePreset('smart_canvas');
+                              }}
+                              className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                                recipePreset === 'smart_canvas'
+                                  ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
+                                  : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
+                              }`}
+                            >
+                              <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                              <div className="truncate">
+                                <span>Smart Canvas</span>
+                                <span className="text-[9px] text-stone-400 block font-normal truncate">Local Resvg + FFmpeg</span>
+                              </div>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTplRoutingMode('manual');
+                              applyRecipePreset('custom');
+                            }}
+                            className={`w-full p-2 rounded-xl border text-left text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                              recipePreset === 'custom'
+                                ? 'bg-[#ff9f00]/20 border-[#ff9f00] text-white'
+                                : 'bg-black/30 border-white/10 text-stone-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <Sliders className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                              <span>Custom Override (Preserve Existing Config)</span>
+                            </div>
+                            <span className="text-[9px] text-stone-400 font-normal">Advanced</span>
+                          </button>
+                        </div>
+
+                        {/* Provider, Model & Workflow (Registry-Driven Cascading Selectors + Custom Override) */}
+                        {(() => {
+                          const providerOptions = getRegistryProviderOptions({ includeEvaluationOnly: true });
+                          const normalizedProvKey =
+                            recipeProvider === 'google_veo' || (recipeProvider === 'gemini' && recipeModel.includes('omni'))
+                              ? 'google_omni'
+                              : recipeProvider;
+                          const modelsForProvider = getRegistryModelsForProvider(normalizedProvKey, { includeEvaluationOnly: true });
+                          const activeModelEntry = getRegisteredModelEntry(recipeModel);
+                          const workflowsForModel = activeModelEntry ? getRegistryWorkflowsForModel(activeModelEntry.modelId) : [];
+                          const isKnownWorkflow = workflowsForModel.some(
+                            (w) => w.workflow.toLowerCase() === recipeWorkflow.toLowerCase()
+                          );
+                          const liveCap = resolveTemplateCapability({
+                            type: tplDetectedType,
+                            engine: tplEngine,
+                            provider: recipeProvider,
+                            model: recipeModel,
+                            workflow: recipeWorkflow,
+                            inputType: tplInputType,
+                            requiredInputs: tplRequiredInputs
+                          });
+
+                          const isCustomOverrideMode = recipePreset === 'custom' || liveCap.isLegacyCustomOverride;
+                          const editKindLabel =
+                            liveCap.iterativeEditKind === 'true_output_edit'
+                              ? 'True Output Photo Edit'
+                              : liveCap.iterativeEditKind === 'instruction_rerender'
+                              ? 'Video Instruction Re-Render'
+                              : liveCap.iterativeEditKind === 'caption_rerender'
+                              ? 'Caption Text Re-Render'
+                              : 'No Iterative Edit';
+
+                          return (
+                            <div className="space-y-2.5">
+                              {isCustomOverrideMode && (
+                                <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-[10.5px] text-cyan-200 flex items-center justify-between gap-2">
+                                  <span>
+                                    <strong>Custom Override Active:</strong> Legacy or custom provider/model/workflow fields are preserved intact without registry restrictions.
+                                  </span>
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label className="text-[11px] font-bold text-stone-300">AI / Render Provider</label>
+                                  {isCustomOverrideMode && !providerOptions.some((p) => p.provider === normalizedProvKey) ? (
+                                    <input
+                                      type="text"
+                                      value={recipeProvider}
+                                      onChange={(e) => {
+                                        setTplRoutingMode('manual');
+                                        setRecipeProvider(e.target.value);
+                                      }}
+                                      placeholder="e.g. gemini or custom provider"
+                                      className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-cyan-500/40 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                                    />
+                                  ) : (
+                                    <select
+                                      value={normalizedProvKey}
+                                      onChange={(e) => {
+                                        setTplRoutingMode('manual');
+                                        const nextProvider = e.target.value;
+                                        setRecipeProvider(nextProvider);
+                                        if (nextProvider === 'smart_template') {
+                                          setTplEngine('SMART_TEMPLATE');
+                                        } else {
+                                          setTplEngine('AI_GENERATION');
+                                        }
+                                        if (recipePreset !== 'custom') {
+                                          const nextModels = getRegistryModelsForProvider(nextProvider, { includeEvaluationOnly: true });
+                                          const firstModel = nextModels[0];
+                                          if (firstModel) {
+                                            setRecipeModel(firstModel.modelId);
+                                            const firstWf = firstModel.supportedWorkflows[0];
+                                            if (firstWf) {
+                                              setRecipeWorkflow(firstWf.workflow);
+                                              const nextType = firstWf.templateTypes[0] || 'photo';
+                                              setTplDetectedType(nextType);
+                                              setTplResolutionLabel(firstModel.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
+                                              setTplDurationSeconds(nextType === 'video' ? (firstModel.appDefaultDurationSeconds || 4) : undefined);
+                                            }
+                                            setTplCostUsd(firstModel.publishedPerImageUsd ?? 0.25);
+                                          }
+                                        }
+                                      }}
+                                      className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                                    >
+                                      {providerOptions.map((p) => (
+                                        <option key={p.provider} value={p.provider}>
+                                          {p.providerLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+
+                                <div>
+                                  <label className="text-[11px] font-bold text-stone-300">Model Name</label>
+                                  {isCustomOverrideMode || modelsForProvider.length === 0 ? (
+                                    <input
+                                      type="text"
+                                      value={recipeModel}
+                                      onChange={(e) => {
+                                        setTplRoutingMode('manual');
+                                        setRecipeModel(e.target.value);
+                                      }}
+                                      placeholder="e.g. gemini-3.1-flash-lite-image"
+                                      className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none font-mono"
+                                    />
+                                  ) : (
+                                    <select
+                                      value={activeModelEntry && modelsForProvider.some((m) => m.modelId === activeModelEntry.modelId) ? activeModelEntry.modelId : recipeModel}
+                                      onChange={(e) => {
+                                        setTplRoutingMode('manual');
+                                        const nextModelId = e.target.value;
+                                        setRecipeModel(nextModelId);
+                                        const nextEntry = getRegisteredModelEntry(nextModelId);
+                                        if (nextEntry) {
+                                          const nextWf = nextEntry.supportedWorkflows[0];
+                                          if (nextWf && (!nextEntry.allowCustomStyleWorkflows || isKnownWorkflow || !recipeWorkflow)) {
+                                            setRecipeWorkflow(nextWf.workflow);
+                                          }
+                                          const nextType = nextEntry.templateTypes[0] || 'photo';
+                                          setTplDetectedType(nextType);
+                                          setTplResolutionLabel(nextEntry.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
+                                          setTplDurationSeconds(nextType === 'video' ? (nextEntry.appDefaultDurationSeconds || 4) : undefined);
+                                          if (nextEntry.publishedPerImageUsd !== undefined) {
+                                            setTplCostUsd(nextEntry.publishedPerImageUsd);
+                                          }
+                                        }
+                                      }}
+                                      className="w-full mt-1 px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none font-mono"
+                                    >
+                                      {modelsForProvider.map((m) => (
+                                        <option key={m.modelId} value={m.modelId}>
+                                          {m.modelLabel || m.modelId}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              </div>
+
+                              {(tplEngine === 'SMART_TEMPLATE' || recipeProvider === 'smart_template') ? (
+                                <div>
+                                  <label className="text-[11px] font-bold text-sky-300 block mb-1">
+                                    Smart Canvas Workflow (All Native Registry Workflows)
+                                  </label>
+                                  <select
+                                    value={SMART_CANVAS_WORKFLOW_OPTIONS.some((w) => w.value === recipeWorkflow) ? recipeWorkflow : SMART_CANVAS_WORKFLOW_OPTIONS[0]?.value || recipeWorkflow}
+                                    onChange={(e) => {
+                                      setTplRoutingMode('manual');
+                                      const wf = e.target.value;
+                                      setRecipeWorkflow(wf);
+                                      const matched = SMART_CANVAS_WORKFLOW_OPTIONS.find((w) => w.value === wf);
+                                      if (matched) {
+                                        setTplDetectedType(matched.type);
+                                        setTplDurationSeconds(matched.type === 'video' ? 5 : undefined);
+                                        setTplResolutionLabel(matched.type === 'video' ? '720p' : '1080p');
+                                      }
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl bg-black border border-sky-500/40 text-white text-xs focus:border-sky-400 focus:outline-none"
+                                  >
+                                    {SMART_CANVAS_WORKFLOW_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                    {!SMART_CANVAS_WORKFLOW_OPTIONS.some((w) => w.value === recipeWorkflow) && recipeWorkflow && (
+                                      <option value={recipeWorkflow}>{recipeWorkflow} (Custom)</option>
+                                    )}
+                                  </select>
+                                </div>
+                              ) : !isCustomOverrideMode && workflowsForModel.length > 0 ? (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                                      Supported Workflow
+                                    </label>
+                                    <select
+                                      value={isKnownWorkflow ? workflowsForModel.find((w) => w.workflow.toLowerCase() === recipeWorkflow.toLowerCase())?.workflow : '__custom_style__'}
+                                      onChange={(e) => {
+                                        setTplRoutingMode('manual');
+                                        const val = e.target.value;
+                                        if (val === '__custom_style__') {
+                                          if (isKnownWorkflow) setRecipeWorkflow('custom-style-workflow');
+                                          return;
+                                        }
+                                        setRecipeWorkflow(val);
+                                        const wfSpec = workflowsForModel.find((w) => w.workflow === val);
+                                        if (wfSpec) {
+                                          const nextType = wfSpec.templateTypes[0] || tplDetectedType;
+                                          setTplDetectedType(nextType);
+                                          if (wfSpec.defaultInputType) setTplInputType(wfSpec.defaultInputType);
+                                        }
+                                      }}
+                                      className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                                    >
+                                      {workflowsForModel.map((wf) => (
+                                        <option key={wf.workflow} value={wf.workflow}>
+                                          {wf.workflowLabel}
+                                        </option>
+                                      ))}
+                                      {activeModelEntry?.allowCustomStyleWorkflows && (
+                                        <option value="__custom_style__">Custom Style Workflow Slug</option>
+                                      )}
+                                    </select>
+                                  </div>
+                                  {activeModelEntry?.allowCustomStyleWorkflows && !isKnownWorkflow && (
+                                    <div>
+                                      <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                                        Style Workflow Slug
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={recipeWorkflow}
+                                        onChange={(e) => {
+                                          setTplRoutingMode('manual');
+                                          setRecipeWorkflow(e.target.value);
+                                        }}
+                                        placeholder="e.g. neural-portrait-studio"
+                                        className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs font-mono focus:border-[#ff9f00] focus:outline-none"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div>
+                                  <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                                    Execution Workflow Identifier
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={recipeWorkflow}
+                                    onChange={(e) => {
+                                      setTplRoutingMode('manual');
+                                      setRecipeWorkflow(e.target.value);
+                                    }}
+                                    placeholder="e.g. PHOTO_GENERATION or MOTION_TRANSFER"
+                                    className="w-full px-3 py-2 rounded-xl bg-black border border-white/10 text-white text-xs font-mono focus:border-[#ff9f00] focus:outline-none"
+                                  />
+                                </div>
+                              )}
+
+                              <div className="px-2.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-[10px] text-stone-300 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                  <span>Adapter: <strong className="text-amber-300">{liveCap.adapter}</strong></span>
+                                  <span>Input Modality: <strong className="text-cyan-300">{tplInputType}</strong></span>
+                                  <span>Output Modality: <strong className={tplDetectedType === 'video' ? 'text-pink-300' : 'text-emerald-300'}>{tplDetectedType.toUpperCase()}</strong></span>
+                                  <span>Edit Mode: <strong className="text-sky-300">{editKindLabel}</strong></span>
+                                  <span>Quote: <strong className="text-emerald-300">{liveCap.quoteVerificationMode}</strong></span>
+                                </div>
+                                {isCustomOverrideMode && (
+                                  <div className="flex items-center gap-1">
+                                    {(['photo', 'video'] as const).map((m) => (
+                                      <button
+                                        key={m}
+                                        type="button"
+                                        onClick={() => setTplDetectedType(m)}
+                                        className={`px-2 py-0.5 rounded font-bold uppercase text-[9.5px] cursor-pointer ${
+                                          tplDetectedType === m ? 'bg-amber-400 text-stone-950' : 'bg-white/5 text-stone-400 hover:text-white'
+                                        }`}
+                                      >
+                                        Out: {m}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
-                    );
-                  })()}
+                    )}
+                  </div>
 
                   {recipeModel.includes('omni') && (
                     <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-200 flex items-start gap-1.5">
@@ -5659,7 +6123,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   <div className="flex items-center justify-between border-b border-white/10 pb-2">
                     <label className="text-xs font-bold text-white flex items-center gap-1.5">
                       <span className="w-4 h-4 rounded-full bg-[#ff9f00] text-black text-[10px] font-black flex items-center justify-center">4</span>
-                      <span>Catalog Information & Cost</span>
+                      <span>Catalog Information &amp; Dynamic Pricing</span>
                     </label>
                   </div>
 
@@ -5718,19 +6182,44 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Cost Config & Aspect Ratio */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-xs font-bold text-stone-300">Provider Cost (USD)</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={tplCostUsd}
-                        onChange={(e) => setTplCostUsd(parseFloat(e.target.value) || 0.25)}
-                        className="w-full mt-1.5 px-3 py-2.5 rounded-xl bg-stone-900 border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
-                      />
-                      <span className="text-[10px] text-stone-500 mt-1 block">Dynamic +40% rule will apply</span>
-                    </div>
+                  {/* Dynamic Auto Credit Preview or Manual Cost Config */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {tplRoutingMode === 'auto' ? (
+                      <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col justify-center">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                          Indicative Customer Credits (Auto)
+                        </span>
+                        <div className="flex items-baseline gap-2 mt-1">
+                          <span className="text-base font-black text-white">
+                            {autoRecPreview?.indicativeCredits ??
+                              resolveAuthoritativeTemplatePricing({
+                                modelId: recipeModel,
+                                type: tplDetectedType,
+                                engine: tplEngine,
+                                resolution: tplResolutionLabel,
+                                durationSeconds: tplDurationSeconds,
+                                fallbackProviderCostUsd: tplCostUsd
+                              }).creditCost}{' '}
+                            ✦
+                          </span>
+                          <span className="text-[10px] text-stone-300">
+                            Calculated via central Pricing Service
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="text-xs font-bold text-stone-300">Provider Cost (USD · Manual)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={tplCostUsd}
+                          onChange={(e) => setTplCostUsd(parseFloat(e.target.value) || 0.25)}
+                          className="w-full mt-1.5 px-3 py-2.5 rounded-xl bg-stone-900 border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
+                        />
+                        <span className="text-[10px] text-stone-500 mt-1 block">Dynamic +40% rule will apply</span>
+                      </div>
+                    )}
 
                     <div>
                       <label className="text-xs font-bold text-stone-300">Aspect Ratio</label>
@@ -7834,19 +8323,30 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                           )}
                         </div>
 
-                        <div>
-                          <label className="text-[11px] font-bold text-stone-300 block mb-1">
-                            Credit Cost (✦)
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={500}
-                            value={sceneCreditCost}
-                            onChange={(e) => setSceneCreditCost(Number(e.target.value) || 45)}
-                            className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 font-mono"
-                          />
-                        </div>
+                        {sceneRoutingMode === 'auto' ? (
+                          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col justify-center">
+                            <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">
+                              Auto Credit Estimate
+                            </span>
+                            <span className="text-sm font-black text-white mt-0.5">
+                              {sceneAutoRecPreview?.indicativeCredits ?? sceneCreditCost} ✦
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="text-[11px] font-bold text-stone-300 block mb-1">
+                              Credit Cost (✦ Manual)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={500}
+                              value={sceneCreditCost}
+                              onChange={(e) => setSceneCreditCost(Number(e.target.value) || 45)}
+                              className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 font-mono"
+                            />
+                          </div>
+                        )}
 
                         <div>
                           <label className="text-[11px] font-bold text-stone-300 block mb-1">
@@ -7857,7 +8357,13 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             min={4}
                             max={15}
                             value={sceneDurationSeconds}
-                            onChange={(e) => setSceneDurationSeconds(Number(e.target.value) || 8)}
+                            onChange={(e) => {
+                              const nextDur = Math.max(4, Math.min(15, Number(e.target.value) || 7));
+                              setSceneDurationSeconds(nextDur);
+                              if (sceneRoutingMode === 'auto') {
+                                fetchSceneOperationRecommendation(sceneOperation, nextDur, true);
+                              }
+                            }}
                             className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 font-mono"
                           />
                         </div>
@@ -7876,7 +8382,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         />
                       </div>
 
-                      {/* CASCADING PROVIDER -> ADAPTER -> MODEL -> WORKFLOW -> RESOLUTION */}
+                      {/* OPERATION-FIRST AUTO ROUTING + COLLAPSIBLE ADVANCED MANUAL OVERRIDE */}
                       {(() => {
                         const providerObj =
                           FACE_SWAP_COMPATIBLE_COMBINATIONS.find((p) => p.provider === sceneProvider) ||
@@ -7891,106 +8397,197 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         const resolutionsList = modelObj?.supportedResolutions || ['480p', '720p', '1080p'];
 
                         return (
-                          <div className="p-3 rounded-xl bg-stone-950/70 border border-amber-500/20 space-y-2.5">
-                            <div className="flex items-center justify-between">
+                          <div className="p-3 rounded-xl bg-stone-950/70 border border-amber-500/20 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
-                                Scene Provider & Model Routing (Strict Backend Execution)
+                                Scene Provider &amp; Model Routing
                               </span>
-                              {modelObj?.isEvaluationOnly && (
-                                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9.5px] font-bold">
-                                  Evaluation Guarded (Owner Test Only)
-                                </span>
-                              )}
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                              <div>
-                                <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Provider</label>
-                                <select
-                                  value={providerObj?.provider || sceneProvider}
-                                  onChange={(e) => {
-                                    const nextProv = FACE_SWAP_COMPATIBLE_COMBINATIONS.find((p) => p.provider === e.target.value);
-                                    const nextAd = nextProv?.adapters[0];
-                                    const nextMod = nextAd?.models[0];
-                                    const nextWf = nextMod?.workflows[0];
-                                    const nextRes = nextMod?.supportedResolutions[0] || '480p';
-                                    setSceneProvider(e.target.value);
-                                    if (nextAd) setSceneAdapter(nextAd.adapter);
-                                    if (nextMod) setSceneModel(nextMod.model);
-                                    if (nextWf) setSceneWorkflow(nextWf.workflow);
-                                    setSceneResolution(nextRes);
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSceneRoutingMode('auto');
+                                    setShowSceneManualOverride(false);
+                                    fetchSceneOperationRecommendation(sceneOperation, sceneDurationSeconds, true);
                                   }}
-                                  className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                                    sceneRoutingMode === 'auto'
+                                      ? 'bg-emerald-500 text-stone-950'
+                                      : 'bg-white/5 text-stone-300 border border-white/10'
+                                  }`}
                                 >
-                                  {FACE_SWAP_COMPATIBLE_COMBINATIONS.map((p) => (
-                                    <option key={p.provider} value={p.provider}>{p.providerLabel}</option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Adapter</label>
-                                <select
-                                  value={adapterObj?.adapter || sceneAdapter}
-                                  onChange={(e) => {
-                                    const nextAd = adaptersList.find((a) => a.adapter === e.target.value);
-                                    const nextMod = nextAd?.models[0];
-                                    const nextWf = nextMod?.workflows[0];
-                                    const nextRes = nextMod?.supportedResolutions[0] || '480p';
-                                    setSceneAdapter(e.target.value);
-                                    if (nextMod) setSceneModel(nextMod.model);
-                                    if (nextWf) setSceneWorkflow(nextWf.workflow);
-                                    setSceneResolution(nextRes);
+                                  AUTO (RECOMMENDED)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSceneRoutingMode('manual');
+                                    setShowSceneManualOverride(true);
                                   }}
-                                  className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                                    sceneRoutingMode === 'manual'
+                                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                                      : 'bg-white/5 text-stone-400 border border-white/10'
+                                  }`}
                                 >
-                                  {adaptersList.map((a) => (
-                                    <option key={a.adapter} value={a.adapter}>{a.adapterLabel}</option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Model ID</label>
-                                <select
-                                  value={modelObj?.model || sceneModel}
-                                  onChange={(e) => {
-                                    const nextMod = modelsList.find((m) => m.model === e.target.value);
-                                    const nextWf = nextMod?.workflows[0];
-                                    const nextRes = nextMod?.supportedResolutions[0] || '480p';
-                                    setSceneModel(e.target.value);
-                                    if (nextWf) setSceneWorkflow(nextWf.workflow);
-                                    setSceneResolution(nextRes);
-                                  }}
-                                  className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
-                                >
-                                  {modelsList.map((m) => (
-                                    <option key={m.model} value={m.model}>{m.modelLabel}</option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Workflow</label>
-                                <select
-                                  value={workflowsList.some((w) => w.workflow === sceneWorkflow) ? sceneWorkflow : (workflowsList[0]?.workflow || sceneWorkflow)}
-                                  onChange={(e) => setSceneWorkflow(e.target.value)}
-                                  className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
-                                >
-                                  {workflowsList.map((w) => (
-                                    <option key={w.workflow} value={w.workflow}>{w.workflowLabel}</option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Resolution</label>
-                                <select
-                                  value={resolutionsList.includes(sceneResolution) ? sceneResolution : resolutionsList[0]}
-                                  onChange={(e) => setSceneResolution(e.target.value as '480p' | '720p' | '1080p')}
-                                  className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
-                                >
-                                  {resolutionsList.map((r) => (
-                                    <option key={r} value={r}>{r}</option>
-                                  ))}
-                                </select>
+                                  Manual Override
+                                </button>
                               </div>
                             </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="text-[10px] font-bold text-stone-300 block mb-1">
+                                  Scene Operation
+                                </label>
+                                <select
+                                  value={sceneOperation}
+                                  onChange={(e) => {
+                                    const op = e.target.value;
+                                    setSceneOperation(op);
+                                    if (sceneRoutingMode === 'auto') {
+                                      fetchSceneOperationRecommendation(op, sceneDurationSeconds, true);
+                                    }
+                                  }}
+                                  className="w-full px-2.5 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                                >
+                                  <option value="MOTION_TRANSFER">Motion Transfer / Dance FaceSwap (Genjutsu Light Default)</option>
+                                  <option value="VIDEO_FACE_REPLACEMENT">Video Face Replacement</option>
+                                  <option value="OBJECT_SWAP">Object / Wardrobe Swap</option>
+                                </select>
+                              </div>
+
+                              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col justify-center">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-black text-emerald-300">
+                                    {sceneRoutingMode === 'auto' ? 'Recommended Model' : 'Active Model'}
+                                  </span>
+                                  <code className="text-[10px] font-mono text-white bg-black/50 px-1.5 py-0.5 rounded">
+                                    {sceneAutoRecPreview?.modelLabel || sceneModel}
+                                  </code>
+                                </div>
+                                <p className="text-[10px] text-stone-300 mt-1 line-clamp-2">
+                                  {sceneAutoRecPreview?.reason || `Routed to ${sceneModel} (${sceneResolution}) for lowest verified cost.`}
+                                </p>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setShowSceneManualOverride((prev) => !prev)}
+                              className="text-[10.5px] font-bold text-stone-400 hover:text-white flex items-center justify-between w-full pt-1 border-t border-white/10 cursor-pointer"
+                            >
+                              <span>Advanced Manual Override (Provider, Adapter, Model, Workflow &amp; Resolution)</span>
+                              <span>{showSceneManualOverride ? '▲ Hide' : '▼ Show'}</span>
+                            </button>
+
+                            {showSceneManualOverride && (
+                              <div className="space-y-2 pt-1">
+                                {modelObj?.isEvaluationOnly && (
+                                  <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9.5px] font-bold">
+                                    Evaluation Guarded (Owner Test Only)
+                                  </span>
+                                )}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                                  <div>
+                                    <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Provider</label>
+                                    <select
+                                      value={providerObj?.provider || sceneProvider}
+                                      onChange={(e) => {
+                                        setSceneRoutingMode('manual');
+                                        const nextProv = FACE_SWAP_COMPATIBLE_COMBINATIONS.find((p) => p.provider === e.target.value);
+                                        const nextAd = nextProv?.adapters[0];
+                                        const nextMod = nextAd?.models[0];
+                                        const nextWf = nextMod?.workflows[0];
+                                        const nextRes = nextMod?.supportedResolutions[0] || '480p';
+                                        setSceneProvider(e.target.value);
+                                        if (nextAd) setSceneAdapter(nextAd.adapter);
+                                        if (nextMod) setSceneModel(nextMod.model);
+                                        if (nextWf) setSceneWorkflow(nextWf.workflow);
+                                        setSceneResolution(nextRes);
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                                    >
+                                      {FACE_SWAP_COMPATIBLE_COMBINATIONS.map((p) => (
+                                        <option key={p.provider} value={p.provider}>{p.providerLabel}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Adapter</label>
+                                    <select
+                                      value={adapterObj?.adapter || sceneAdapter}
+                                      onChange={(e) => {
+                                        setSceneRoutingMode('manual');
+                                        const nextAd = adaptersList.find((a) => a.adapter === e.target.value);
+                                        const nextMod = nextAd?.models[0];
+                                        const nextWf = nextMod?.workflows[0];
+                                        const nextRes = nextMod?.supportedResolutions[0] || '480p';
+                                        setSceneAdapter(e.target.value);
+                                        if (nextMod) setSceneModel(nextMod.model);
+                                        if (nextWf) setSceneWorkflow(nextWf.workflow);
+                                        setSceneResolution(nextRes);
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                                    >
+                                      {adaptersList.map((a) => (
+                                        <option key={a.adapter} value={a.adapter}>{a.adapterLabel}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Model ID</label>
+                                    <select
+                                      value={modelObj?.model || sceneModel}
+                                      onChange={(e) => {
+                                        setSceneRoutingMode('manual');
+                                        const nextMod = modelsList.find((m) => m.model === e.target.value);
+                                        const nextWf = nextMod?.workflows[0];
+                                        const nextRes = nextMod?.supportedResolutions[0] || '480p';
+                                        setSceneModel(e.target.value);
+                                        if (nextWf) setSceneWorkflow(nextWf.workflow);
+                                        setSceneResolution(nextRes);
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
+                                    >
+                                      {modelsList.map((m) => (
+                                        <option key={m.model} value={m.model}>{m.modelLabel}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Workflow</label>
+                                    <select
+                                      value={workflowsList.some((w) => w.workflow === sceneWorkflow) ? sceneWorkflow : (workflowsList[0]?.workflow || sceneWorkflow)}
+                                      onChange={(e) => {
+                                        setSceneRoutingMode('manual');
+                                        setSceneWorkflow(e.target.value);
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                                    >
+                                      {workflowsList.map((w) => (
+                                        <option key={w.workflow} value={w.workflow}>{w.workflowLabel}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[10px] font-bold text-stone-400 block mb-0.5">Resolution</label>
+                                    <select
+                                      value={resolutionsList.includes(sceneResolution) ? sceneResolution : resolutionsList[0]}
+                                      onChange={(e) => {
+                                        setSceneRoutingMode('manual');
+                                        setSceneResolution(e.target.value as '480p' | '720p' | '1080p');
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
+                                    >
+                                      {resolutionsList.map((r) => (
+                                        <option key={r} value={r}>{r}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })()}
@@ -8172,19 +8769,32 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
               </div>
             )}
 
-            {/* SECTION C: HELP & TUTORIAL VIDEOS -> FACESWAP -> CREATE OWN TUTORIAL */}
-            {faceSwapSection === 'tutorial' && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                      Help &amp; Tutorial Videos → FaceSwap → Create Own Tutorial
-                    </h4>
-                    <p className="text-[11px] text-stone-400 mt-0.5">
-                      Appears inside Customer FaceSwap &quot;How It Works&quot; modal alongside the bilingual step-by-step guide.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
+            {/* SECTION C: MULTI-PLACEMENT HELP, TUTORIAL VIDEOS & BILINGUAL GUIDES */}
+            {faceSwapSection === 'tutorial' && (() => {
+              const PLACEMENTS: Array<{ id: TutorialPlacementId; label: string; hint: string }> = [
+                { id: 'faceswap_studio', label: 'FaceSwap Studio & Card', hint: 'Main Face & Character Video Studio' },
+                { id: 'faceswap_create_own', label: 'Create Own FaceSwap', hint: 'Own Source Video Upload + Trim' },
+                { id: 'faceswap_reference_photos', label: 'Reference Photos & Upload', hint: 'Selfie & Person A/B Upload' },
+                { id: 'photo_generation', label: 'Photo Generation / Edit', hint: 'Photo Template Flow' },
+                { id: 'video_generation', label: 'Video Generation', hint: 'Video Template Flow' },
+                { id: 'template_detail_help', label: 'Template Detail Help', hint: 'Template Info & Preview' },
+                { id: 'profile_support', label: 'Profile → Support Desk', hint: 'Support & Help Center' }
+              ];
+              const activeItems = [...(tutorialsMap?.[activeTutorialPlacement] || [])].sort(
+                (a, b) => (a.order ?? 0) - (b.order ?? 0)
+              );
+
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-white uppercase tracking-wider">
+                        Multi-Placement Tutorial Videos &amp; Bilingual Guides
+                      </h4>
+                      <p className="text-[11px] text-stone-400 mt-0.5">
+                        Har section ke liye multiple R2 clips (≤25MB) aur Hindi/English guide text manage karein. (No help buttons on payment modals.)
+                      </p>
+                    </div>
                     <span
                       className={`px-2.5 py-1 rounded-full border text-[10px] font-bold flex items-center gap-1 ${
                         tutorialR2Configured === false
@@ -8193,134 +8803,303 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       }`}
                     >
                       <Cloud className="w-3 h-3" />
-                      <span>{tutorialR2Configured === false ? 'R2 Not Configured' : 'Cloudflare R2 Required'}</span>
-                    </span>
-                    <span
-                      className={`px-2.5 py-1 rounded-full border text-[10px] font-bold ${
-                        tutorialIsPublished && tutorialVideoUrl
-                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                          : 'bg-stone-800 border-white/10 text-stone-300'
-                      }`}
-                    >
-                      {tutorialIsPublished && tutorialVideoUrl ? 'Published (Live)' : 'Unpublished'}
+                      <span>{tutorialR2Configured === false ? 'R2 Not Configured' : 'Cloudflare R2 Required (≤25MB)'}</span>
                     </span>
                   </div>
-                </div>
 
-                {tutorialError && (
-                  <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <span>{tutorialError}</span>
-                  </div>
-                )}
-
-                {/* Live Tutorial Preview */}
-                {isLoadingTutorial ? (
-                  <div className="p-6 rounded-2xl bg-black/40 border border-white/10 text-center text-xs text-stone-400">
-                    Loading tutorial configuration...
-                  </div>
-                ) : tutorialVideoUrl ? (
-                  <div className="relative rounded-2xl overflow-hidden aspect-[16/10] max-h-72 w-full bg-black border border-white/15 shadow-xl flex items-center justify-center">
-                    <video
-                      src={tutorialVideoUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                ) : (
-                  <div className="p-6 rounded-2xl border-2 border-dashed border-white/15 bg-black/30 text-center space-y-1.5">
-                    <VideoIcon className="w-7 h-7 text-stone-500 mx-auto" />
-                    <p className="text-xs font-bold text-stone-300">No Create Own Tutorial Video Saved Yet</p>
-                    <p className="text-[11px] text-stone-500">
-                      Upload a short MP4/MOV/WEBM walkthrough (strictly stored on Cloudflare R2, no local fallback).
-                    </p>
-                  </div>
-                )}
-
-                <div className="space-y-3">
-                  <div>
-                    <label className="text-[11px] font-bold text-stone-300 block mb-1">
-                      Tutorial Title
-                    </label>
-                    <input
-                      type="text"
-                      value={tutorialTitle}
-                      onChange={(e) => setTutorialTitle(e.target.value.slice(0, 120))}
-                      placeholder="Create Own FaceSwap Tutorial"
-                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
-                    />
+                  {/* 7 Placement Selector Pills */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {PLACEMENTS.map((p) => {
+                      const count = (tutorialsMap?.[p.id] || []).length;
+                      const isSel = activeTutorialPlacement === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setActiveTutorialPlacement(p.id)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${
+                            isSel
+                              ? 'bg-amber-400/20 border-amber-400 text-amber-200 font-black shadow-sm'
+                              : 'bg-black/40 border-white/10 text-stone-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span className="text-[11px]">{p.label}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9.5px] font-mono text-white">
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  {tutorialUpdatedAt && (
-                    <p className="text-[10px] text-stone-400 font-mono">
-                      Storage: {tutorialStorageProvider || 'cloudflare_r2'} · Updated {new Date(tutorialUpdatedAt).toLocaleString()}
-                    </p>
+                  {tutorialError && (
+                    <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{tutorialError}</span>
+                    </div>
                   )}
 
-                  <input
-                    ref={tutorialFileRef}
-                    type="file"
-                    accept="video/mp4,video/quicktime,video/webm"
-                    onChange={handleTutorialVideoFileSelect}
-                    className="hidden"
-                  />
+                  {/* Existing Clips List for Selected Placement */}
+                  <div className="p-3.5 rounded-2xl bg-stone-900/70 border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h5 className="text-xs font-bold text-white">
+                        Saved Tutorial Clips ({activeItems.length})
+                      </h5>
+                      <span className="text-[10px] text-stone-400 font-mono">{activeTutorialPlacement}</span>
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => tutorialFileRef.current?.click()}
-                    disabled={isUploadingTutorial || isSavingTutorial}
-                    className="w-full min-h-[44px] py-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-40"
-                  >
-                    {isUploadingTutorial ? (
-                      <RefreshCw className="w-4 h-4 animate-spin text-amber-300" />
+                    {isLoadingTutorial ? (
+                      <div className="p-5 text-center text-xs text-stone-400">Loading tutorials...</div>
+                    ) : activeItems.length === 0 ? (
+                      <div className="p-5 rounded-xl border border-dashed border-white/15 bg-black/30 text-center space-y-1">
+                        <VideoIcon className="w-6 h-6 text-stone-500 mx-auto" />
+                        <p className="text-xs font-semibold text-stone-300">No video clips attached to this placement yet</p>
+                        <p className="text-[10.5px] text-stone-500">
+                          When 0 videos are attached, customer Help modal cleanly shows the Hindi/English written guide without any empty player box.
+                        </p>
+                      </div>
                     ) : (
-                      <Upload className="w-4 h-4 text-amber-300" />
+                      <div className="space-y-2.5">
+                        {activeItems.map((clip, idx) => (
+                          <div
+                            key={clip.id}
+                            className="p-2.5 rounded-xl bg-black/50 border border-white/10 flex flex-col sm:flex-row sm:items-center gap-3"
+                          >
+                            <div className="w-full sm:w-40 aspect-video rounded-lg overflow-hidden bg-black border border-white/10 shrink-0">
+                              <video
+                                src={clip.videoUrl}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="flex-1 min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-bold text-white truncate">{clip.title}</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold border ${
+                                    clip.isPublished
+                                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                      : 'bg-stone-800 border-white/10 text-stone-400'
+                                  }`}
+                                >
+                                  {clip.isPublished ? 'Published' : 'Draft'}
+                                </span>
+                                {clip.sizeBytes ? (
+                                  <span className="text-[9.5px] text-stone-400 font-mono">
+                                    {(clip.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                                  </span>
+                                ) : null}
+                              </div>
+                              {clip.description && (
+                                <p className="text-[11px] text-stone-400 line-clamp-2">{clip.description}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <button
+                                  type="button"
+                                  disabled={isSavingTutorial}
+                                  onClick={() => handleToggleTutorialPublish(clip)}
+                                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[10.5px] font-bold text-white flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                                >
+                                  {clip.isPublished ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                  <span>{clip.isPublished ? 'Unpublish' : 'Publish'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingTutorial || idx === 0}
+                                  onClick={() => handleMoveTutorialOrder(clip, -1)}
+                                  className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-stone-300 disabled:opacity-30 cursor-pointer"
+                                  title="Move Up"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingTutorial || idx === activeItems.length - 1}
+                                  onClick={() => handleMoveTutorialOrder(clip, 1)}
+                                  className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-stone-300 disabled:opacity-30 cursor-pointer"
+                                  title="Move Down"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingTutorial}
+                                  onClick={() => handleDeleteTutorialItem(clip)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     )}
-                    <span>
-                      {isUploadingTutorial
-                        ? 'Uploading to Cloudflare R2...'
-                        : tutorialVideoUrl
-                        ? 'Replace Tutorial Video (Cloudflare R2)'
-                        : 'Upload Tutorial Video from Phone (MP4 / MOV / WEBM)'}
-                    </span>
-                  </button>
+                  </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {/* Upload & Attach New Tutorial Video Clip (R2 <= 25MB) */}
+                  <div className="p-3.5 rounded-2xl bg-stone-900/70 border border-amber-500/25 space-y-3">
+                    <h5 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                      Add New Video Clip to Placement (Max 25MB · MP4/MOV/WEBM)
+                    </h5>
+
+                    {tutorialVideoUrl && (
+                      <div className="relative rounded-xl overflow-hidden aspect-video max-h-56 w-full bg-black border border-emerald-500/30 flex items-center justify-center">
+                        <video
+                          src={tutorialVideoUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                    )}
+
+                    <input
+                      ref={tutorialFileRef}
+                      type="file"
+                      accept="video/mp4,video/quicktime,video/webm"
+                      onChange={handleTutorialVideoFileSelect}
+                      className="hidden"
+                    />
+
                     <button
                       type="button"
-                      onClick={() => handleSaveTutorialVideo(true)}
-                      disabled={isSavingTutorial || isUploadingTutorial || !tutorialVideoUrl}
-                      className="min-h-[44px] py-2.5 px-3 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 text-stone-950 font-black text-xs flex items-center justify-center gap-1.5 hover:brightness-110 disabled:opacity-40 transition-all cursor-pointer"
+                      onClick={() => tutorialFileRef.current?.click()}
+                      disabled={isUploadingTutorial || isSavingTutorial}
+                      className="w-full min-h-[44px] py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-40"
                     >
-                      <Eye className="w-4 h-4" />
-                      <span>Publish Live</span>
+                      {isUploadingTutorial ? (
+                        <RefreshCw className="w-4 h-4 animate-spin text-amber-300" />
+                      ) : (
+                        <Upload className="w-4 h-4 text-amber-300" />
+                      )}
+                      <span>
+                        {isUploadingTutorial
+                          ? 'Uploading to Cloudflare R2...'
+                          : tutorialVideoUrl
+                          ? 'Replace Staged R2 Clip'
+                          : 'Upload Tutorial Clip (≤25MB → Cloudflare R2)'}
+                      </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleSaveTutorialVideo(false)}
-                      disabled={isSavingTutorial || isUploadingTutorial || !tutorialVideoUrl}
-                      className="min-h-[44px] py-2.5 px-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-stone-200 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 transition-all cursor-pointer"
-                    >
-                      <EyeOff className="w-4 h-4" />
-                      <span>Save Unpublished</span>
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-stone-300 block mb-1">Clip Title *</label>
+                        <input
+                          type="text"
+                          value={tutorialTitle}
+                          onChange={(e) => setTutorialTitle(e.target.value.slice(0, 120))}
+                          placeholder="e.g. How to Upload Selfie & Trim Video"
+                          className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-stone-300 block mb-1">Short Description (Optional)</label>
+                        <input
+                          type="text"
+                          value={tutorialDescription}
+                          onChange={(e) => setTutorialDescription(e.target.value.slice(0, 240))}
+                          placeholder="Brief explanation for customer"
+                          className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 text-xs font-bold text-stone-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={tutorialIsPublished}
+                          onChange={(e) => setTutorialIsPublished(e.target.checked)}
+                          className="rounded accent-emerald-500 w-4 h-4"
+                        />
+                        <span>Publish immediately</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={handleAddTutorialVideo}
+                        disabled={isSavingTutorial || isUploadingTutorial || !tutorialVideoUrl}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-black text-xs flex items-center gap-1.5 hover:brightness-110 disabled:opacity-40 transition-all cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4 stroke-[3]" />
+                        <span>Add Video Clip</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Bilingual Written Guide Editor (Hindi + English) */}
+                  <div className="p-3.5 rounded-2xl bg-stone-900/70 border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h5 className="text-xs font-bold text-white uppercase tracking-wider">
+                        Bilingual Step-by-Step Guide (हिंदी + English)
+                      </h5>
+                      <span className="text-[10px] text-stone-400">Shown in How It Works Modal</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-amber-200 block mb-1">Title (हिंदी)</label>
+                        <input
+                          type="text"
+                          value={guideTitleHi}
+                          onChange={(e) => setGuideTitleHi(e.target.value)}
+                          placeholder="उदा. यह फीचर कैसे काम करता है"
+                          className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-sky-200 block mb-1">Title (English)</label>
+                        <input
+                          type="text"
+                          value={guideTitleEn}
+                          onChange={(e) => setGuideTitleEn(e.target.value)}
+                          placeholder="e.g. How This Feature Works"
+                          className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-amber-200 block mb-1">Guide Steps (हिंदी में)</label>
+                        <textarea
+                          rows={4}
+                          value={guideTextHi}
+                          onChange={(e) => setGuideTextHi(e.target.value)}
+                          placeholder="हर स्टेप नई लाइन में लिखें..."
+                          className="w-full p-2.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 resize-none leading-relaxed"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-sky-200 block mb-1">Guide Steps (English)</label>
+                        <textarea
+                          rows={4}
+                          value={guideTextEn}
+                          onChange={(e) => setGuideTextEn(e.target.value)}
+                          placeholder="Write each step on a new line..."
+                          className="w-full p-2.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-stone-500 focus:outline-none focus:border-amber-400 resize-none leading-relaxed"
+                        />
+                      </div>
+                    </div>
 
                     <button
                       type="button"
-                      onClick={handleDeleteTutorialVideo}
-                      disabled={isSavingTutorial || isUploadingTutorial || !tutorialVideoUrl}
-                      className="min-h-[44px] py-2.5 px-3 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 transition-all cursor-pointer"
+                      onClick={handleSaveTutorialGuide}
+                      disabled={isSavingGuide}
+                      className="min-h-[44px] w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-black text-xs flex items-center justify-center gap-2 disabled:opacity-40 transition-all cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
-                      <span>Clear Video</span>
+                      {isSavingGuide ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4 stroke-[3]" />}
+                      <span>Save Hindi &amp; English Guide</span>
                     </button>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 
