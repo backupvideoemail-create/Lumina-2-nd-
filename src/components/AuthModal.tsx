@@ -218,6 +218,10 @@ export const AuthModal: React.FC = () => {
         }, 1200);
       } else if (sessionRes.isStartupHtml) {
         setErrorMessage('Preview server is finishing startup. Please tap Continue with Google again in a moment.');
+      } else if (sessionRes.isAuthHtml) {
+        setErrorMessage(
+          'Preview proxy session expired and returned a Google login page instead of API JSON. Please reload this AI Studio preview tab (or open the app directly in a new tab) and try again.'
+        );
       } else {
         const errMsg = sessionRes.error || 'Google authentication mapping failed.';
         setErrorMessage(errMsg);

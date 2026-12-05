@@ -28,14 +28,24 @@ jobs:
           ffmpeg -version
 
       - name: Install npm Dependencies
-        run: npm install --legacy-peer-deps --no-audit
+        run: npm ci --legacy-peer-deps --no-audit
 
-      - name: Verify Web Build & Type Check
+      - name: Web Type Check (npm run lint)
+        run: npm run lint
+
+      - name: Backend & System Tests (npm test)
+        run: npm test
+
+      - name: Razorpay Focused Verification
+        run: NODE_ENV=test IS_ISOLATED_TEST=true npx tsx scripts/verify_razorpay_focused.ts
+
+      - name: Web Build & Provenance
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_BRANCH: ${{ github.ref_name }}
         run: |
-          npm run lint
-          npm test
-          NODE_ENV=test IS_ISOLATED_TEST=true npx tsx scripts/verify_razorpay_focused.ts
           npm run build
+          test -f dist/build-provenance.json
 
       - name: Recreate google-services.json from secret
         env:

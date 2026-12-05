@@ -546,7 +546,7 @@ async function runSystemVerification() {
 
   // 14.4 Authoritative Driving Video Safety in server.ts
   assert(serverContent.includes('selectedScene.sourceVideoPreview'), 'server.ts resolves sourceVideoPreview from selectedScene');
-  assert(serverContent.includes('NEVER use resultVideoPreview as the driving video'), 'server.ts explicitly overrides resultVideoPreview');
+  assert(serverContent.includes('NEVER use resultVideoPreview as driving video'), 'server.ts explicitly overrides resultVideoPreview');
   assert(serverContent.includes('masterRecipePrompt: selectedScene?.masterRecipePrompt'), 'server.ts passes masterRecipePrompt to faceSwapAdapter');
 
   // 14.5 TemplateDetailModal Video UX & Photo Slider preservation
@@ -603,8 +603,8 @@ async function runSystemVerification() {
   const restoredTpls = prodDb.getTemplates();
   assert(restoredTpls[0].id === tplId1 && restoredTpls[1].id === tplId2, 'Original template order successfully restored');
 
-  // 15.3 FaceSwapScene Reordering Persistence
-  const currentScenes = prodDb.getFaceSwapScenes();
+  // 15.3 FaceSwapScene Reordering Persistence (across full scene catalog including non-video draft seeds)
+  const currentScenes = prodDb.getFaceSwapScenes(true);
   assert(currentScenes.length >= 2, 'At least 2 FaceSwap scenes exist in test database for reorder verification');
   const sceneId1 = currentScenes[0].id;
   const sceneId2 = currentScenes[1].id;
@@ -613,13 +613,13 @@ async function runSystemVerification() {
   // Invert top 2 scenes and verify
   const reversedSceneIds = [sceneId2, sceneId1, ...originalSceneOrder.slice(2)];
   await prodDb.reorderFaceSwapScenes(reversedSceneIds);
-  const reorderedScenes = prodDb.getFaceSwapScenes();
+  const reorderedScenes = prodDb.getFaceSwapScenes(true);
   assert(reorderedScenes[0].id === sceneId2 && reorderedScenes[1].id === sceneId1, 'FaceSwapScene order updated in memory and sorted by order ascending');
   assert(reorderedScenes[0].order === 0 && reorderedScenes[1].order === 1, 'order values normalized to 0, 1, 2... sequence');
 
   // Restore original scene order
   await prodDb.reorderFaceSwapScenes(originalSceneOrder);
-  const restoredScenes = prodDb.getFaceSwapScenes();
+  const restoredScenes = prodDb.getFaceSwapScenes(true);
   assert(restoredScenes[0].id === sceneId1 && restoredScenes[1].id === sceneId2, 'Original scene order successfully restored');
 
   // 15.4 Reorder API endpoints in server.ts
@@ -631,7 +631,11 @@ async function runSystemVerification() {
   // 15.5 Server-Authoritative Driving Video Security
   assert(serverContent.includes('SCENE_NOT_FOUND'), 'server.ts returns 404 SCENE_NOT_FOUND when sceneId is not found');
   assert(serverContent.includes('resolvedSourceVideo = selectedScene.sourceVideoPreview'), 'server.ts strictly binds driving video to selectedScene.sourceVideoPreview');
-  assert(serverContent.includes('Explicit custom video upload workflow'), 'server.ts preserves custom video upload workflow only when no sceneId is provided');
+  assert(
+    serverContent.includes('resolvedSourceVideo = sourceVideoBase64 || sourceVideoUrl') &&
+      serverContent.includes('matchedResultScene.sourceVideoPreview'),
+    'server.ts preserves custom video upload fallback only when no sceneId is provided and maps result previews safely'
+  );
 
   // 15.6 Template Prompt Fallback Preservation
   assert(tplManagerSource.includes('DEFAULT_MOTION_TRANSFER_RECIPE_PROMPT') && tplManagerSource.includes('scene.masterRecipePrompt'), 'TemplateManagerModal provides DEFAULT_MOTION_TRANSFER_RECIPE_PROMPT fallback for legacy scenes');
@@ -658,7 +662,7 @@ async function runSystemVerification() {
   await prodDb.reorderTemplates(testTpls.map(t => t.id));
 
   // 16.2 Scene Reorder Resilience
-  const testScenes = prodDb.getFaceSwapScenes();
+  const testScenes = prodDb.getFaceSwapScenes(true);
   const sId0 = testScenes[0].id;
   const sId1 = testScenes[1].id;
   const messySceneOrder = [sId1, sId1, 'ghost_scene_999', sId0];
@@ -1494,7 +1498,7 @@ async function runSystemVerification() {
   const detailModalUpdatedContent = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf-8');
   assert(!detailModalUpdatedContent.includes('[5, 8, 10]'), '26.3 TemplateDetailModal removed hardcoded 10s option');
   assert(detailModalUpdatedContent.includes('isQuotePending'), '26.3 TemplateDetailModal tracks isQuotePending state');
-  assert(detailModalUpdatedContent.includes('Verification Pending (जाँच लंबित)'), '26.3 TemplateDetailModal guards button when quote is pending');
+  assert(detailModalUpdatedContent.includes('Verification Pending'), '26.3 TemplateDetailModal guards button when quote is pending');
 
   // 26.4 Prompt assembly deduplication in faceSwapAdapter.ts and aiRouter.ts
   assert(faceSwapAdapterContent.includes('alreadyHasUserCustomInstructions'), '26.4 faceSwapAdapter guards against duplicate custom instructions');
@@ -1576,8 +1580,9 @@ async function runSystemVerification() {
 
   // 27.4 Behavioral: Server generation validation logic for resolution and duration
   const hfEntry = MODEL_REGISTRY['hf_mult_motion_control_flash'];
-  assert(hfEntry.resolutionTariffs['480p'].supportStatus === 'UNKNOWN', '27.4 480p resolution for hf_mult_motion_control_flash is UNKNOWN');
-  assert(hfEntry.resolutionTariffs['720p'].supportStatus === 'UNKNOWN', '27.4 720p resolution for hf_mult_motion_control_flash is UNKNOWN');
+  assert(hfEntry.resolutionTariffs['480p'].supportStatus === 'SUPPORTED', '27.4 480p resolution for hf_mult_motion_control_flash is SUPPORTED');
+  assert(hfEntry.resolutionTariffs['720p'].supportStatus === 'SUPPORTED', '27.4 720p resolution for hf_mult_motion_control_flash is SUPPORTED');
+  assert(hfEntry.resolutionTariffs['1080p'].supportStatus === 'UNSUPPORTED', '27.4 1080p resolution for hf_mult_motion_control_flash is UNSUPPORTED');
   assert(hfEntry.endpointVerificationStatus === 'PENDING_QUOTE', '27.4 hf_mult_motion_control_flash status is PENDING_QUOTE');
 
   // 27.5 Behavioral: Couple Slot Configuration Rule (Strict 1 Person A and 1 Person B)
@@ -3027,7 +3032,7 @@ async function runSystemVerification() {
     `41.4 Full Swag (gemini-2.5-flash-image) quotes cleanly per_image with live FX (${fullSwagQuote.credits} credits)`
   );
 
-  // Authoritative FaceSwap quote uses dual-duration formula: min(source, 15s) + ceil(output) capped at verified 4s output
+  // Authoritative FaceSwap quote uses dual-duration formula: min(source, 15s) + ceil(output) within 4-15s verified capability
   const fsQuote720 = pricingSvc41.calculateAuthoritativeFaceSwapQuote({
     modelId: 'hf_mult_motion_control_flash',
     resolution: '720p',
@@ -3038,7 +3043,7 @@ async function runSystemVerification() {
     modelId: 'hf_mult_motion_control_flash',
     type: 'video',
     resolution: '480p',
-    durationSeconds: 5,
+    durationSeconds: 16,
     sourceVideoDurationSeconds: 5
   });
   assert(
@@ -3046,10 +3051,10 @@ async function runSystemVerification() {
       fsQuote720.durationSeconds === 4 &&
       fsQuote720.sourceDurationSeconds === 15 &&
       fsQuote720.billableDurationSeconds === 19 &&
-      fsQuote720.providerRatePerSecondUsd === 0.1 &&
-      fsQuote720.credits === Math.ceil(1.9 * 94.26 * 1.4) &&
+      fsQuote720.providerRatePerSecondUsd === 0.1471 &&
+      fsQuote720.credits === Math.ceil(19 * 0.1471 * 94.26 * 1.4) &&
       fsUnsupportedDurationQuote.status === 'UNSUPPORTED',
-    `41.4 FaceSwap quote enforces 4s output limit + dual-duration (15s src + 4s out = 19s -> ${fsQuote720.credits} credits)`
+    `41.4 FaceSwap quote enforces 4-15s bounds + dual-duration (15s src + 4s out = 19s -> ${fsQuote720.credits} credits)`
   );
 
   // Simulate TTL expiry -> blocks customer quote and fires PRICING_FX_EXPIRED alert
@@ -3445,10 +3450,10 @@ async function runSystemVerification() {
       serverSrc39.includes('pipeStreamBodySafely') &&
       serverSrc39.includes('GENJUTSU_LIGHT_SAFELY_GATED') &&
       serverSrc39.includes('TEMPLATE_VALIDATION_ERROR') &&
-      serverSrc39.includes('g.idempotencyKey === idempotencyKey') &&
+      serverSrc39.includes('getGenerationByIdempotencyKey') &&
       diagModalSrc41.includes('UNVERIFIED (NO .GIT)') &&
       diagModalSrc41.includes('alert.resolutionNote'),
-    '43.6 server.ts media headers, Genjutsu safety gate, generation idempotencyKey, 400 template validation & DiagnosticsModal UI guards verified'
+    '43.6 server.ts media headers, Genjutsu safety gate, generation idempotencyKey lookup, 400 template validation & DiagnosticsModal UI guards verified'
   );
 
   // 43.7 Sanitized database guard statuses & /api/version commit provenance fallback
@@ -3531,19 +3536,21 @@ async function runSystemVerification() {
   const dbSrc44 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/services/db/database.ts'), 'utf8');
   const ciSrc44 = fs.readFileSync(pathUtil.resolve(process.cwd(), '.github/workflows/android-build.yml'), 'utf8');
   const auditSrc44 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'docs/operations/CONFIGURATION_AUDIT.md'), 'utf8');
-  const verifyStepIdx44 = ciSrc44.indexOf('Verify Web Build & Type Check');
+  const verifyLintIdx44 = ciSrc44.indexOf('Web Type Check');
+  const verifyBuildIdx44 = ciSrc44.indexOf('Web Build & Provenance');
   const secretStepIdx44 = ciSrc44.indexOf('Recreate google-services.json from secret');
   const postSecretFbIdx44 = ciSrc44.indexOf('Verify Firebase Configuration');
   assert(
     dbSrc44.includes('missing required project_id') &&
       dbSrc44.includes('Hydrate Catalog Metadata Revision on startup') &&
       serverSrc39.includes("VERIFIED_GITHUB_BASELINE_SHA = '1ee049a00d241ca9c3f26a1d2a7f7e9d6dcf6047'") &&
-      verifyStepIdx44 > 0 &&
-      secretStepIdx44 > verifyStepIdx44 &&
+      verifyLintIdx44 > 0 &&
+      verifyBuildIdx44 > verifyLintIdx44 &&
+      secretStepIdx44 > verifyBuildIdx44 &&
       postSecretFbIdx44 > secretStepIdx44 &&
       ciSrc44.includes('--verify-android-firebase-config') &&
       auditSrc44.includes('SUPERSEDED'),
-    '44.3 Fail-closed SA project_id check, catalogRevision startup hydration, baseline SHA update, Android CI pre/post-secret ordering, and audit reconciliation verified'
+    '44.3 Fail-closed SA project_id check, catalogRevision startup hydration, baseline SHA update, Android CI split pre/post-secret ordering, and audit reconciliation verified'
   );
 
   // --- SUITE 45: PRODUCTION COMPLETION (GOOGLE REDIRECT AUTH + LRU SESSION + GENJUTSU DUAL-DURATION + 4 ADMIN PRESETS) ---
@@ -3660,7 +3667,7 @@ async function runSystemVerification() {
       hfMotionEntry45.resolutionTariffs['720p'].openApiDocPricePerSecondUsd === 0.1471 &&
       hfMotionEntry45.resolutionTariffs['1080p'].openApiDocPricePerSecondUsd === 0.2936 &&
       hfMotionEntry45.minDurationSeconds === 4 &&
-      hfMotionEntry45.maxDurationSeconds === 4 &&
+      hfMotionEntry45.maxDurationSeconds === 15 &&
       Math.abs(verifiedOverrideUsd45 - Number((14 * 0.0739).toFixed(4))) < 0.0001 &&
       flagOnlyGateEnabled45 === false &&
       unverifiedBillingBlocked45 === false &&
@@ -3763,10 +3770,11 @@ async function runSystemVerification() {
   const serverLatestSrc46 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert(
     !faceSwapAdapterSrc46.includes('duration: clampedDuration') &&
-      serverLatestSrc46.includes('videoTrimmer.trimVideo(rawVideoInput, 15') &&
+      serverLatestSrc46.includes('videoTrimmer.trimVideoRangeFrameAccurate(') &&
+      serverLatestSrc46.includes('videoTrimmer.trimVideoSegmentsFrameAccurate(') &&
       serverLatestSrc46.includes('GENJUTSU_OBJECT_SWAP_SAFELY_GATED') &&
       serverLatestSrc46.includes('reconcileCostOnCompletion'),
-    '46.2 FaceSwapAdapter sends clean Genjutsu schema without unsupported duration; server trims first 15s and runs completion reconciliation'
+    '46.2 FaceSwapAdapter sends clean Genjutsu schema without unsupported duration; server uses frame-accurate 15s trimming and runs completion reconciliation'
   );
 
   // 46.3 MODEL_REGISTRY authoritative template pricing overrides legacy $0.25 defaults
@@ -3798,9 +3806,9 @@ async function runSystemVerification() {
     gemPrice46.source === 'MODEL_REGISTRY' &&
       gemPrice46.providerCostUsd === 0.045 &&
       hf480Price46.source === 'MODEL_REGISTRY' &&
-      hf480Price46.providerCostUsd === 0.95 &&
+      hf480Price46.providerCostUsd === Number((19 * 0.0739).toFixed(4)) &&
       hf720Price46.source === 'MODEL_REGISTRY' &&
-      hf720Price46.providerCostUsd === 1.9 &&
+      hf720Price46.providerCostUsd === Number((19 * 0.1471).toFixed(4)) &&
       !tplMgrSrc45.includes('setTplCostUsd(0.25)') &&
       !tplMgrSrc45.includes('setTplCostUsd(0.40)'),
     '46.3 Authoritative MODEL_REGISTRY pricing overrides legacy $0.25/$0.40 UI defaults across photo and video presets'
@@ -4365,7 +4373,7 @@ async function runSystemVerification() {
       createGenSection49.includes('await prodDb.addGenerationAsync(generation)') &&
       faceSwapSection49.includes('await prodDb.reserveCredits(') &&
       faceSwapSection49.includes('await prodDb.getWalletAuthoritative(user.id)') &&
-      faceSwapSection49.includes('await prodDb.addGenerationAsync(initialGeneration)') &&
+      faceSwapSection49.includes('await prodDb.addGenerationAsync(partRecord)') &&
       !hasBackgroundIIFEAfterRes49 &&
       createGenSection49.includes('const result = await processTemplate(') &&
       serverSrc49.includes("gen.status === 'failed' && gen.refundStatus === 'refund_pending'"),
@@ -5169,27 +5177,29 @@ async function runSystemVerification() {
     '51.2 Customer cards, primary CTAs, disabled CTAs, search inputs & balance card enforce 3-level luxury hierarchy and >=44px touch targets'
   );
 
-  // 51.3 All 8 Help Contexts Present + Strict Payment Exclusion + Global Help Modal Mount
+  // 51.3 Consolidated Help Contexts + Strict Payment Exclusion + Global Help Modal Mount
   const paymentModalsCombined51 = `${plans51}\n${topup51}\n${insuff51}`;
+  const detailHelpControlCount51 = (tplDetail51.match(/<HowItWorksControls/g) || []).length;
+  const fsHelpControlCount51 = (fsModal51.match(/<HowItWorksControls/g) || []).length;
   assert(
     app51.includes('<FaceSwapHelpModal') &&
       app51.includes('faceSwapHelpPlacement') &&
+      detailHelpControlCount51 === 1 &&
+      fsHelpControlCount51 === 1 &&
       tplDetail51.includes("'photo_generation'") &&
       tplDetail51.includes("'video_generation'") &&
+      tplDetail51.includes("'faceswap_reference_photos'") &&
+      tplDetail51.includes('template_detail_help') &&
       featured51.includes('placement="faceswap_studio"') &&
-      fsModal51.includes('placement="faceswap_studio"') &&
-      tplDetail51.includes('placement="template_detail_help"') &&
-      fsModal51.includes('placement="faceswap_create_own"') &&
-      tplDetail51.includes('placement="faceswap_create_own"') &&
-      fsModal51.includes('placement="faceswap_reference_photos"') &&
-      tplDetail51.includes('placement="faceswap_reference_photos"') &&
+      fsModal51.includes('faceswap_studio') &&
+      fsModal51.includes('faceswap_create_own') &&
       profile51.includes('placement="profile_support"') &&
       !paymentModalsCombined51.includes('HowItWorksControls') &&
       !paymentModalsCombined51.includes('WatchVideoButton') &&
       !paymentModalsCombined51.includes('TutorialPlayerModal') &&
       !paymentModalsCombined51.includes('openFaceSwapHelp') &&
       !paymentModalsCombined51.includes('How It Works'),
-    '51.3 All 8 Help & Play contexts wired end-to-end with strict ZERO help buttons on payment/plan/top-up modals'
+    '51.3 Consolidated <=1 Help & Play bar per creation modal across all 7 contexts with strict ZERO help buttons on payment/plan/top-up modals'
   );
 
   // 51.4 Bilingual Help Modal Case A/B/C & Admin UI Verification
@@ -5249,6 +5259,706 @@ async function runSystemVerification() {
     );
   } finally {
     if (fs51.existsSync(dbFile51)) fs51.unlinkSync(dbFile51);
+  }
+
+  // =========================================================================
+  // SUITE 52: TUTORIAL IDEMPOTENCY, WEBM NORMALIZATION & API MIDDLEWARE ORDER
+  // =========================================================================
+  console.log('\n--- SUITE 52: Tutorial Save Idempotency, WEBM Normalization & /api/* Middleware Order ---');
+
+  process.env.DISABLE_AUTO_START_SERVER = 'true';
+  const http52 = await import('http');
+  const { Resvg: Resvg52 } = await import('@resvg/resvg-js');
+  const { exec: execCmd52 } = await import('child_process');
+  const { promisify: promisify52 } = await import('util');
+  const execAsync52 = promisify52(execCmd52);
+  const { videoTrimmer: vt52 } = await import('../src/services/video/videoTrimmer.ts');
+  const { faceSwapAdapter: fsAdapter52 } = await import('../src/services/ai/faceSwapAdapter.ts');
+  const { app: serverApp52, __setServerTestDeps } = await import('../server.ts');
+
+  const dbFile52 = path51.join(process.cwd(), '.data', `suite52_http_${Date.now()}.json`);
+  const db52 = new ProductionDatabase(dbFile52);
+  const adminUser52 = db52.getOrCreateUser({
+    firebaseUid: `fb_admin_52_${Date.now()}`,
+    email: 'backupvideoemail@gmail.com',
+    name: 'Suite 52 Admin',
+    skipBackgroundSync: true
+  });
+  const custUser52 = db52.getOrCreateUser({
+    firebaseUid: `fb_cust_52_${Date.now()}`,
+    email: 'suite52.customer@test.local',
+    name: 'Suite 52 Customer',
+    skipBackgroundSync: true
+  });
+  await db52.creditWallet(custUser52.user.id, 5000, 'Suite 52 Test Credits', `seed_52_${Date.now()}`, 'purchase');
+
+  const httpServer52 = http52.createServer(serverApp52);
+  await new Promise<void>((resolve) => httpServer52.listen(0, '127.0.0.1', () => resolve()));
+  const port52 = (httpServer52.address() as any).port;
+  const baseUrl52 = `http://127.0.0.1:${port52}`;
+
+  const serverSrc52 = fs51.readFileSync(path51.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const api404Idx52 = serverSrc52.indexOf("code: 'API_NOT_FOUND'");
+  const startServerIdx52 = serverSrc52.indexOf('async function startServer()');
+  const lastExplicitApiIdx52 = serverSrc52.lastIndexOf("app.post('/api/", api404Idx52);
+
+  try {
+    __setServerTestDeps({ db: db52 });
+
+    // 52.1 /api/* JSON 404 fallback ordering & HTTP 404 JSON response
+    const api404Res = await fetch(`${baseUrl52}/api/nonexistent-endpoint-suite52`);
+    const api404Ct = api404Res.headers.get('content-type') || '';
+    const api404Body = await api404Res.json();
+    assert(
+      api404Idx52 > lastExplicitApiIdx52 &&
+        startServerIdx52 > api404Idx52 &&
+        api404Res.status === 404 &&
+        api404Ct.includes('application/json') &&
+        api404Body.code === 'API_NOT_FOUND',
+      '52.1 Unmatched /api/* routes return JSON 404 AFTER all API routes and BEFORE Vite/SPA fallback'
+    );
+
+    // 52.2 POST /api/admin/tutorials idempotency (published + draft) & GET /api/tutorials published filter
+    const idemKey52 = `tut_idem_52_${Date.now()}`;
+    const origGetMeta52 = mediaStorage.getMetadata.bind(mediaStorage);
+    (mediaStorage as any).getMetadata = async (fileId: string) => {
+      if (fileId === 'tut_idem_52.mp4' || fileId === 'tut_draft_52.mp4') {
+        return {
+          fileId,
+          provider: 'cloudflare_r2',
+          r2Key: `tutorials/${fileId}`,
+          mimeType: 'video/mp4',
+          sizeBytes: 2048
+        };
+      }
+      return origGetMeta52(fileId);
+    };
+    let tutCreate1Status = 0;
+    let tutBody1: any = {};
+    let tutCreateRetryStatus = 0;
+    let tutBodyRetry: any = {};
+    let tutDraftStatus = 0;
+    let pubVideoList: any[] = [];
+    try {
+      const tutCreate1 = await fetch(`${baseUrl52}/api/admin/tutorials`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminUser52.token}`,
+          'X-Idempotency-Key': idemKey52
+        },
+        body: JSON.stringify({
+          placement: 'video_generation',
+          title: 'Idempotent Video Guide',
+          videoUrl: '/api/media/tut_idem_52.mp4',
+          isPublished: true,
+          idempotencyKey: idemKey52
+        })
+      });
+      tutCreate1Status = tutCreate1.status;
+      tutBody1 = await tutCreate1.json();
+
+      const tutCreateRetry = await fetch(`${baseUrl52}/api/admin/tutorials`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminUser52.token}`,
+          'X-Idempotency-Key': idemKey52
+        },
+        body: JSON.stringify({
+          placement: 'video_generation',
+          title: 'Idempotent Video Guide',
+          videoUrl: '/api/media/tut_idem_52.mp4',
+          isPublished: true,
+          idempotencyKey: idemKey52
+        })
+      });
+      tutCreateRetryStatus = tutCreateRetry.status;
+      tutBodyRetry = await tutCreateRetry.json();
+
+      const tutDraftRes = await fetch(`${baseUrl52}/api/admin/tutorials`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminUser52.token}`
+        },
+        body: JSON.stringify({
+          placement: 'video_generation',
+          title: 'Draft Video Should Hide',
+          videoUrl: '/api/media/tut_draft_52.mp4',
+          isPublished: false
+        })
+      });
+      tutDraftStatus = tutDraftRes.status;
+      const publicTutsRes = await fetch(`${baseUrl52}/api/tutorials`);
+      const publicTutsBody = await publicTutsRes.json();
+      pubVideoList = publicTutsBody?.tutorials?.video_generation || [];
+    } finally {
+      (mediaStorage as any).getMetadata = origGetMeta52;
+    }
+
+    assert(
+      tutCreate1Status === 201 &&
+        tutBody1.deduplicated === false &&
+        tutCreateRetryStatus === 200 &&
+        tutBodyRetry.deduplicated === true &&
+        tutBodyRetry.item?.id === tutBody1.item?.id &&
+        tutDraftStatus === 201 &&
+        pubVideoList.filter((v: any) => v.id === tutBody1.item?.id).length === 1 &&
+        !pubVideoList.some((v: any) => v.title === 'Draft Video Should Hide'),
+      '52.2 POST /api/admin/tutorials prevents duplicates on retry via idempotencyKey and GET /api/tutorials filters out drafts'
+    );
+
+    // 52.3 WEBM source hint normalization in VideoTrimmer + tutorial upload route check
+    const tempNormSrc52 = path51.join(process.cwd(), '.data', `suite52_norm_${Date.now()}.mp4`);
+    let normOk52 = false;
+    try {
+      await execAsync52(`ffmpeg -y -f lavfi -i color=c=black:s=160x120:d=1 -c:v libx264 -pix_fmt yuv420p "${tempNormSrc52}"`);
+      const normRes52 = await vt52.normalizeVideoBufferForBrowser(fs51.readFileSync(tempNormSrc52), '.webm');
+      normOk52 = normRes52.buffer.length > 0 && serverSrc52.includes("purpose === 'tutorial'");
+    } finally {
+      if (fs51.existsSync(tempNormSrc52)) fs51.unlinkSync(tempNormSrc52);
+    }
+    assert(normOk52, '52.3 Tutorial WEBM normalization path and VideoTrimmer .webm extension hint verified');
+
+    // =======================================================================
+    // SUITE 53: LUXURY DISABLED CTA, CONSENT UX, CONSOLIDATED HELP & MIN 4s
+    // =======================================================================
+    console.log('\n--- SUITE 53: Luxury Disabled CTA, Consent UX, Consolidated Help & Min 4s ---');
+    const indexCss53 = fs51.readFileSync(path51.resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const tplDetailLatest53 = fs51.readFileSync(path51.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
+    const fsModalLatest53 = fs51.readFileSync(path51.resolve(process.cwd(), 'src/components/FaceSwapModal.tsx'), 'utf8');
+    assert(
+      indexCss53.includes('rgba(212, 175, 55, 0.34)') &&
+        indexCss53.includes('.luxury-cta-primary:disabled .luxury-sheen') &&
+        indexCss53.includes('animation: none !important') &&
+        tplDetailLatest53.includes('Review Permissions') &&
+        tplDetailLatest53.includes('consentSectionRef') &&
+        tplDetailLatest53.includes('requiresLikenessConsent && !likenessConsentAccepted') &&
+        tplDetailLatest53.includes('safeStart + 4') &&
+        tplDetailLatest53.includes('computeMultiPartSegments(safeStart, safeEnd)') &&
+        fsModalLatest53.includes('Review Permissions') &&
+        fsModalLatest53.includes('consentSectionRef') &&
+        fsModalLatest53.includes('likenessConsentAccepted') &&
+        fsModalLatest53.includes('disabled={isGenerating || !isReadyToGenerate}') &&
+        fsModalLatest53.includes('safeStart + 4') &&
+        fsModalLatest53.includes('computeMultiPartSegments(safeStart, safeEnd)') &&
+        featured51.includes('flex-nowrap') &&
+        featured51.indexOf('Try Face Swap') < featured51.indexOf('<HowItWorksControls'),
+      '53.1 Static gold disabled CTA, HTML disabled guard + Review Permissions jump, min 4s duration, multi-part helper args & Featured Card CTA-first row verified'
+    );
+
+    // =======================================================================
+    // SUITE 54: INSTRUMENTED GENERATION EVENT ORDER (GUARDRAIL 5)
+    // =======================================================================
+    console.log('\n--- SUITE 54: Instrumented Generation Event Order Across Both Video Endpoints ---');
+    const prevHfKey54 = process.env.HIGGSFIELD_API_KEY;
+    const prevHfEnable54 = process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION;
+    const prevHfVerified54 = process.env.HIGGSFIELD_BILLING_VERIFIED;
+    const origReserve54 = db52.reserveCredits.bind(db52);
+    const origAddGen54 = db52.addGenerationAsync.bind(db52);
+    const origUpdateGen54 = db52.updateGenerationAsync.bind(db52);
+    const origSubmit54 = fsAdapter52.submitFaceSwapJob.bind(fsAdapter52);
+    const origTrimSegs54 = vt52.trimVideoSegmentsFrameAccurate.bind(vt52);
+    const origProbeStream54 = vt52.probeVideoStreamInfo.bind(vt52);
+    const origProbeDur54 = vt52.probeDuration.bind(vt52);
+    const origSaveMedia54 = mediaStorage.saveMedia.bind(mediaStorage);
+
+    const tinyPng54 = `data:image/png;base64,${Buffer.from(
+      new Resvg52('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#d4af37"/></svg>').render().asPng()
+    ).toString('base64')}`;
+    const sampleVid54Path = path51.join(process.cwd(), '.data', `suite54_src_${Date.now()}.mp4`);
+    await execAsync52(`ffmpeg -y -f lavfi -i color=c=blue:s=160x120:d=1 -c:v libx264 -pix_fmt yuv420p "${sampleVid54Path}"`);
+    const sampleVid54Buf = fs51.readFileSync(sampleVid54Path);
+    const storedSceneVid54 = await mediaStorage.saveMedia(sampleVid54Buf, 'template_video', 'suite54_driving.mp4', adminUser52.user.id, true);
+
+    pricingSvc41.setFxTestState({ rate: 94.26, source: 'TEST_SUITE_54' });
+    process.env.HIGGSFIELD_API_KEY = 'hf_test_suite54_key';
+    process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION = 'true';
+    process.env.HIGGSFIELD_BILLING_VERIFIED = 'true';
+
+    try {
+      const eventLog54: string[] = [];
+      (mediaStorage as any).saveMedia = async (...args: any[]) => {
+        const saved = await origSaveMedia54(...(args as [any, any, any, any, any]));
+        return saved.r2Key ? saved : { ...saved, r2Key: `isolated_test/${saved.fileId}` };
+      };
+      (db52 as any).reserveCredits = async (...args: any[]) => {
+        eventLog54.push('reserve_credits');
+        return origReserve54(...(args as [any, any, any, any]));
+      };
+      (db52 as any).addGenerationAsync = async (gen: any) => {
+        eventLog54.push(`add_generation_p${gen.partIndex || 1}`);
+        return origAddGen54(gen);
+      };
+      (db52 as any).updateGenerationAsync = async (id: string, updates: any, opts?: any) => {
+        if (updates?.partIndex) {
+          eventLog54.push(`update_generation_p${updates.partIndex}`);
+        }
+        return origUpdateGen54(id, updates, opts);
+      };
+      (vt52 as any).probeDuration = async () => 20;
+      (vt52 as any).probeVideoStreamInfo = async () => ({ durationSeconds: 20, fps: 30, totalFrames: 600, hasAudio: false });
+      (vt52 as any).trimVideoSegmentsFrameAccurate = async (_src: string, segments: Array<{ partIndex: number; startSeconds: number; endSeconds: number }>) => {
+        const results = segments.map((s) => {
+          const outPath = path51.join(process.cwd(), '.data', `suite54_trim_p${s.partIndex}_${Date.now()}.mp4`);
+          fs51.writeFileSync(outPath, sampleVid54Buf);
+          return {
+            partIndex: s.partIndex,
+            trimmedFilePath: outPath,
+            trimmedDurationSeconds: Number((s.endSeconds - s.startSeconds).toFixed(3)),
+            startFrame: Math.round(s.startSeconds * 30),
+            endFrame: Math.round(s.endSeconds * 30),
+            fps: 30
+          };
+        });
+        return { sourceDurationSeconds: 20, fps: 30, results };
+      };
+      (fsAdapter52 as any).submitFaceSwapJob = async (params: any) => {
+        eventLog54.push(`provider_submit_${eventLog54.filter((e) => e.startsWith('provider_submit_')).length + 1}`);
+        return {
+          requestId: `req_suite54_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          statusUrl: 'https://platform.higgsfield.ai/requests/req_suite54/status',
+          cancelUrl: 'https://platform.higgsfield.ai/requests/req_suite54/cancel',
+          endpoint: 'https://platform.higgsfield.ai/genjutsu-light/motion-transfer/v1.0',
+          providerStatus: 'queued',
+          model: params.model || 'hf_mult_motion_control_flash'
+        };
+      };
+
+      // Seed ready template + ready FaceSwapScene
+      const tpl54: any = {
+        id: `tpl_suite54_${Date.now()}`,
+        title: 'Suite 54 Motion Template',
+        description: 'Instrumented order test for multi-part generation',
+        category: 'Cinematic',
+        type: 'video',
+        engine: 'AI_GENERATION',
+        provider: 'higgsfield',
+        adapter: 'faceSwapAdapter',
+        model: 'hf_mult_motion_control_flash',
+        workflow: 'MOTION_TRANSFER',
+        resolution: '480p',
+        durationSeconds: 7,
+        drivingVideoUrl: storedSceneVid54.publicUrl,
+        preview: storedSceneVid54.publicUrl,
+        cover: tinyPng54,
+        sampleResult: tinyPng54,
+        creditCost: 25,
+        isActive: true,
+        status: 'ready',
+        readinessStatus: 'READY',
+        lastTestResult: 'PASSED',
+        aspectRatio: '9:16',
+        requiredInputs: [
+          { id: 'user_photo', label: 'Your Photo', type: 'image' }
+        ],
+        recipe: {
+          version: '1.0',
+          inputType: 'IMAGE_ONLY',
+          provider: 'higgsfield',
+          adapter: 'faceSwapAdapter',
+          model: 'hf_mult_motion_control_flash',
+          prompt: 'Motion transfer test prompt for instrumentation suite 54',
+          workflow: 'MOTION_TRANSFER',
+          drivingVideoUrl: storedSceneVid54.publicUrl,
+          referenceAssets: []
+        }
+      };
+      await db52.addTemplate(tpl54);
+
+      const scene54: any = {
+        id: `fsv_suite54_${Date.now()}`,
+        title: 'Suite 54 Ready Scene',
+        category: 'Action',
+        sourceVideoPreview: storedSceneVid54.publicUrl,
+        resultVideoPreview: storedSceneVid54.publicUrl,
+        thumbnailUrl: tinyPng54,
+        provider: 'higgsfield',
+        adapter: 'faceSwapAdapter',
+        model: 'hf_mult_motion_control_flash',
+        workflow: 'MOTION_TRANSFER',
+        durationSeconds: 20,
+        creditCost: 25,
+        isActive: true,
+        status: 'published',
+        order: 0
+      };
+      await db52.createFaceSwapScene(scene54);
+
+      // 54.1 Without likenessConsentAccepted -> rejected with ZERO credit reserve & ZERO provider submit
+      const noConsentRes = await fetch(`${baseUrl52}/api/generations/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${custUser52.token}`
+        },
+        body: JSON.stringify({
+          templateId: tpl54.id,
+          inputMediaUrl: tinyPng54,
+          durationSeconds: 7,
+          resolution: '480p',
+          likenessConsentAccepted: false
+        })
+      });
+      const noConsentBody54 = await noConsentRes.json();
+      assert(
+        noConsentRes.status === 400 &&
+          noConsentBody54.code === 'LIKENESS_CONSENT_REQUIRED' &&
+          eventLog54.length === 0,
+        '54.1 Missing likeness consent blocks /api/generations/create with zero credit reserve or provider calls'
+      );
+
+      // 54.2 /api/generations/create multi-part (17s) exact sequence
+      eventLog54.length = 0;
+      const genCreateRes = await fetch(`${baseUrl52}/api/generations/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${custUser52.token}`
+        },
+        body: JSON.stringify({
+          templateId: tpl54.id,
+          inputMediaUrl: tinyPng54,
+          startSeconds: 0,
+          endSeconds: 17,
+          durationSeconds: 17,
+          resolution: '480p',
+          likenessConsentAccepted: true
+        })
+      });
+      const genReserveIdx = eventLog54.indexOf('reserve_credits');
+      const genPersist1Idx = eventLog54.indexOf('update_generation_p1');
+      const genPersist2Idx = eventLog54.indexOf('add_generation_p2');
+      const genSubmit1Idx = eventLog54.indexOf('provider_submit_1');
+      const genSubmit2Idx = eventLog54.indexOf('provider_submit_2');
+      assert(
+        genCreateRes.status === 200 &&
+          genReserveIdx === 0 &&
+          genPersist1Idx > genReserveIdx &&
+          genPersist2Idx > genPersist1Idx &&
+          genSubmit1Idx > genPersist2Idx &&
+          genSubmit2Idx > genSubmit1Idx,
+        `54.2 /api/generations/create executes exact order: reserve -> all part persist -> provider submits (${eventLog54.join(' -> ')})`
+      );
+
+      // 54.3 /api/faceswap/generate multi-part (17s) exact sequence
+      eventLog54.length = 0;
+      const fsCreateRes = await fetch(`${baseUrl52}/api/faceswap/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${custUser52.token}`
+        },
+        body: JSON.stringify({
+          sceneId: scene54.id,
+          faceReferenceBase64List: [tinyPng54],
+          startSeconds: 0,
+          endSeconds: 17,
+          durationSeconds: 17,
+          resolution: '480p',
+          likenessConsentAccepted: true
+        })
+      });
+      const fsReserveIdx = eventLog54.indexOf('reserve_credits');
+      const fsPersist1Idx = eventLog54.indexOf('add_generation_p1');
+      const fsPersist2Idx = eventLog54.indexOf('add_generation_p2');
+      const fsSubmit1Idx = eventLog54.indexOf('provider_submit_1');
+      const fsSubmit2Idx = eventLog54.indexOf('provider_submit_2');
+      assert(
+        fsCreateRes.status === 200 &&
+          fsReserveIdx === 0 &&
+          fsPersist1Idx > fsReserveIdx &&
+          fsPersist2Idx > fsPersist1Idx &&
+          fsSubmit1Idx > fsPersist2Idx &&
+          fsSubmit2Idx > fsSubmit1Idx,
+        `54.3 /api/faceswap/generate executes exact order: reserve -> all part persist -> provider submits (${eventLog54.join(' -> ')})`
+      );
+
+      // =====================================================================
+      // SUITE 55: TEMPLATE RECIPE VALIDATION, SEED DRAFT GUARD & PROVENANCE
+      // =====================================================================
+      console.log('\n--- SUITE 55: Nested Recipe Validation, Seed Draft Guard & Honest Provenance ---');
+
+      // 55.1 PUT /api/admin/templates/:id nested recipe validation & 503 DB failure honesty
+      const validPutRes = await fetch(`${baseUrl52}/api/admin/templates/${tpl54.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminUser52.token}`
+        },
+        body: JSON.stringify({
+          title: 'Suite 54 Valid Recipe Update',
+          recipe: {
+            prompt: 'Updated valid motion prompt',
+            referenceAssets: []
+          }
+        })
+      });
+      const badRecipeRes = await fetch(`${baseUrl52}/api/admin/templates/${tpl54.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminUser52.token}`
+        },
+        body: JSON.stringify({
+          recipe: {
+            prompt: 12345
+          }
+        })
+      });
+      const badRecipeBody = await badRecipeRes.json();
+
+      const badAssetsRes = await fetch(`${baseUrl52}/api/admin/templates/${tpl54.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminUser52.token}`
+        },
+        body: JSON.stringify({
+          recipe: {
+            referenceAssets: 'invalid_non_array'
+          }
+        })
+      });
+      const badAssetsBody = await badAssetsRes.json();
+
+      const origUpdateTpl55 = db52.updateTemplate.bind(db52);
+      let dbErrStatus55 = 0;
+      let dbErrCode55 = '';
+      try {
+        (db52 as any).updateTemplate = async () => {
+          throw new Error('Simulated Firestore connection outage');
+        };
+        const dbFailRes = await fetch(`${baseUrl52}/api/admin/templates/${tpl54.id}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminUser52.token}`
+          },
+          body: JSON.stringify({ title: 'Should Fail 503' })
+        });
+        dbErrStatus55 = dbFailRes.status;
+        dbErrCode55 = (await dbFailRes.json()).code || '';
+      } finally {
+        (db52 as any).updateTemplate = origUpdateTpl55;
+      }
+
+      assert(
+        validPutRes.status === 200 &&
+          badRecipeRes.status === 400 &&
+          badRecipeBody.code === 'TEMPLATE_VALIDATION_ERROR' &&
+          badAssetsRes.status === 400 &&
+          badAssetsBody.code === 'TEMPLATE_VALIDATION_ERROR' &&
+          dbErrStatus55 === 503 &&
+          dbErrCode55 === 'AUTHORITATIVE_DB_ERROR',
+        '55.1 PUT /api/admin/templates/:id validates nested recipe fields (400) and surfaces Firestore failure honestly (503)'
+      );
+
+      // 55.2 Non-video seed FaceSwap scenes default to draft/inactive while real video scenes stay active
+      const freshDb55 = new ProductionDatabase(path51.join(process.cwd(), '.data', `suite55_seeds_${Date.now()}.json`));
+      const activeFreshScenes55 = freshDb55.getFaceSwapScenes(false);
+      const allFreshScenes55 = freshDb55.getFaceSwapScenes(true);
+      await freshDb55.createFaceSwapScene({
+        id: 'fsv_real_mp4_55',
+        title: 'Verified MP4 Scene',
+        description: 'Suite 55 verified MP4 scene fixture',
+        category: 'Action',
+        sourceVideoPreview: '/api/media/verified_demo.mp4',
+        resultVideoPreview: '/api/media/verified_demo_res.mp4',
+        sampleFace: tinyPng54,
+        creditCost: 25,
+        durationSeconds: 7,
+        aspectRatio: '9:16',
+        tags: ['test'],
+        isActive: true,
+        status: 'published',
+        order: 0
+      });
+      const activeAfterReal55 = freshDb55.getFaceSwapScenes(false);
+      const tempSeedFile55 = (freshDb55 as any).dbFilePath;
+      if (tempSeedFile55 && fs51.existsSync(tempSeedFile55)) fs51.unlinkSync(tempSeedFile55);
+
+      assert(
+        activeFreshScenes55.length === 0 &&
+          allFreshScenes55.length > 0 &&
+          allFreshScenes55.every((s) => s.status === 'draft' && s.isActive === false) &&
+          activeAfterReal55.some((s) => s.id === 'fsv_real_mp4_55'),
+        '55.2 Non-video Unsplash seed FaceSwap scenes safely default to draft/inactive without blocking real MP4 scenes'
+      );
+
+      // 55.3 Honest build provenance script & Android non-example check
+      const provScript55 = fs51.readFileSync(path51.resolve(process.cwd(), 'scripts/write_build_provenance.mjs'), 'utf8');
+      const adminDash55 = fs51.readFileSync(path51.resolve(process.cwd(), 'src/components/AdminDashboardModal.tsx'), 'utf8');
+      assert(
+        provScript55.includes('android/app/google-services.json') &&
+          !provScript55.includes('readFileSync(path.resolve(cwd, \'android/app/google-services.json.example') &&
+          serverSrc52.includes('UNAVAILABLE / NOT VERIFIED IN CURRENT RUNTIME') &&
+          adminDash55.includes('UNAVAILABLE / NOT VERIFIED IN CURRENT RUNTIME') &&
+          ciSrc44.includes('npm ci --legacy-peer-deps --no-audit'),
+        '55.3 Build provenance script, honest Android runtime verification & npm ci lockfile workflow verified'
+      );
+    } finally {
+      (db52 as any).reserveCredits = origReserve54;
+      (db52 as any).addGenerationAsync = origAddGen54;
+      (db52 as any).updateGenerationAsync = origUpdateGen54;
+      (fsAdapter52 as any).submitFaceSwapJob = origSubmit54;
+      (vt52 as any).trimVideoSegmentsFrameAccurate = origTrimSegs54;
+      (vt52 as any).probeVideoStreamInfo = origProbeStream54;
+      (vt52 as any).probeDuration = origProbeDur54;
+      (mediaStorage as any).saveMedia = origSaveMedia54;
+      if (prevHfKey54 !== undefined) process.env.HIGGSFIELD_API_KEY = prevHfKey54; else delete process.env.HIGGSFIELD_API_KEY;
+      if (prevHfEnable54 !== undefined) process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION = prevHfEnable54; else delete process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION;
+      if (prevHfVerified54 !== undefined) process.env.HIGGSFIELD_BILLING_VERIFIED = prevHfVerified54; else delete process.env.HIGGSFIELD_BILLING_VERIFIED;
+      if (fs51.existsSync(sampleVid54Path)) fs51.unlinkSync(sampleVid54Path);
+      await mediaStorage.deleteMedia(storedSceneVid54.fileId);
+    }
+  } finally {
+    __setServerTestDeps();
+    await new Promise<void>((resolve) => httpServer52.close(() => resolve()));
+    if (fs51.existsSync(dbFile52)) fs51.unlinkSync(dbFile52);
+  }
+
+  console.log('\n=== SUITE 56: CANONICAL FIREBASE GUARD & PREVIEW HTML RESILIENCE ===');
+  const { ensureCanonicalFirebaseConfig } = await import('./ensure_canonical_firebase_config.mjs');
+  const os56 = await import('os');
+  const fs56 = await import('fs');
+  const path56 = await import('path');
+  const tmpDir56 = fs56.mkdtempSync(path56.join(os56.tmpdir(), 'ai_prime_fb_guard_'));
+  try {
+    const validCfgPath56 = path56.join(tmpDir56, 'valid-firebase.json');
+    fs56.writeFileSync(
+      validCfgPath56,
+      JSON.stringify({
+        projectId: 'ai-prime-studio',
+        messagingSenderId: '855598524398',
+        firestoreDatabaseId: 'ai-studio-lumina2nd-temp-reset-test'
+      }),
+      'utf-8'
+    );
+    const healed56 = ensureCanonicalFirebaseConfig({ configPath: validCfgPath56, envDatabaseOverride: '' });
+    const healedJson56 = JSON.parse(fs56.readFileSync(validCfgPath56, 'utf-8'));
+    const noopCheck56 = ensureCanonicalFirebaseConfig({ configPath: validCfgPath56, envDatabaseOverride: '(default)' });
+
+    const wrongProjPath56 = path56.join(tmpDir56, 'wrong-proj.json');
+    fs56.writeFileSync(
+      wrongProjPath56,
+      JSON.stringify({ projectId: 'wrong-firebase-project', messagingSenderId: '855598524398', firestoreDatabaseId: '(default)' }),
+      'utf-8'
+    );
+    let blockedWrongProj56 = false;
+    try {
+      ensureCanonicalFirebaseConfig({ configPath: wrongProjPath56, envDatabaseOverride: '' });
+    } catch {
+      blockedWrongProj56 = true;
+    }
+
+    let blockedWrongEnv56 = false;
+    try {
+      ensureCanonicalFirebaseConfig({ configPath: validCfgPath56, envDatabaseOverride: 'named-db-override' });
+    } catch {
+      blockedWrongEnv56 = true;
+    }
+
+    const pkg56 = JSON.parse(fs56.readFileSync(path56.resolve(process.cwd(), 'package.json'), 'utf-8'));
+    assert(
+      healed56.healed === true &&
+        healed56.firestoreDatabaseId === '(default)' &&
+        healedJson56.firestoreDatabaseId === '(default)' &&
+        noopCheck56.healed === false &&
+        blockedWrongProj56 === true &&
+        blockedWrongEnv56 === true &&
+        pkg56.scripts?.predev === 'node scripts/ensure_canonical_firebase_config.mjs' &&
+        pkg56.scripts?.prestart === 'node scripts/ensure_canonical_firebase_config.mjs' &&
+        pkg56.scripts?.prebuild === 'node scripts/ensure_canonical_firebase_config.mjs' &&
+        pkg56.scripts?.pretest === 'node scripts/ensure_canonical_firebase_config.mjs' &&
+        pkg56.scripts?.dev === 'tsx server.ts',
+      '56.1 Permanent canonical Firebase guard auto-heals named-DB overwrites to (default), fails closed on wrong project/env, and hooks into predev/prestart/prebuild/pretest'
+    );
+  } finally {
+    fs56.rmSync(tmpDir56, { recursive: true, force: true });
+  }
+
+  // 56.2 safeParseJsonResponse + exchangeFirebaseSessionWithRetry fast-fail on Google SSO HTML vs retry on Starting Server HTML
+  const { safeParseJsonResponse } = await import('../src/context/AppContext.tsx');
+  const { exchangeFirebaseSessionWithRetry } = await import('../src/utils/authSession.ts');
+  const ssoHtmlRes56 = new Response(
+    '<!doctype html><html><head><title>Sign in - Google Accounts</title></head><body>accounts.google.com</body></html>',
+    { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+  );
+  const parsedSso56 = await safeParseJsonResponse(ssoHtmlRes56);
+  const origFetch56 = globalThis.fetch;
+  let ssoFetchCalls56 = 0;
+  try {
+    globalThis.fetch = (async () => {
+      ssoFetchCalls56 += 1;
+      return new Response(
+        '<!doctype html><html><head><title>Sign in - Google Accounts</title></head><body>accounts.google.com</body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+      );
+    }) as typeof fetch;
+    const ssoAttempt56 = await exchangeFirebaseSessionWithRetry({ idToken: 'fake_jwt' }, 4);
+    assert(
+      parsedSso56.isAuthHtml === true &&
+        parsedSso56.isRetryable === false &&
+        ssoAttempt56.ok === false &&
+        ssoAttempt56.isAuthHtml === true &&
+        ssoFetchCalls56 === 1,
+      '56.2 HTTP 200 Google SSO HTML proxy interception is marked isAuthHtml=true, isRetryable=false and fails fast without 15s blind retry loop'
+    );
+  } finally {
+    globalThis.fetch = origFetch56;
+  }
+
+  // 56.3 /api/faceswap/scenes catalog sync + /api/* JSON guarantee even with Accept: text/html
+  const http56 = await import('http');
+  const { app: app56, __setServerTestDeps: setDeps56 } = await import('../server.ts');
+  const { ProductionDatabase: ProdDb56, InMemoryFirestoreMock: InMem56 } = await import('../src/services/db/database.ts');
+  const memDb56 = new ProdDb56(undefined, { firestoreOverride: new InMem56(), persistToDisk: false });
+  await memDb56.readyPromise;
+  let syncCallCount56 = 0;
+  const origSync56 = memDb56.syncCatalogIfStale.bind(memDb56);
+  memDb56.syncCatalogIfStale = async () => {
+    syncCallCount56 += 1;
+    return await origSync56();
+  };
+  setDeps56({ db: memDb56 });
+  const srv56 = http56.createServer(app56);
+  await new Promise<void>((resolve) => srv56.listen(0, '127.0.0.1', resolve));
+  try {
+    const port56 = (srv56.address() as any).port;
+    const htmlAcceptHeaders = { Accept: 'text/html,application/xhtml+xml' };
+    const [scenesRes56, cfgRes56, bareApiRes56, unknownApiRes56] = await Promise.all([
+      fetch(`http://127.0.0.1:${port56}/api/faceswap/scenes`, { headers: htmlAcceptHeaders }),
+      fetch(`http://127.0.0.1:${port56}/api/faceswap/config`, { headers: htmlAcceptHeaders }),
+      fetch(`http://127.0.0.1:${port56}/api`, { headers: htmlAcceptHeaders }),
+      fetch(`http://127.0.0.1:${port56}/api/does-not-exist-56`, { headers: htmlAcceptHeaders })
+    ]);
+    const scenesCt56 = scenesRes56.headers.get('content-type') || '';
+    const cfgCt56 = cfgRes56.headers.get('content-type') || '';
+    const bareCt56 = bareApiRes56.headers.get('content-type') || '';
+    const unknownCt56 = unknownApiRes56.headers.get('content-type') || '';
+    const bareJson56 = await bareApiRes56.json();
+    const unknownJson56 = await unknownApiRes56.json();
+    const appCtxSrc56 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/context/AppContext.tsx'), 'utf8');
+    assert(
+      syncCallCount56 >= 2 &&
+        scenesRes56.status === 200 &&
+        cfgRes56.status === 200 &&
+        scenesCt56.includes('application/json') &&
+        cfgCt56.includes('application/json') &&
+        bareApiRes56.status === 404 &&
+        bareCt56.includes('application/json') &&
+        bareJson56.code === 'API_NOT_FOUND' &&
+        unknownApiRes56.status === 404 &&
+        unknownCt56.includes('application/json') &&
+        unknownJson56.code === 'API_NOT_FOUND' &&
+        appCtxSrc56.includes('fetchFaceSwapScenes();\n      fetchFaceSwapConfig();'),
+      '56.3 /api/faceswap/scenes and /api/faceswap/config await syncCatalogIfStale, focus hook refreshes scenes, and /api/* strictly returns JSON even for Accept: text/html'
+    );
+  } finally {
+    setDeps56();
+    await new Promise<void>((resolve) => srv56.close(() => resolve()));
   }
 
   console.log('\n====================================================');

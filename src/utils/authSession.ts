@@ -94,6 +94,7 @@ export async function exchangeFirebaseSessionWithRetry(
   error?: string;
   isHtml?: boolean;
   isStartupHtml?: boolean;
+  isAuthHtml?: boolean;
 }> {
   let attempt = 0;
   while (attempt <= maxRetries) {
@@ -108,12 +109,13 @@ export async function exchangeFirebaseSessionWithRetry(
         return { ok: true, status: res.status, data: parsed.data };
       }
       const isRetryableTransient =
-        Boolean(parsed.isRetryable) ||
-        Boolean(parsed.isStartupHtml) ||
-        res.status === 502 ||
-        res.status === 504 ||
-        (res.status === 503 &&
-          Boolean(parsed.data?.retryable || parsed.data?.code === 'SESSION_PERSISTENCE_FAILED' || parsed.isHtml));
+        !parsed.isAuthHtml &&
+        (Boolean(parsed.isRetryable) ||
+          Boolean(parsed.isStartupHtml) ||
+          res.status === 502 ||
+          res.status === 504 ||
+          (res.status === 503 &&
+            Boolean(parsed.data?.retryable || parsed.data?.code === 'SESSION_PERSISTENCE_FAILED' || parsed.isHtml)));
       if (isRetryableTransient && attempt < maxRetries) {
         attempt += 1;
         await new Promise((r) => setTimeout(r, Math.min(3500, 800 * attempt)));
@@ -129,6 +131,7 @@ export async function exchangeFirebaseSessionWithRetry(
         data: parsed.data,
         isHtml: Boolean(parsed.isHtml),
         isStartupHtml: Boolean(parsed.isStartupHtml),
+        isAuthHtml: Boolean(parsed.isAuthHtml),
         error: parsed.data?.error || cleanErr || 'Authentication session mapping failed.'
       };
     } catch (networkErr: any) {

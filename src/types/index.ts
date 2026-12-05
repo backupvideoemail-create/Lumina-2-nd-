@@ -620,6 +620,7 @@ export interface TutorialVideoItem {
   storageProvider?: 'cloudflare_r2';
   r2Key?: string;
   fileId?: string;
+  idempotencyKey?: string;
   updatedAt?: string;
   updatedBy?: string;
 }

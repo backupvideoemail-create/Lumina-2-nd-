@@ -2,9 +2,13 @@
 
 @layer base {
 :root {
-    --lux-bg: #08080a;
-    --lux-surface: #0e0e13;
-    --lux-card: #121118;
+    --lux-bg: #07080C;
+    --lux-surface: #12151D;
+    --lux-modal: #12151D;
+    --lux-card: #1B1F29;
+    --lux-dropzone: #20242F;
+    --lux-border: #282C37;
+    --lux-footer: #171B24;
     --gold-champagne: #f5d77f;
     --gold-metallic-hex: #d4af37;
     --gold-amber: #b8860b;
@@ -13,14 +17,14 @@
     --irid-teal: #14b8a6;
     --gold-metallic: linear-gradient(135deg, #f7d070 0%, #d4af37 40%, #aa7c11 100%);
     --gold-subtle: linear-gradient(135deg, rgba(212, 175, 55, 0.15) 0%, rgba(170, 124, 17, 0.05) 100%);
-    --surface-glass: rgba(18, 18, 22, 0.72);
-    --border-glass: rgba(255, 255, 255, 0.08);
+    --surface-glass: rgba(18, 21, 29, 0.86);
+    --border-glass: rgba(40, 44, 55, 0.9);
     --luxury-angle: 135deg;
   }
 
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    background-color: #08080a;
+    background-color: #07080C;
     color: #f5f5f7;
     overflow-x: hidden;
     -webkit-tap-highlight-color: transparent;
@@ -304,35 +308,27 @@
   transform: scale(0.98);
 }
 
-/* LEVEL 1 — Primary Generate CTA (Disabled): Dark luxury interior + high-contrast champagne text + SAME 3.5px rotating iridescent border */
+/* LEVEL 1 — Primary Generate CTA (Disabled): Dark graphite #161922 + readable muted text #9CA3AF + static subtle Gold border (NO spinning rainbow) */
 .luxury-cta-disabled,
 .luxury-cta-primary:disabled {
   position: relative;
   overflow: hidden;
-  border: 3.5px solid transparent;
-  background-image:
-    linear-gradient(135deg, #0b0a10 0%, #100f17 100%),
-    conic-gradient(
-      from var(--luxury-angle),
-      #f5d77f 0deg,
-      #d4af37 72deg,
-      #b8860b 125deg,
-      #8b5cf6 185deg,
-      #22d3ee 235deg,
-      #14b8a6 280deg,
-      #f5d77f 360deg
-    );
-  background-origin: border-box;
-  background-clip: padding-box, border-box;
-  color: #f5d77f;
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  background: #161922;
+  background-image: none;
+  color: #9CA3AF;
   opacity: 1;
   cursor: not-allowed;
   box-shadow:
-    0 0 18px -4px rgba(212, 175, 55, 0.42),
-    0 0 28px -10px rgba(34, 211, 238, 0.22),
-    inset 0 1px 0 rgba(245, 215, 127, 0.14);
-  animation: luxuryBorderSpin 6.5s linear infinite;
+    0 0 12px -4px rgba(212, 175, 55, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  animation: none;
   transition: box-shadow 0.25s ease;
+}
+
+.luxury-cta-disabled .luxury-sheen,
+.luxury-cta-primary:disabled .luxury-sheen {
+  display: none;
 }
 
 .luxury-cta-disabled:active,
@@ -409,8 +405,8 @@
 
 /* LEVEL 3 — Normal Containers, Surface Cards & Focus-Only Inputs */
 .luxury-surface-card {
-  background: linear-gradient(180deg, rgba(18, 17, 24, 0.92) 0%, rgba(11, 10, 15, 0.96) 100%);
-  border: 1px solid rgba(212, 175, 55, 0.18);
+  background: linear-gradient(180deg, rgba(27, 31, 41, 0.94) 0%, rgba(18, 21, 29, 0.97) 100%);
+  border: 1px solid #282C37;
   box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.75);
 }
 

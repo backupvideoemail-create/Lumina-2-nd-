@@ -460,6 +460,7 @@ export const WatchVideoButton: React.FC<WatchVideoButtonProps> = ({
 export interface HowItWorksControlsProps {
   placement: TutorialPlacementId;
   compact?: boolean;
+  nowrap?: boolean;
   helpLabel?: string;
   playLabel?: string;
   onOpenHelp?: (placement: TutorialPlacementId) => void;
@@ -469,11 +470,12 @@ export interface HowItWorksControlsProps {
 
 /**
  * Dual Level-2 Luxury Controls ("How It Works?" + separate "▶ Play")
- * Fits cleanly without overflow on 390px mobile viewports.
+ * Fits cleanly without overflow on 360px-430px mobile viewports.
  */
 export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
   placement,
   compact = false,
+  nowrap = false,
   helpLabel = 'How It Works?',
   playLabel = 'Play',
   onOpenHelp,
@@ -495,7 +497,7 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
 
   return (
     <>
-      <div className={`inline-flex flex-wrap items-center gap-1.5 ${className}`}>
+      <div className={`inline-flex ${nowrap ? 'flex-nowrap whitespace-nowrap' : 'flex-wrap'} items-center gap-1.5 ${className}`}>
         <button
           type="button"
           onClick={(e) => {

@@ -208,11 +208,44 @@ configureFxHooks({
 
 // Resolve immutable build-time Git commit SHA, Git branch & immutable startup timestamp
 const VERIFIED_GITHUB_BASELINE_SHA = '1ee049a00d241ca9c3f26a1d2a7f7e9d6dcf6047';
-let resolvedCommitSha = process.env.COMMIT_SHA || process.env.GIT_COMMIT || process.env.GITHUB_SHA || '';
-let resolvedCommitSource: 'env' | 'git' | 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK' = resolvedCommitSha ? 'env' : 'git';
+interface BuildProvenanceFile {
+  commitSha?: string;
+  commitSource?: string;
+  gitBranch?: string;
+  buildTime?: string;
+  androidFirebaseConfigPresent?: boolean;
+  androidFirebaseConfigVerified?: boolean;
+  androidFirebaseProjectId?: string;
+  androidFirebaseProjectNumber?: string;
+}
+function loadBuildProvenanceFile(): BuildProvenanceFile | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'dist', 'build-provenance.json'),
+    path.resolve(process.cwd(), 'build-provenance.json')
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+        if (parsed && typeof parsed === 'object') return parsed as BuildProvenanceFile;
+      }
+    } catch {}
+  }
+  return null;
+}
+const loadedBuildProvenance = loadBuildProvenanceFile();
+
+let resolvedCommitSha = (process.env.COMMIT_SHA || process.env.GIT_COMMIT || process.env.GITHUB_SHA || '').trim();
+let resolvedCommitSource: 'env' | 'build_provenance' | 'git' | 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK' = resolvedCommitSha
+  ? 'env'
+  : 'git';
 const hasGitMetadata = fs.existsSync(path.resolve(process.cwd(), '.git'));
 if (!resolvedCommitSha) {
-  if (hasGitMetadata) {
+  const provSha = typeof loadedBuildProvenance?.commitSha === 'string' ? loadedBuildProvenance.commitSha.trim() : '';
+  if (provSha && provSha !== 'UNVERIFIED/BLOCKED') {
+    resolvedCommitSha = provSha;
+    resolvedCommitSource = 'build_provenance';
+  } else if (hasGitMetadata) {
     try {
       resolvedCommitSha = execSync('git rev-parse HEAD', { encoding: 'utf-8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       resolvedCommitSource = 'git';
@@ -225,9 +258,12 @@ if (!resolvedCommitSha) {
     resolvedCommitSource = 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK';
   }
 }
-let resolvedGitBranch = process.env.GIT_BRANCH || process.env.GITHUB_REF_NAME || '';
+let resolvedGitBranch = (process.env.GIT_BRANCH || process.env.GITHUB_REF_NAME || '').trim();
 if (!resolvedGitBranch) {
-  if (hasGitMetadata) {
+  const provBranch = typeof loadedBuildProvenance?.gitBranch === 'string' ? loadedBuildProvenance.gitBranch.trim() : '';
+  if (provBranch && !provBranch.startsWith('BLOCKED')) {
+    resolvedGitBranch = provBranch;
+  } else if (hasGitMetadata) {
     try {
       resolvedGitBranch = execSync('git rev-parse --abbrev-ref HEAD', { encoding: 'utf-8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     } catch {
@@ -237,7 +273,10 @@ if (!resolvedGitBranch) {
     resolvedGitBranch = 'BLOCKED (no .git metadata in runtime)';
   }
 }
-const SERVER_STARTUP_IMMUTABLE_BUILD_TIME = process.env.BUILD_TIME || new Date().toISOString();
+const SERVER_STARTUP_IMMUTABLE_BUILD_TIME =
+  (process.env.BUILD_TIME || '').trim() ||
+  (typeof loadedBuildProvenance?.buildTime === 'string' && loadedBuildProvenance.buildTime.trim()) ||
+  new Date().toISOString();
 const TELEMETRY_STARTED_AT = new Date().toISOString();
 
 function getSanitizedPlatformAndSyncReport() {
@@ -270,14 +309,26 @@ function getSanitizedPlatformAndSyncReport() {
     }
   } catch {}
 
+  // Strictly verify REAL android/app/google-services.json or verified build provenance — never infer from .example
   let androidFirebaseProjectId = 'UNAVAILABLE';
   let androidFirebaseProjectNumber = 'UNAVAILABLE';
+  let androidFirebaseConfigStatus = 'UNAVAILABLE / NOT VERIFIED IN CURRENT RUNTIME';
   try {
     const gsPath = path.resolve(process.cwd(), 'android/app/google-services.json');
     if (fs.existsSync(gsPath)) {
       const gs = JSON.parse(fs.readFileSync(gsPath, 'utf-8'));
       androidFirebaseProjectId = gs?.project_info?.project_id || 'UNAVAILABLE';
       androidFirebaseProjectNumber = gs?.project_info?.project_number || 'UNAVAILABLE';
+      if (androidFirebaseProjectId !== 'UNAVAILABLE') {
+        androidFirebaseConfigStatus = 'VERIFIED_RUNTIME_FILE';
+      }
+    } else if (
+      loadedBuildProvenance?.androidFirebaseConfigVerified === true &&
+      loadedBuildProvenance?.androidFirebaseProjectId
+    ) {
+      androidFirebaseProjectId = loadedBuildProvenance.androidFirebaseProjectId;
+      androidFirebaseProjectNumber = loadedBuildProvenance.androidFirebaseProjectNumber || 'UNAVAILABLE';
+      androidFirebaseConfigStatus = 'VERIFIED_BUILD_PROVENANCE';
     }
   } catch {}
 
@@ -395,6 +446,7 @@ function getSanitizedPlatformAndSyncReport() {
       targetSdk: androidTargetSdk,
       firebaseProjectId: androidFirebaseProjectId,
       firebaseProjectNumber: androidFirebaseProjectNumber,
+      firebaseConfigStatus: androidFirebaseConfigStatus,
       playStoreIconAsset: playStoreIconExists
         ? `/icons/playstore-512.png (${playStoreIconBytes} bytes)`
         : 'MISSING'
@@ -408,6 +460,7 @@ function getSanitizedPlatformAndSyncReport() {
     },
     syncParity: {
       primaryCommitSha: resolvedCommitSha,
+      provenanceSource: resolvedCommitSource,
       secondaryCommitSha: 'EXTERNAL_WORKSPACE (check Secondary Builder diagnostic report)',
       gitBranch: resolvedGitBranch,
       sanitizedConfigFingerprint,
@@ -3186,12 +3239,85 @@ app.get('/api/admin/templates', requireAdmin, async (req, res) => {
 
 // Admin Update Template (Self-service edit, replace media, recipe, driving video, tags, active)
 app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
+  const corrId = `tpl_upd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  res.setHeader('X-Correlation-Id', corrId);
   try {
     const { id } = req.params;
-    const updates = req.body;
+    const rawBody = req.body;
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return res.status(400).json({
+        error: 'Invalid request body: expected a JSON object.',
+        code: 'TEMPLATE_VALIDATION_ERROR',
+        correlationId: corrId
+      });
+    }
+
+    if (rawBody.recipe !== undefined) {
+      if (!rawBody.recipe || typeof rawBody.recipe !== 'object' || Array.isArray(rawBody.recipe)) {
+        return res.status(400).json({
+          error: 'Invalid recipe: recipe must be a valid JSON object.',
+          code: 'TEMPLATE_VALIDATION_ERROR',
+          correlationId: corrId
+        });
+      }
+      if (rawBody.recipe.prompt !== undefined && typeof rawBody.recipe.prompt !== 'string') {
+        return res.status(400).json({
+          error: 'Invalid recipe.prompt: expected string.',
+          code: 'TEMPLATE_VALIDATION_ERROR',
+          correlationId: corrId
+        });
+      }
+      if (rawBody.recipe.referenceAssets !== undefined && !Array.isArray(rawBody.recipe.referenceAssets)) {
+        return res.status(400).json({
+          error: 'Invalid recipe.referenceAssets: expected array.',
+          code: 'TEMPLATE_VALIDATION_ERROR',
+          correlationId: corrId
+        });
+      }
+    }
+
+    if (rawBody.providerCostUsd !== undefined && (typeof rawBody.providerCostUsd !== 'number' || !Number.isFinite(rawBody.providerCostUsd) || rawBody.providerCostUsd < 0)) {
+      return res.status(400).json({
+        error: 'Invalid providerCostUsd: must be a non-negative number.',
+        code: 'TEMPLATE_VALIDATION_ERROR',
+        correlationId: corrId
+      });
+    }
+
+    if (rawBody.durationSeconds !== undefined && rawBody.durationSeconds !== null && (typeof rawBody.durationSeconds !== 'number' || !Number.isFinite(rawBody.durationSeconds) || rawBody.durationSeconds < 0)) {
+      return res.status(400).json({
+        error: 'Invalid durationSeconds: must be a non-negative number.',
+        code: 'TEMPLATE_VALIDATION_ERROR',
+        correlationId: corrId
+      });
+    }
+
+    const ALLOWED_TEMPLATE_UPDATE_KEYS = new Set([
+      'title', 'description', 'category', 'aspectRatio', 'type', 'mediaType', 'engine',
+      'provider', 'adapter', 'model', 'workflow', 'operation', 'routingMode',
+      'recommendedModel', 'recommendationReason', 'inputType', 'requiredInputs',
+      'isCouple', 'isFaceSwap', 'faceSwapSceneId', 'allowWardrobeChoice',
+      'defaultWardrobeSource', 'resolutionLabel', 'durationSeconds', 'providerCostUsd',
+      'creditCost', 'isFeatured', 'isActive', 'badge', 'tags', 'sortOrder',
+      'preview', 'cover', 'coverImage', 'coverVideo', 'sampleFaceThumbnail',
+      'sampleBefore', 'sampleResult', 'sampleAfter', 'drivingVideoUrl', 'referenceImageUrl',
+      'recipe', 'smartAssetRole', 'mediaBase64', 'coverBase64', 'coverImageBase64',
+      'coverVideoBase64', 'sampleFaceThumbnailBase64', 'sampleBeforeBase64',
+      'sampleResultBase64', 'sampleAfterBase64', 'drivingVideoBase64', 'referenceImageBase64',
+      'readinessStatus', 'lastTestResult', 'lastVerifiedAt', 'lastTestError',
+      'verifiedConfigFingerprint', 'lastTestInputMode', 'visualAcceptanceStatus',
+      'visualAcceptanceAt', 'visualAcceptanceBy', 'visualAcceptanceNote'
+    ]);
+    const updates: Record<string, any> = {};
+    for (const [k, v] of Object.entries(rawBody)) {
+      if (ALLOWED_TEMPLATE_UPDATE_KEYS.has(k) && v !== undefined) {
+        updates[k] = v;
+      }
+    }
+
     const existing = prodDb.getAllTemplatesAdmin().find((t) => t.id === id);
     if (!existing) {
-      return res.status(404).json({ error: 'Template not found' });
+      return res.status(404).json({ error: 'Template not found', correlationId: corrId });
     }
 
     const isReusableUrl = (val: unknown): boolean =>
@@ -3547,14 +3673,17 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
     });
   } catch (err: any) {
     const msg = sanitizeMonitoringString(err?.message || 'Failed to update template');
+    const isDbError = /firestore|database|authoritative/i.test(msg);
+    const statusCode = isDbError ? 503 : 500;
+    const errorCode = isDbError ? 'AUTHORITATIVE_DB_ERROR' : 'TEMPLATE_UPDATE_ERROR';
     emitCloudMonitoringEvent('SERVER_5XX_INCIDENT', 'ERROR', `Admin template update failed: ${msg}`, {
       source: 'server_5xx',
       templateId: req.params?.id,
       errorStage: 'admin_template_update',
       endpoint: '/api/admin/templates/:id',
-      httpStatus: 500
+      httpStatus: statusCode
     });
-    res.status(500).json({ error: msg, code: 'TEMPLATE_UPDATE_ERROR' });
+    res.status(statusCode).json({ error: msg, code: errorCode, correlationId: corrId });
   }
 });
 
@@ -4865,8 +4994,13 @@ app.post('/api/admin/pricing-banner', requireAdmin, async (req, res) => {
 });
 
 // Face Swap Demo Video & Create Own Tutorial Video Config API
-app.get('/api/faceswap/config', (_req, res) => {
+app.get('/api/faceswap/config', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  try {
+    await prodDb.syncCatalogIfStale();
+  } catch (syncErr: any) {
+    console.warn('[Server] /api/faceswap/config catalog sync notice:', syncErr?.message || syncErr);
+  }
   res.json({
     demoVideoUrl: prodDb.getFaceSwapDemoVideoUrl(),
     createOwnTutorial: prodDb.getFaceSwapTutorialConfig(true),
@@ -5161,10 +5295,19 @@ async function resolveStrictR2TutorialVideoUrl(rawVideoUrl: string): Promise<
   };
 }
 
-app.get('/api/tutorials', (req, res) => {
+app.get('/api/tutorials', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const requestedPlacement = typeof req.query.placement === 'string' ? req.query.placement.trim() : '';
-  const allPublished = prodDb.getTutorialsByPlacement(true);
+  let allPublished: TutorialsByPlacement;
+  if (adminFirestoreDb && !isIsolatedTestEnv) {
+    try {
+      allPublished = await prodDb.getTutorialsByPlacementAuthoritative(true);
+    } catch {
+      allPublished = prodDb.getTutorialsByPlacement(true);
+    }
+  } else {
+    allPublished = prodDb.getTutorialsByPlacement(true);
+  }
   const allGuides = prodDb.getTutorialGuidesByPlacement();
   if (requestedPlacement) {
     if (!TUTORIAL_PLACEMENTS.includes(requestedPlacement as TutorialPlacementId)) {
@@ -5261,6 +5404,11 @@ app.post('/api/admin/tutorials', requireAdmin, async (req, res) => {
       });
     }
 
+    const rawIdemKey =
+      (typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim()) ||
+      (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim()) ||
+      undefined;
+
     const r2Res = await resolveStrictR2TutorialVideoUrl(rawVideoUrl);
     if (!r2Res.ok) {
       return res.status(r2Res.status).json({ error: r2Res.error, code: r2Res.code });
@@ -5277,11 +5425,13 @@ app.post('/api/admin/tutorials', requireAdmin, async (req, res) => {
       ...(r2Res.r2Key ? { r2Key: r2Res.r2Key } : {}),
       ...(r2Res.fileId ? { fileId: r2Res.fileId } : {}),
       ...(r2Res.sizeBytes ? { sizeBytes: r2Res.sizeBytes } : {}),
+      ...(rawIdemKey ? { idempotencyKey: rawIdemKey.slice(0, 120) } : {}),
       updatedBy: adminUser?.email || 'authorized_admin'
     });
 
-    return res.status(201).json({
+    return res.status(saved.deduplicated ? 200 : 201).json({
       success: true,
+      deduplicated: Boolean(saved.deduplicated),
       item: saved.item,
       tutorials: saved.tutorials,
       r2Configured: mediaStorage.isR2Configured()
@@ -5416,10 +5566,15 @@ app.post('/api/admin/faceswap/categories', requireAdmin, async (req, res) => {
 });
 
 // Face Swap Individual Scenes API
-app.get('/api/faceswap/scenes', (req, res) => {
+app.get('/api/faceswap/scenes', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+  try {
+    await prodDb.syncCatalogIfStale();
+  } catch (syncErr: any) {
+    console.warn('[Server] /api/faceswap/scenes catalog sync notice:', syncErr?.message || syncErr);
+  }
   const includeAll = req.query.all === 'true';
   const rawScenes = prodDb.getFaceSwapScenes(includeAll);
   const scenes = includeAll
@@ -6020,6 +6175,13 @@ app.post(
       let detectedMime = (queryMime || rawMimeHeader || 'application/octet-stream').toString().toLowerCase().trim();
       let payloadToSave: string | Buffer;
 
+      const isTutorialUpload =
+        filename.startsWith('tutorial_') ||
+        req.query.purpose === 'tutorial' ||
+        req.query.allowWebmNormalize === 'true';
+
+      let effectiveFilename = filename;
+
       if (isBinaryUpload) {
         const rawBuffer = req.body as Buffer;
         if (!rawBuffer || rawBuffer.length === 0) {
@@ -6032,8 +6194,12 @@ app.post(
           'image/webp',
           'image/gif',
           'video/mp4',
-          'video/quicktime'
+          'video/quicktime',
+          ...(isTutorialUpload ? ['video/webm'] : [])
         ]);
+        const isWebmTutorial =
+          isTutorialUpload &&
+          (detectedMime === 'video/webm' || /\.webm$/i.test(filename));
         const isVideoBinary =
           detectedMime.startsWith('video/') ||
           /\.(mp4|mov|webm|mkv|avi|m4v|wmv|flv)$/i.test(filename);
@@ -6041,12 +6207,19 @@ app.post(
           const videoCheck = validateVideoUploadInput(rawBuffer, {
             mimeHint: detectedMime,
             filenameHint: filename,
-            requireMp4OrMovOnly: true
+            requireMp4OrMovOnly: !isWebmTutorial
           });
           if (!videoCheck.ok) {
             return res.status(400).json({
               error: videoCheck.error,
               code: videoCheck.code,
+              detectedMime
+            });
+          }
+          if (isWebmTutorial && rawBuffer.length > MAX_FACESWAP_VIDEO_BYTES) {
+            return res.status(400).json({
+              error: 'Tutorial video exceeds maximum 25MB upload limit.',
+              code: 'FILE_TOO_LARGE',
               detectedMime
             });
           }
@@ -6057,10 +6230,34 @@ app.post(
             detectedMime
           });
         }
-        if (isVideoBinary && rawBuffer.length <= MAX_FACESWAP_VIDEO_BYTES) {
+        if (isWebmTutorial) {
+          const norm = await videoTrimmer.normalizeVideoBufferForBrowser(rawBuffer, '.webm');
+          if (!norm.transcoded && norm.originalCodec !== 'h264') {
+            return res.status(400).json({
+              error: 'Unsupported or corrupted WEBM video. Please upload an MP4, MOV, or browser-compatible WEBM clip up to 25MB.',
+              code: 'UNSUPPORTED_VIDEO_FORMAT',
+              detectedMime
+            });
+          }
+          if (norm.buffer.length > MAX_FACESWAP_VIDEO_BYTES) {
+            return res.status(400).json({
+              error: 'Normalized tutorial MP4 exceeds the 25MB upload limit.',
+              code: 'FILE_TOO_LARGE',
+              detectedMime
+            });
+          }
+          payloadToSave = norm.buffer;
+          detectedMime = 'video/mp4';
+          effectiveFilename = `${filename.replace(/\.webm$/i, '')}.mp4`;
+        } else if (isVideoBinary && rawBuffer.length <= MAX_FACESWAP_VIDEO_BYTES) {
           try {
-            const norm = await videoTrimmer.normalizeVideoBufferForBrowser(rawBuffer);
+            const extHint = /\.mov$/i.test(filename) || detectedMime === 'video/quicktime' ? '.mov' : '.mp4';
+            const norm = await videoTrimmer.normalizeVideoBufferForBrowser(rawBuffer, extHint);
             payloadToSave = norm.buffer;
+            if (norm.transcoded) {
+              detectedMime = 'video/mp4';
+              effectiveFilename = `${filename.replace(/\.(mov|mp4)$/i, '')}.mp4`;
+            }
           } catch {
             payloadToSave = rawBuffer;
           }
@@ -6073,16 +6270,17 @@ app.post(
           return res.status(400).json({ error: 'Missing mediaBase64 payload', code: 'MISSING_PAYLOAD' });
         }
 
-        // Format + 25MB MP4/MOV validation
+        // Format + 25MB MP4/MOV validation (WEBM allowed & normalized for tutorial uploads)
         if (typeof mediaBase64 === 'string' && mediaBase64.startsWith('data:')) {
           const mimeMatch = mediaBase64.substring(0, 64).match(/^data:([^;]+);base64,/);
           if (mimeMatch) {
             detectedMime = mimeMatch[1].toLowerCase();
+            const isWebmTutorialB64 = isTutorialUpload && detectedMime === 'video/webm';
             if (detectedMime.startsWith('video/')) {
               const videoCheck = validateVideoUploadInput(mediaBase64, {
                 mimeHint: detectedMime,
                 filenameHint: filename,
-                requireMp4OrMovOnly: true
+                requireMp4OrMovOnly: !isWebmTutorialB64
               });
               if (!videoCheck.ok) {
                 return res.status(400).json({
@@ -6112,10 +6310,14 @@ app.post(
         }
       }
 
+      const cleanSaveName = effectiveFilename.endsWith('.mp4')
+        ? `${effectiveFilename.replace(/\.mp4$/i, '')}_${Date.now()}.mp4`
+        : `${effectiveFilename}_${Date.now()}`;
+
       const stored = await mediaStorage.saveMedia(
         payloadToSave,
         requireR2 ? 'tutorial_r2' : 'admin_upload',
-        `${filename}_${Date.now()}`,
+        cleanSaveName,
         undefined,
         true,
         requireR2 ? { requireR2: true } : undefined
@@ -8893,51 +9095,71 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       }
 
       const partGroupId = segmentsToDispatch.length > 1 ? `tplgrp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}` : undefined;
-      const partGens: Generation[] = [];
+      const persistedTemplateParts: Array<{
+        seg: typeof segmentsToDispatch[number];
+        segTrim?: { signedUrl: string; fileId: string; startFrame?: number; endFrame?: number };
+        segGenId: string;
+        segIdemKey?: string;
+        segGen: Generation;
+      }> = [];
 
-      for (let i = 0; i < segmentsToDispatch.length; i++) {
-        const seg = segmentsToDispatch[i];
-        const segTrim = trimmedSegmentMap.get(seg.partIndex);
-        const segGenId = i === 0 ? genId : `gen_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-        const segIdemKey = i === 0 ? idempotencyKey : (idempotencyKey ? `${idempotencyKey}_part_${seg.partIndex}` : undefined);
+      // Phase A: Persist ALL part records BEFORE invoking any provider submission (Guardrail 5)
+      try {
+        for (let i = 0; i < segmentsToDispatch.length; i++) {
+          const seg = segmentsToDispatch[i];
+          const segTrim = trimmedSegmentMap.get(seg.partIndex);
+          const segGenId = i === 0 ? genId : `gen_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+          const segIdemKey = i === 0 ? idempotencyKey : (idempotencyKey ? `${idempotencyKey}_part_${seg.partIndex}` : undefined);
 
-        let segGen: Generation;
-        if (i === 0) {
-          segGen = (await prodDb.updateGenerationAsync(genId, {
-            ...(partGroupId ? { partGroupId, partIndex: seg.partIndex, partCount: segmentsToDispatch.length } : {}),
-            startSeconds: seg.startSeconds,
-            endSeconds: seg.endSeconds,
-            startFrame: segTrim?.startFrame,
-            endFrame: segTrim?.endFrame,
-            creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
-            durationSeconds: seg.requestedOutputDurationSeconds,
-            requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
-            sourceVideoDurationSeconds: seg.sourceDurationSeconds,
-            ...(tempFileIdsCreated.length > 0 ? { tempInputMediaFileIds: tempFileIdsCreated } : {})
-          })) || generation;
-        } else {
-          const siblingGen: Generation & { idempotencyKey?: string } = {
-            ...generation,
-            id: segGenId,
-            templateTitle: `${template.title} (Part ${seg.partIndex}/${segmentsToDispatch.length})`,
-            partGroupId,
-            partIndex: seg.partIndex,
-            partCount: segmentsToDispatch.length,
-            startSeconds: seg.startSeconds,
-            endSeconds: seg.endSeconds,
-            startFrame: segTrim?.startFrame,
-            endFrame: segTrim?.endFrame,
-            creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
-            durationSeconds: seg.requestedOutputDurationSeconds,
-            requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
-            sourceVideoDurationSeconds: seg.sourceDurationSeconds,
-            ...(tempFileIdsCreated.length > 0 ? { tempInputMediaFileIds: tempFileIdsCreated } : {}),
-            ...(segIdemKey ? { idempotencyKey: segIdemKey } : {})
-          };
-          await prodDb.addGenerationAsync(siblingGen);
-          segGen = siblingGen;
+          let segGen: Generation;
+          if (i === 0) {
+            segGen = (await prodDb.updateGenerationAsync(genId, {
+              ...(partGroupId ? { partGroupId, partIndex: seg.partIndex, partCount: segmentsToDispatch.length } : {}),
+              startSeconds: seg.startSeconds,
+              endSeconds: seg.endSeconds,
+              startFrame: segTrim?.startFrame,
+              endFrame: segTrim?.endFrame,
+              creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
+              durationSeconds: seg.requestedOutputDurationSeconds,
+              requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
+              sourceVideoDurationSeconds: seg.sourceDurationSeconds,
+              ...(tempFileIdsCreated.length > 0 ? { tempInputMediaFileIds: tempFileIdsCreated } : {})
+            })) || generation;
+          } else {
+            const siblingGen: Generation & { idempotencyKey?: string } = {
+              ...generation,
+              id: segGenId,
+              templateTitle: `${template.title} (Part ${seg.partIndex}/${segmentsToDispatch.length})`,
+              partGroupId,
+              partIndex: seg.partIndex,
+              partCount: segmentsToDispatch.length,
+              startSeconds: seg.startSeconds,
+              endSeconds: seg.endSeconds,
+              startFrame: segTrim?.startFrame,
+              endFrame: segTrim?.endFrame,
+              creditCost: isAuthorizedAdmin ? 0 : seg.estimatedCreditsWeight,
+              durationSeconds: seg.requestedOutputDurationSeconds,
+              requestedOutputDurationSeconds: seg.requestedOutputDurationSeconds,
+              sourceVideoDurationSeconds: seg.sourceDurationSeconds,
+              ...(tempFileIdsCreated.length > 0 ? { tempInputMediaFileIds: tempFileIdsCreated } : {}),
+              ...(segIdemKey ? { idempotencyKey: segIdemKey } : {})
+            };
+            await prodDb.addGenerationAsync(siblingGen);
+            segGen = siblingGen;
+          }
+          persistedTemplateParts.push({ seg, segTrim, segGenId, segIdemKey, segGen });
         }
+      } catch (partPersistErr: any) {
+        for (const fid of tempFileIdsCreated) {
+          try { await mediaStorage.deleteMedia(fid); } catch {}
+        }
+        throw new Error(`Multi-part generation persistence failed before provider submission: ${partPersistErr?.message || partPersistErr}`);
+      }
 
+      // Phase B: Submit Part 1..N to Higgsfield ONLY AFTER all part records are durably persisted
+      const partGens: Generation[] = [];
+      for (const item of persistedTemplateParts) {
+        const { seg, segTrim, segGenId, segIdemKey, segGen } = item;
         try {
           const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
             videoUrl: segTrim?.signedUrl || providerVideoUrl,

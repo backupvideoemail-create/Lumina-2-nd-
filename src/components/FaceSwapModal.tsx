@@ -122,6 +122,17 @@ export const FaceSwapModal: React.FC = () => {
 
   const videoInputRef = useRef<HTMLInputElement>(null);
   const imagesInputRef = useRef<HTMLInputElement>(null);
+  const consentSectionRef = useRef<HTMLDivElement>(null);
+  const [highlightConsent, setHighlightConsent] = useState<boolean>(false);
+
+  const handleReviewPermissions = () => {
+    setShowAdvancedSettings(true);
+    setHighlightConsent(true);
+    setTimeout(() => {
+      consentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    setTimeout(() => setHighlightConsent(false), 2600);
+  };
 
   useEffect(() => {
     if (activeScene) {
@@ -156,7 +167,7 @@ export const FaceSwapModal: React.FC = () => {
   const selectedDuration = Math.max(4, Math.round(safeEnd - safeStart));
   const isLongRange = selectedDuration > 15;
   const canUseSingleContinuous = selectedDuration <= 30;
-  const multiPartSegments = isLongRange ? computeMultiPartSegments(selectedDuration, safeStart) : [];
+  const multiPartSegments = isLongRange ? computeMultiPartSegments(safeStart, safeEnd) : [];
 
   // Dynamic server cost calculation whenever selection or resolution changes
   useEffect(() => {
@@ -498,19 +509,6 @@ export const FaceSwapModal: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setFaceSwapHelpPlacement('faceswap_studio');
-              setFaceSwapHelpOpen(true);
-            }}
-            aria-label="How Face Swap works"
-            className="min-h-[38px] flex items-center gap-1 px-2.5 py-1 rounded-full luxury-irid-thin text-[11px] font-bold text-[#f5d77f] cursor-pointer"
-          >
-            <HelpCircle className="w-3.5 h-3.5 text-[#f5d77f]" />
-            <span className="hidden xs:inline">Help</span>
-          </button>
-
           <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#1b1914] border border-[#d4af37]/40 text-xs font-bold text-[#f5d77f]">
             <Sparkles className="w-3.5 h-3.5 fill-[#d4af37]" />
             <span>{userBalance} ✦</span>
@@ -519,8 +517,8 @@ export const FaceSwapModal: React.FC = () => {
       </header>
 
       {/* Main Form Body */}
-      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-6 pb-44 flex-1">
-        {/* Architecture & Specs Banner */}
+      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-5 pb-44 flex-1">
+        {/* Architecture & Single Consolidated Help Bar */}
         <section className="p-4 rounded-3xl luxury-surface-card space-y-2.5">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#d4af37] text-black text-[10px] font-black uppercase tracking-wider">
@@ -537,13 +535,14 @@ export const FaceSwapModal: React.FC = () => {
             Motion Transfer Face &amp; Character Synthesis
           </h2>
           <p className="text-xs text-stone-300 leading-relaxed">
-            Default 7-second clip selection keeps credits affordable. Trim any Start/End range or choose 480p / 720p in Advanced Settings.
+            Default 7-second clip selection keeps credits affordable. Customize trim, resolution, or notes in Advanced Settings.
           </p>
           <div className="pt-0.5">
             <HowItWorksControls
-              placement="faceswap_studio"
+              placement={videoSourceMode === 'upload' ? 'faceswap_create_own' : 'faceswap_studio'}
               compact
-              onOpenHelp={() => openFaceSwapHelp('faceswap_studio')}
+              nowrap
+              onOpenHelp={(pl) => openFaceSwapHelp(pl)}
               onOpenVideo={(pl) => setTutorialModalPlacement(pl)}
             />
           </div>
@@ -556,33 +555,25 @@ export const FaceSwapModal: React.FC = () => {
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">1</span>
               <span>Select or Upload Source Video</span>
             </label>
-            <div className="flex items-center gap-2 flex-wrap">
-              <HowItWorksControls
-                placement="faceswap_create_own"
-                compact
-                onOpenHelp={() => openFaceSwapHelp('faceswap_create_own')}
-                onOpenVideo={(pl) => setTutorialModalPlacement(pl)}
-              />
-              <div className="flex items-center p-0.5 rounded-full bg-black/60 border border-white/10 text-[10px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => setVideoSourceMode('upload')}
-                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                    videoSourceMode === 'upload' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
-                  }`}
-                >
-                  Upload Video
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVideoSourceMode('preset')}
-                  className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
-                    videoSourceMode === 'preset' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
-                  }`}
-                >
-                  Preset Scene
-                </button>
-              </div>
+            <div className="flex items-center p-0.5 rounded-full bg-black/60 border border-white/10 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => setVideoSourceMode('upload')}
+                className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                  videoSourceMode === 'upload' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
+                }`}
+              >
+                Upload Video
+              </button>
+              <button
+                type="button"
+                onClick={() => setVideoSourceMode('preset')}
+                className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
+                  videoSourceMode === 'preset' ? 'bg-[#d4af37] text-black shadow' : 'text-stone-400 hover:text-white'
+                }`}
+              >
+                Preset Scene
+              </button>
             </div>
           </div>
 
@@ -846,19 +837,11 @@ export const FaceSwapModal: React.FC = () => {
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">2</span>
-              <span>Upload Face Reference Photos ({referenceImages.length}/8)</span>
+              <span>Upload Face Photos ({referenceImages.length}/8)</span>
             </label>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[10px] font-semibold text-amber-300/90">
-                4–5 Photos Recommended
-              </span>
-              <HowItWorksControls
-                placement="faceswap_reference_photos"
-                compact
-                onOpenHelp={() => openFaceSwapHelp('faceswap_reference_photos')}
-                onOpenVideo={(pl) => setTutorialModalPlacement(pl)}
-              />
-            </div>
+            <span className="text-[10px] font-semibold text-amber-300/90">
+              4–5 Photos Recommended
+            </span>
           </div>
 
           <input
@@ -894,7 +877,7 @@ export const FaceSwapModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => imagesInputRef.current?.click()}
-                className="rounded-xl border-2 border-dashed border-white/20 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-400 hover:text-white transition-colors cursor-pointer bg-white/[0.02]"
+                className="rounded-xl border-2 border-dashed border-white/20 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-400 hover:text-white transition-colors cursor-pointer bg-[#20242F]/70"
               >
                 <Plus className="w-5 h-5 mb-0.5" />
                 <span className="text-[9px] font-bold uppercase">Add</span>
@@ -903,51 +886,74 @@ export const FaceSwapModal: React.FC = () => {
           </div>
         </section>
 
-        {/* STEP 3: Custom Instructions (Optional) */}
-        <section className="space-y-2 p-4 rounded-3xl luxury-surface-card">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
-              <span className="w-5 h-5 rounded-full bg-white/10 text-stone-300 flex items-center justify-center text-[10px] font-black">3</span>
-              <span>Custom Instructions (Optional)</span>
-            </label>
-            <span className="text-[10px] text-stone-400">Hindi · English · Hinglish</span>
-          </div>
-
-          <div className="relative rounded-2xl p-2.5 luxury-input-focus focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_18px_-4px_rgba(245,215,127,0.36)]">
-            <textarea
-              value={customInstructions}
-              onChange={(e) => setCustomInstructions(e.target.value)}
-              placeholder="e.g. Keep natural skin tone, seamless edge blend, enhance cinematic lighting, maintain authentic expression..."
-              rows={2}
-              maxLength={300}
-              className="w-full bg-transparent text-xs text-white placeholder-stone-500 focus:outline-none resize-none leading-relaxed"
-            />
-            <div className="flex items-center justify-between text-[10px] text-stone-500 pt-1 border-t border-white/5">
-              <span>Server Identity Base Prompt strictly preserved</span>
-              <span>{customInstructions.length}/300</span>
-            </div>
-          </div>
-        </section>
-
-        {/* STEP 4: Required Likeness Consent */}
-        <section className="p-4 rounded-3xl luxury-surface-card">
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={likenessConsentAccepted}
-              onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
-              className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
-            />
-            <div className="space-y-1 text-xs">
-              <span className="font-bold text-white flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
-                <span>Likeness &amp; Media Consent (आवश्यक अनुमति) *</span>
+        {/* STEP 3: Advanced Settings (Custom Instructions & Required Consent inside collapsible drawer) */}
+        <section className="p-4 rounded-3xl luxury-surface-card space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedSettings((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2 flex-wrap cursor-pointer text-left"
+          >
+            <span className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
+              <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
+              <span>Options &amp; Permissions</span>
+            </span>
+            <span className="flex items-center gap-2">
+              <span className={`text-[10px] font-bold ${likenessConsentAccepted ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {likenessConsentAccepted ? 'Consent Confirmed' : 'Consent Required'}
               </span>
-              <p className="text-[11px] text-stone-300 leading-relaxed">
-                मैं पुष्टि करता/करती हूँ कि अपलोड की गई फोटो व वीडियो मेरी अपनी हैं या मुझे इनके उपयोग व AI FaceSwap की स्पष्ट अनुमति है। I confirm I own or have explicit permission for the uploaded face photos and video.
-              </p>
+              {showAdvancedSettings ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
+            </span>
+          </button>
+
+          {showAdvancedSettings && (
+            <div className="space-y-3 pt-2 border-t border-white/10">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-stone-200">
+                    Custom Instructions (Optional)
+                  </label>
+                  <span className="text-[10px] text-stone-400">{customInstructions.length}/300</span>
+                </div>
+                <div className="relative rounded-2xl p-2.5 luxury-input-focus focus-within:border-[#f5d77f]/70">
+                  <textarea
+                    value={customInstructions}
+                    onChange={(e) => setCustomInstructions(e.target.value)}
+                    placeholder="Optional: e.g. Keep natural skin tone, soft lighting, or leave blank..."
+                    rows={2}
+                    maxLength={300}
+                    className="w-full bg-transparent text-xs text-white placeholder-stone-500 focus:outline-none resize-none leading-relaxed"
+                  />
+                </div>
+              </div>
+
+              <div
+                ref={consentSectionRef}
+                className={`p-3.5 rounded-2xl bg-[#12151D] border transition-all ${
+                  highlightConsent
+                    ? 'border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
+                    : 'border-[#282C37]'
+                }`}
+              >
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={likenessConsentAccepted}
+                    onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
+                  />
+                  <div className="space-y-0.5 text-xs">
+                    <span className="font-bold text-white flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <span>Required Consent *</span>
+                    </span>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">
+                      I confirm I own or have explicit permission for all uploaded face photos and video.
+                    </p>
+                  </div>
+                </label>
+              </div>
             </div>
-          </label>
+          )}
         </section>
 
         {/* STEP 5: Authoritative Real-Time Cost Calculation Card */}
@@ -1076,8 +1082,8 @@ export const FaceSwapModal: React.FC = () => {
         )}
       </main>
 
-      {/* Sticky Bottom Generate Button (Gold-outline + subtle glow when disabled, never flat gray) */}
-      <footer className="sticky bottom-0 inset-x-0 z-40 p-4 bg-gradient-to-t from-[#08080a] via-[#08080a]/95 to-transparent backdrop-blur-xl border-t border-white/5">
+      {/* Sticky Bottom Generate Button (Static subtle gold border when disabled) */}
+      <footer className="sticky bottom-0 inset-x-0 z-40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
         <div className="max-w-md mx-auto space-y-2">
           <button
             type="button"
@@ -1112,13 +1118,24 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           </button>
 
-          <p className="text-[11px] text-center text-stone-400">
-            {fxUnavailableMessage
-              ? fxUnavailableMessage
-              : missingInputsHint
-              ? missingInputsHint
-              : 'Server-authoritative pipeline with 100% exact credit refund on any failure.'}
-          </p>
+          <div className="flex items-center justify-center gap-2 flex-wrap text-[11px] text-center text-stone-400">
+            <span>
+              {fxUnavailableMessage
+                ? fxUnavailableMessage
+                : missingInputsHint
+                ? missingInputsHint
+                : '100% automatic credit refund if generation fails.'}
+            </span>
+            {!likenessConsentAccepted && (
+              <button
+                type="button"
+                onClick={handleReviewPermissions}
+                className="text-[11px] font-bold text-[#f5d77f] hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+              >
+                Review Permissions
+              </button>
+            )}
+          </div>
         </div>
       </footer>
 

@@ -109,6 +109,7 @@ interface AdminHealthCheckData {
     targetSdk: number | string;
     firebaseProjectId: string;
     firebaseProjectNumber: string;
+    firebaseConfigStatus?: string;
     playStoreIconAsset: string;
   };
   chromePwa?: {
@@ -120,6 +121,7 @@ interface AdminHealthCheckData {
   };
   syncParity?: {
     primaryCommitSha: string;
+    provenanceSource?: string;
     secondaryCommitSha: string;
     gitBranch: string;
     sanitizedConfigFingerprint: string;
@@ -1065,11 +1067,11 @@ ${latestDiagRun.results.map((r) => `  - [${r.status.toUpperCase()}] ${r.name} ($
 
 ## 6. ANDROID, CHROME PWA & CROSS-BUILDER SYNC PARITY
 - Android Package: ${healthCheck?.androidBuild?.packageId || 'UNAVAILABLE'} (versionCode=${healthCheck?.androidBuild?.versionCode ?? 'N/A'}, versionName=${healthCheck?.androidBuild?.versionName || 'N/A'}, compileSdk=${healthCheck?.androidBuild?.compileSdk ?? 'N/A'}, targetSdk=${healthCheck?.androidBuild?.targetSdk ?? 'N/A'})
-- Android Firebase Project: ${healthCheck?.androidBuild?.firebaseProjectId || 'UNAVAILABLE'} (#${healthCheck?.androidBuild?.firebaseProjectNumber || 'N/A'})
+- Android Firebase Project: ${healthCheck?.androidBuild?.firebaseProjectId || 'UNAVAILABLE'} (#${healthCheck?.androidBuild?.firebaseProjectNumber || 'N/A'}) · Status: ${healthCheck?.androidBuild?.firebaseConfigStatus || 'UNAVAILABLE / NOT VERIFIED IN CURRENT RUNTIME'}
 - Play Store 512px PNG Asset: ${healthCheck?.androidBuild?.playStoreIconAsset || 'UNAVAILABLE'}
 - Chrome PWA Manifest: ${healthCheck?.chromePwa?.manifestUrl || '/manifest.webmanifest'} (SW Cache: ${healthCheck?.chromePwa?.cacheVersion || 'UNAVAILABLE'})
 - Chrome PWA Icons: ${healthCheck?.chromePwa?.iconUrls?.join(', ') || 'UNAVAILABLE'}
-- Primary Commit SHA: ${healthCheck?.syncParity?.primaryCommitSha || commitShaValue}
+- Primary Commit SHA: ${healthCheck?.syncParity?.primaryCommitSha || commitShaValue} (${healthCheck?.syncParity?.provenanceSource || 'runtime'})
 - Secondary Commit SHA: ${healthCheck?.syncParity?.secondaryCommitSha || 'EXTERNAL_WORKSPACE'}
 - Sanitized Config Fingerprint (SHA-256 prefix): ${healthCheck?.syncParity?.sanitizedConfigFingerprint || 'UNAVAILABLE'}
 
@@ -2087,13 +2089,25 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
                     <tr>
                       <td className="py-3 px-4 font-semibold text-white">Android & PWA Parity</td>
                       <td className="py-3 px-4 font-mono text-stone-300">
-                        {healthCheck?.androidBuild?.packageId || 'N/A'} v{healthCheck?.androidBuild?.versionName || '?'} ({healthCheck?.androidBuild?.firebaseProjectId || 'N/A'})
+                        {healthCheck?.androidBuild?.packageId || 'N/A'} v{healthCheck?.androidBuild?.versionName || '?'} (
+                        {healthCheck?.androidBuild?.firebaseProjectId && healthCheck.androidBuild.firebaseProjectId !== 'UNAVAILABLE'
+                          ? healthCheck.androidBuild.firebaseProjectId
+                          : healthCheck?.androidBuild?.firebaseConfigStatus || 'UNAVAILABLE / NOT VERIFIED IN CURRENT RUNTIME'}
+                        )
                       </td>
                       <td className="py-3 px-4 font-mono text-stone-400">
                         SW: {healthCheck?.chromePwa?.cacheVersion || 'N/A'} · FP: {healthCheck?.syncParity?.sanitizedConfigFingerprint || 'N/A'}
                       </td>
-                      <td className="py-3 px-4 font-mono font-bold text-[11px] text-emerald-400">
-                        {healthCheck?.syncParity?.sanitizedConfigFingerprint ? 'TRACKED' : 'NOT_VERIFIED'}
+                      <td
+                        className={`py-3 px-4 font-mono font-bold text-[11px] ${renderStatusLabel(
+                          healthCheck?.androidBuild?.firebaseProjectId && healthCheck.androidBuild.firebaseProjectId !== 'UNAVAILABLE'
+                            ? 'VERIFIED'
+                            : 'UNAVAILABLE'
+                        )}`}
+                      >
+                        {healthCheck?.androidBuild?.firebaseProjectId && healthCheck.androidBuild.firebaseProjectId !== 'UNAVAILABLE'
+                          ? 'TRACKED'
+                          : 'UNAVAILABLE / NOT VERIFIED'}
                       </td>
                     </tr>
                   </tbody>

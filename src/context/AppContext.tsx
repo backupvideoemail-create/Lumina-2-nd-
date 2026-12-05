@@ -309,6 +309,7 @@ export async function safeParseJsonResponse<T = any>(
   error?: string;
   isHtml?: boolean;
   isStartupHtml?: boolean;
+  isAuthHtml?: boolean;
   isRetryable?: boolean;
   contentType?: string;
   finalUrl?: string;
@@ -339,7 +340,8 @@ export async function safeParseJsonResponse<T = any>(
       data: null,
       isHtml: true,
       isStartupHtml: isServerStartupHtml,
-      isRetryable: res.status === 200 || res.status >= 500 || isServerStartupHtml,
+      isAuthHtml: isAuthOrSsoHtml,
+      isRetryable: Boolean(isServerStartupHtml || res.status === 502 || res.status === 503 || res.status === 504),
       contentType: contentType || 'text/html',
       finalUrl,
       redirected,
@@ -628,13 +630,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Sync Plans and Top-Up packs from Central Server Configuration
   useEffect(() => {
-    fetch('/api/payments/config')
-      .then((res) => safeParseJsonResponse<any>(res))
-      .then((parsed) => {
-        if (parsed.ok && parsed.data?.plans) setPlans(parsed.data.plans);
-        if (parsed.ok && parsed.data?.topUps) setTopUps(parsed.data.topUps);
-      })
-      .catch((err) => console.warn('[AppContext] Payment config sync note:', err));
+    let cancelled = false;
+    (async () => {
+      try {
+        let res = await fetch('/api/payments/config');
+        let parsed = await safeParseJsonResponse<any>(res);
+        for (let retryIdx = 0; retryIdx < 3 && parsed.isRetryable && !cancelled; retryIdx++) {
+          await new Promise((r) => setTimeout(r, parsed.isStartupHtml ? 1400 * (retryIdx + 1) : 900));
+          res = await fetch('/api/payments/config');
+          parsed = await safeParseJsonResponse<any>(res);
+        }
+        if (!cancelled && parsed.ok && parsed.data) {
+          if (parsed.data.plans) setPlans(parsed.data.plans);
+          if (parsed.data.topUps) setTopUps(parsed.data.topUps);
+        }
+      } catch (err) {
+        console.warn('[AppContext] Payment config sync note:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Auth Header Helper
@@ -721,8 +737,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       let res = await fetch('/api/faceswap/scenes');
       let parsed = await safeParseJsonResponse<any>(res);
-      for (let retryIdx = 0; retryIdx < 2 && parsed.isRetryable; retryIdx++) {
-        await new Promise((r) => setTimeout(r, 1200 * (retryIdx + 1)));
+      for (let retryIdx = 0; retryIdx < 4 && parsed.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, parsed.isStartupHtml ? 1500 * (retryIdx + 1) : 1000));
         res = await fetch('/api/faceswap/scenes');
         parsed = await safeParseJsonResponse<any>(res);
       }
@@ -755,8 +771,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchTutorials = useCallback(async () => {
     try {
-      const res = await fetch('/api/tutorials');
-      const parsed = await safeParseJsonResponse<any>(res);
+      let res = await fetch('/api/tutorials');
+      let parsed = await safeParseJsonResponse<any>(res);
+      for (let retryIdx = 0; retryIdx < 3 && parsed.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, parsed.isStartupHtml ? 1400 * (retryIdx + 1) : 900));
+        res = await fetch('/api/tutorials');
+        parsed = await safeParseJsonResponse<any>(res);
+      }
       if (parsed.ok && parsed.data) {
         applyTutorialsPayload(
           parsed.data.tutorialsByPlacement || parsed.data.tutorials,
@@ -772,8 +793,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       let res = await fetch('/api/faceswap/config');
       let parsed = await safeParseJsonResponse<any>(res);
-      for (let retryIdx = 0; retryIdx < 2 && parsed.isRetryable; retryIdx++) {
-        await new Promise((r) => setTimeout(r, 1200 * (retryIdx + 1)));
+      for (let retryIdx = 0; retryIdx < 4 && parsed.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, parsed.isStartupHtml ? 1500 * (retryIdx + 1) : 1000));
         res = await fetch('/api/faceswap/config');
         parsed = await safeParseJsonResponse<any>(res);
       }
@@ -804,12 +825,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     const onFocusConfig = () => {
+      fetchFaceSwapScenes();
       fetchFaceSwapConfig();
       fetchTutorials();
     };
     window.addEventListener('focus', onFocusConfig);
     return () => window.removeEventListener('focus', onFocusConfig);
-  }, [fetchFaceSwapConfig, fetchTutorials]);
+  }, [fetchFaceSwapScenes, fetchFaceSwapConfig, fetchTutorials]);
 
   // Privacy-Safe Per-Session Activity Counter (Asia/Kolkata IST · Zero PII/IP/Fingerprints)
   useEffect(() => {
@@ -988,8 +1010,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       let parsedMe = await safeParseJsonResponse<any>(res);
-      if (parsedMe.isRetryable) {
-        await new Promise((r) => setTimeout(r, 900));
+      for (let retryIdx = 0; retryIdx < 4 && parsedMe.isRetryable; retryIdx++) {
+        await new Promise((r) => setTimeout(r, parsedMe.isStartupHtml ? 1400 * (retryIdx + 1) : 900));
         res = await fetch('/api/auth/me', {
           headers: { Authorization: `Bearer ${activeToken}` }
         });

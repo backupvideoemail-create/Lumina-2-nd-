@@ -111,6 +111,8 @@ export const TemplateDetailModal: React.FC = () => {
   const videoPlayerRef = useRef<HTMLVideoElement>(null);
   const [faceRefPhotos, setFaceRefPhotos] = useState<string[]>([]);
   const faceSwapMultiInputRef = useRef<HTMLInputElement>(null);
+  const consentSectionRef = useRef<HTMLDivElement>(null);
+  const [highlightConsent, setHighlightConsent] = useState<boolean>(false);
 
   // Fetch live USD/INR FX status when modal opens
   useEffect(() => {
@@ -149,6 +151,7 @@ export const TemplateDetailModal: React.FC = () => {
     setFaceRefPhotos([]);
     setShowAdvancedSettings(false);
     setLikenessConsentAccepted(false);
+    setHighlightConsent(false);
     setTutorialModalOpen(false);
     setUploadedSlotVideoDuration(null);
     setPriceConfirmation(null);
@@ -494,7 +497,7 @@ export const TemplateDetailModal: React.FC = () => {
   const trimmedDuration = Math.max(4, Math.round(safeEnd - safeStart));
   const isLongRange = isHiggsfieldMotionTemplate && trimmedDuration > 15;
   const canUseSingleContinuous = trimmedDuration <= 30;
-  const multiPartSegments = isLongRange ? computeMultiPartSegments(trimmedDuration, safeStart) : [];
+  const multiPartSegments = isLongRange ? computeMultiPartSegments(safeStart, safeEnd) : [];
 
   const selectedResolutionTariff = modelEntry?.resolutionTariffs[selectedResolution];
   const isResolutionSupported = isSmartTemplate
@@ -770,6 +773,15 @@ export const TemplateDetailModal: React.FC = () => {
   const handleOpenCreateOwnStudio = () => {
     setSelectedTemplate(null);
     openFaceSwapModal('upload', null);
+  };
+
+  const handleReviewPermissions = () => {
+    setShowAdvancedSettings(true);
+    setHighlightConsent(true);
+    setTimeout(() => {
+      consentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    setTimeout(() => setHighlightConsent(false), 2600);
   };
 
   const requiresLikenessConsent = Boolean(tpl.isFaceSwap || isHiggsfieldMotionTemplate);
@@ -1477,24 +1489,27 @@ export const TemplateDetailModal: React.FC = () => {
           </section>
         )}
 
-        {/* MODE & TEMPLATE GUIDE BAR (Photo / Video + Template Detail Help) */}
-        <section className="p-3 rounded-2xl luxury-surface-card space-y-2.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-300">
-              {isVideo ? 'Video Generation Guide' : 'Photo Generation Guide'}
-            </span>
-            <HowItWorksControls
-              placement={isVideo ? 'video_generation' : 'photo_generation'}
-              compact
-            />
-          </div>
-          <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-300">
-              Template Usage &amp; Preview Help
-            </span>
-            <HowItWorksControls placement="template_detail_help" compact />
-          </div>
-        </section>
+        {/* SINGLE CONTEXTUAL HELP & VIDEO GUIDE BAR */}
+        <div className="flex items-center justify-between gap-2 px-1">
+          <button
+            type="button"
+            onClick={() => setTutorialModalOpen(true)}
+            className="text-[11px] font-semibold text-stone-400 hover:text-[#f5d77f] underline underline-offset-2 cursor-pointer"
+          >
+            Preview &amp; Usage Help
+          </button>
+          <HowItWorksControls
+            placement={
+              isSinglePersonFaceSwap
+                ? 'faceswap_reference_photos'
+                : isVideo
+                ? 'video_generation'
+                : 'photo_generation'
+            }
+            compact
+            nowrap
+          />
+        </div>
 
         {/* 3. MULTI-INPUT SLOTS / DIRECT FACE SWAP PHOTOS AREA */}
         <section className="space-y-2.5">
@@ -1503,22 +1518,19 @@ export const TemplateDetailModal: React.FC = () => {
               <div className="flex items-center justify-between px-1 gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-black uppercase tracking-wider text-white">
-                    Upload Face Reference Photos
+                    Upload Face Photos
                   </span>
                   <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-amber-300 border border-white/10 tabular-nums">
                     {faceRefPhotos.length}/8
                   </span>
                 </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] font-semibold text-amber-300/95">
-                    4–5 Photos Recommended
-                  </span>
-                  <HowItWorksControls placement="faceswap_reference_photos" compact />
-                </div>
+                <span className="text-[10px] font-semibold text-amber-300/95">
+                  4–5 Photos Recommended
+                </span>
               </div>
 
-              <p className="text-[11px] text-stone-300 px-1 leading-relaxed">
-                एक ही व्यक्ति की 1–8 साफ तस्वीरें दें (Front, Left, Right, 3/4 Angle) — Upload 1–8 clear photos of the same person.
+              <p className="text-[11px] text-stone-400 px-1 leading-relaxed">
+                Upload 1–8 clear photos of the same person (Front, Left, Right, and 3/4 angles).
               </p>
 
               <input
@@ -1555,7 +1567,7 @@ export const TemplateDetailModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => faceSwapMultiInputRef.current?.click()}
-                    className="rounded-xl border-2 border-dashed border-white/25 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-300 hover:text-white transition-colors cursor-pointer bg-white/[0.03]"
+                    className="rounded-xl border-2 border-dashed border-white/25 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-300 hover:text-white transition-colors cursor-pointer bg-[#20242F]/70"
                   >
                     <Plus className="w-5 h-5 mb-0.5 text-amber-300" />
                     <span className="text-[9px] font-bold uppercase">Add Photo</span>
@@ -1575,14 +1587,9 @@ export const TemplateDetailModal: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] text-stone-400 font-medium">
-                    {tpl.aspectRatio} Portrait
-                  </span>
-                  {!hasVideoSlots && (
-                    <HowItWorksControls placement="faceswap_reference_photos" compact />
-                  )}
-                </div>
+                <span className="text-[10px] text-stone-400 font-medium">
+                  {tpl.aspectRatio} Portrait
+                </span>
               </div>
 
               {/* DYNAMIC UPLOAD SLOTS GENERATED FROM CONTRACT */}
@@ -1685,464 +1692,465 @@ export const TemplateDetailModal: React.FC = () => {
             </>
           )}
 
-          {/* VIDEO RESOLUTION & DURATION CONTROLS (IF VIDEO TEMPLATE) */}
-          {tpl.type === 'video' && isHiggsfieldMotionTemplate ? (
-            <div className="p-3 rounded-2xl bg-[#121018] border border-white/10 space-y-2.5">
+          {/* COMPACT SUMMARY & COLLAPSIBLE ADVANCED SETTINGS (Quality, Trim, Wardrobe, Custom Notes, Consent) */}
+          <div className="p-3 rounded-2xl luxury-surface-card space-y-2.5">
+            {tpl.type === 'video' && (
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-white flex items-center gap-1.5">
                   <Play className="w-3.5 h-3.5 text-amber-400" />
                   <span>Clip Duration &amp; Quality</span>
                 </span>
                 <span className="font-mono font-bold text-amber-300">
-                  {trimmedDuration}s ({safeStart}s→{safeEnd}s) · {selectedResolution}
-                  {hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` · ${hfMultiPartQuote.partCount} Parts` : ''}
+                  {isHiggsfieldMotionTemplate
+                    ? `${trimmedDuration}s (${safeStart}s→${safeEnd}s) · ${selectedResolution}${
+                        hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` · ${hfMultiPartQuote.partCount} Parts` : ''
+                      }`
+                    : `${selectedDuration || tpl.durationSeconds || 7}s · ${selectedResolution || tpl.resolutionLabel || '480p'}`}
                 </span>
               </div>
+            )}
 
-              {isLongRange && hfMultiPartQuote && (
-                <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-200 flex items-center justify-between">
-                  <span>
-                    {hfMultiPartQuote.partCount > 1
-                      ? `Multi-Part (${hfMultiPartQuote.partCount} parts: ${multiPartSegments.map((s) => `${s.durationSeconds}s`).join(' + ')})`
-                      : 'Single Continuous ≤ 30s (Standard Genjutsu)'}
-                  </span>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowAdvancedSettings((prev) => !prev)}
-                className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-bold text-stone-200 flex items-center justify-between cursor-pointer transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
-                  <span>Advanced Settings (Resolution, Start/End Trim{isLongRange ? ', Multi-Part' : ''})</span>
+            {isHiggsfieldMotionTemplate && isLongRange && hfMultiPartQuote && (
+              <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-200 flex items-center justify-between">
+                <span>
+                  {hfMultiPartQuote.partCount > 1
+                    ? `Multi-Part (${hfMultiPartQuote.partCount} parts: ${multiPartSegments.map((s) => `${s.durationSeconds}s`).join(' + ')})`
+                    : 'Single Continuous ≤ 30s (Standard Genjutsu)'}
                 </span>
-                {showAdvancedSettings ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
-              </button>
+              </div>
+            )}
 
-              {showAdvancedSettings && (
-                <div className="pt-2 space-y-3 border-t border-white/10">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-stone-300 flex items-center gap-1.5">
-                        <Layers className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Output Quality</span>
-                      </span>
-                      <span className="text-[10px] text-stone-400">480p / 720p Supported</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(['480p', '720p'] as const).map((res) => (
-                        <button
-                          key={res}
-                          type="button"
-                          onClick={() => setSelectedResolution(res)}
-                          className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                            selectedResolution === res
-                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                          }`}
-                        >
-                          {res} {res === '480p' ? '(Economy)' : '(Standard)'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+            <button
+              type="button"
+              onClick={() => setShowAdvancedSettings((prev) => !prev)}
+              aria-expanded={showAdvancedSettings}
+              aria-controls="detail-advanced-settings"
+              className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-[#282C37] text-xs font-bold text-stone-200 flex items-center justify-between cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
+                <span>
+                  Advanced Settings
+                  {tpl.type === 'video' ? ' (Quality, Trim, Custom Notes)' : ' (Custom Notes & Options)'}
+                </span>
+              </span>
+              {showAdvancedSettings ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
+            </button>
 
-                  {/* Start / End Time Trimmer (also works on compatible preset FaceSwap videos!) */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
-                        <span className="font-bold">Start Time</span>
-                        <span className="font-mono text-amber-300">{safeStart}s</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.max(0, clipTotalDuration - 4)}
-                        step={1}
-                        value={safeStart}
-                        onChange={(e) => {
-                          const nextStart = Number(e.target.value);
-                          setStartSeconds(nextStart);
-                          if (endSeconds < nextStart + 4) {
-                            setEndSeconds(Math.min(clipTotalDuration, nextStart + 4));
-                          }
-                        }}
-                        className="w-full accent-[#d4af37] cursor-pointer"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
-                        <span className="font-bold">End Time</span>
-                        <span className="font-mono text-amber-300">{safeEnd}s</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={Math.min(clipTotalDuration, safeStart + 4)}
-                        max={clipTotalDuration}
-                        step={1}
-                        value={safeEnd}
-                        onChange={(e) => setEndSeconds(Math.max(safeStart + 4, Number(e.target.value)))}
-                        className="w-full accent-[#d4af37] cursor-pointer"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[10px] text-stone-400">
-                    <span>Clip Max: {clipTotalDuration}s · Selected: {trimmedDuration}s</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStartSeconds(0);
-                        setEndSeconds(Math.min(7, clipTotalDuration));
-                      }}
-                      className="text-amber-300 hover:underline font-bold cursor-pointer"
-                    >
-                      Reset 7s
-                    </button>
-                  </div>
-
-                  {isLongRange && (
-                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => setLongVideoPreference('auto_multipart')}
-                        className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer ${
-                          longVideoPreference === 'auto_multipart' || !canUseSingleContinuous
-                            ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
-                            : 'bg-white/5 border-white/10 text-stone-300'
-                        }`}
-                      >
-                        <span className="font-bold block">Auto Multi-Part</span>
-                        <span className="text-[10px] text-stone-400">Cheaper 15s chunks</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canUseSingleContinuous}
-                        onClick={() => canUseSingleContinuous && setLongVideoPreference('single_continuous')}
-                        className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer disabled:opacity-40 ${
-                          longVideoPreference === 'single_continuous' && canUseSingleContinuous
-                            ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
-                            : 'bg-white/5 border-white/10 text-stone-300'
-                        }`}
-                      >
-                        <span className="font-bold block">Single Continuous ≤30s</span>
-                        <span className="text-[10px] text-stone-400">
-                          {canUseSingleContinuous ? 'Standard Genjutsu' : 'Unavailable >30s'}
+            {showAdvancedSettings && (
+              <div id="detail-advanced-settings" className="pt-2.5 space-y-3 border-t border-white/10">
+                {/* Video Quality & Trimmers */}
+                {tpl.type === 'video' && isHiggsfieldMotionTemplate ? (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-stone-300 flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Output Quality</span>
                         </span>
-                      </button>
+                        <span className="text-[10px] text-stone-400">480p / 720p Supported</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(['480p', '720p'] as const).map((res) => (
+                          <button
+                            key={res}
+                            type="button"
+                            onClick={() => setSelectedResolution(res)}
+                            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              selectedResolution === res
+                                ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
+                                : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                            }`}
+                          >
+                            {res} {res === '480p' ? '(Economy)' : '(Standard)'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  )}
-                </div>
-              )}
 
-              {isQuotePending && isVerifiedAdminUser && (
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                  <span>⚡ Admin notice: Provider quote or model tariff needs check ({customerQuote.status}).</span>
-                </div>
-              )}
-            </div>
-          ) : tpl.type === 'video' && (
-            <div className="p-3 rounded-2xl bg-[#121018] border border-white/10 space-y-3">
-              {/* Quality / Resolution Selection */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Output Quality</span>
-                  </span>
-                  <span className="text-[10px] text-stone-400">Supported by {tpl.model || 'Flash'}</span>
-                </div>
-                <div className="flex gap-2">
-                  {supportedResolutions.length > 0 ? (
-                    supportedResolutions.map((res) => (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
+                          <span className="font-bold">Start Time</span>
+                          <span className="font-mono text-amber-300">{safeStart}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(0, clipTotalDuration - 4)}
+                          step={1}
+                          value={safeStart}
+                          onChange={(e) => {
+                            const nextStart = Number(e.target.value);
+                            setStartSeconds(nextStart);
+                            if (endSeconds < nextStart + 4) {
+                              setEndSeconds(Math.min(clipTotalDuration, nextStart + 4));
+                            }
+                          }}
+                          className="w-full accent-[#d4af37] cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between text-[11px] text-stone-300 mb-1">
+                          <span className="font-bold">End Time</span>
+                          <span className="font-mono text-amber-300">{safeEnd}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={Math.min(clipTotalDuration, safeStart + 4)}
+                          max={clipTotalDuration}
+                          step={1}
+                          value={safeEnd}
+                          onChange={(e) => setEndSeconds(Math.max(safeStart + 4, Number(e.target.value)))}
+                          className="w-full accent-[#d4af37] cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] text-stone-400">
+                      <span>Clip Max: {clipTotalDuration}s · Selected: {trimmedDuration}s (Min 4s)</span>
                       <button
-                        key={res}
-                        type="button"
-                        onClick={() => setSelectedResolution(res)}
-                        className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                          selectedResolution === res
-                            ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                            : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                        }`}
-                      >
-                        {res}
-                        {res === '480p' && ' (Economy)'}
-                        {res === '720p' && ' (Standard)'}
-                        {res === '1080p' && ' (Ultra)'}
-                      </button>
-                    ))
-                  ) : (
-                    <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
-                      {isVerifiedAdminUser ? 'Resolution check required (Admin)' : `${tpl.resolutionLabel || '480p'} Standard`}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Output Duration Options */}
-              <div className="space-y-1.5 pt-2 border-t border-white/10">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Play className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Output Duration</span>
-                  </span>
-                  <span className="text-[10px] text-stone-400">Credits scale proportionally</span>
-                </div>
-                <div className="flex gap-2">
-                  {isSmartTemplate ? (
-                    [5, 8].map((dur) => (
-                      <button
-                        key={dur}
-                        type="button"
-                        onClick={() => setSelectedDuration(dur)}
-                        className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                          selectedDuration === dur
-                            ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                            : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                        }`}
-                      >
-                        {dur}s
-                      </button>
-                    ))
-                  ) : (modelEntry && modelEntry.minDurationSeconds !== undefined && modelEntry.maxDurationSeconds !== undefined) ? (
-                    Array.from(
-                      new Set(
-                        [
-                          modelEntry.minDurationSeconds,
-                          modelEntry.appDefaultDurationSeconds,
-                          modelEntry.maxDurationSeconds
-                        ].filter((v): v is number => typeof v === 'number' && v > 0)
-                      )
-                    )
-                      .sort((a, b) => a - b)
-                      .map((dur) => (
-                        <button
-                          key={dur}
-                          type="button"
-                          onClick={() => setSelectedDuration(dur)}
-                          className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                            selectedDuration === dur
-                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                          }`}
-                        >
-                          {dur}s
-                        </button>
-                      ))
-                  ) : (
-                    <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
-                      {tpl.durationSeconds || 7}s Standard Output
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Admin Diagnostic Warning Banner (never shown as Pending to customers) */}
-              {isQuotePending && isVerifiedAdminUser && (
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                  <span>⚡ Admin notice: Provider quote or model tariff needs check ({customerQuote.status}).</span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* WARDROBE SOURCE SELECTOR (कपड़े किससे लेने हैं?) */}
-          {tpl.allowWardrobeChoice && (
-            <div className="p-3 rounded-2xl bg-[#121018] border border-white/10 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>कपड़े किससे लेने हैं? (Wardrobe Source)</span>
-                </span>
-                <span className="text-[10px] text-amber-300 font-medium">वस्त्र विकल्प</span>
-              </div>
-
-              {(tpl.category === 'Couple' || Boolean((tpl as any).isCouple)) ? (
-                <div className="space-y-2.5">
-                  {/* Person A */}
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-bold text-stone-300">Person A (आपकी Photo) के कपड़े:</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['AUTO', 'CUSTOMER_PHOTO', 'TEMPLATE_VIDEO'] as const).map((mode) => (
-                        <button
-                          key={'a_' + mode}
-                          type="button"
-                          onClick={() => setWardrobeSourceA(mode)}
-                          className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
-                            wardrobeSourceA === mode
-                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                          }`}
-                        >
-                          {mode === 'AUTO' ? 'Auto' : mode === 'CUSTOMER_PHOTO' ? 'मेरी Photo' : 'Template'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {/* Person B */}
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-bold text-stone-300">Person B (Partner Photo) के कपड़े:</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['AUTO', 'CUSTOMER_PHOTO', 'TEMPLATE_VIDEO'] as const).map((mode) => (
-                        <button
-                          key={'b_' + mode}
-                          type="button"
-                          onClick={() => setWardrobeSourceB(mode)}
-                          className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
-                            wardrobeSourceB === mode
-                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                          }`}
-                        >
-                          {mode === 'AUTO' ? 'Auto' : mode === 'CUSTOMER_PHOTO' ? 'Partner Photo' : 'Template'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setWardrobeSource('AUTO')}
-                    className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
-                      wardrobeSource === 'AUTO'
-                        ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                        : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                    }`}
-                  >
-                    <span>Auto (अनुशंसित)</span>
-                    <span className="text-[9px] opacity-80">AI Best Match</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWardrobeSource('CUSTOMER_PHOTO')}
-                    className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
-                      wardrobeSource === 'CUSTOMER_PHOTO'
-                        ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                        : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                    }`}
-                  >
-                    <span>मेरी Photo</span>
-                    <span className="text-[9px] opacity-80">Keep Clothes</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWardrobeSource('TEMPLATE_VIDEO')}
-                    className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
-                      wardrobeSource === 'TEMPLATE_VIDEO'
-                        ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                        : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
-                    }`}
-                  >
-                    <span>Template Video</span>
-                    <span className="text-[9px] opacity-80">Template Style</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* CUSTOMIZE YOUR RESULT (OPTIONAL, BILINGUAL CHIPS + MAX 300 CHARACTERS) */}
-          {(() => {
-            const isSmartCanvasCustom = isSmartCanvasCustomization(tpl);
-            return (
-              <div className="space-y-2.5 p-3.5 rounded-2xl luxury-surface-card">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="custom-instructions-input" className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>
-                      {isSmartCanvasCustom ? 'Customize Frame Caption (Optional)' : 'Customize Your Result (Optional)'}
-                    </span>
-                  </label>
-                  <span
-                    className={`text-[10px] font-mono tabular-nums font-semibold ${
-                      customPrompt.length >= 280 ? 'text-amber-400' : 'text-stone-400'
-                    }`}
-                  >
-                    {customPrompt.length}/300
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Bilingual customization suggestions">
-                  {getBilingualCustomizationChips(tpl, 'pre_gen').map((chip) => {
-                    const isSelected = customPrompt.toLowerCase().includes(chip.promptDirective.toLowerCase());
-                    return (
-                      <button
-                        key={chip.id}
                         type="button"
                         onClick={() => {
-                          setCustomPrompt((prev) => {
-                            const cleanPrev = prev.trim();
-                            if (cleanPrev.toLowerCase().includes(chip.promptDirective.toLowerCase())) {
-                              return prev;
-                            }
-                            const separator = isSmartCanvasCustom ? ' · ' : '; ';
-                            const next = cleanPrev ? `${cleanPrev}${separator}${chip.promptDirective}` : chip.promptDirective;
-                            return next.slice(0, 300);
-                          });
+                          setStartSeconds(0);
+                          setEndSeconds(Math.min(7, clipTotalDuration));
                         }}
-                        className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
-                          isSelected
-                            ? 'luxury-irid-thin-selected text-amber-100'
-                            : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
-                        }`}
+                        className="text-amber-300 hover:underline font-bold cursor-pointer"
                       >
-                        <span className="text-[11px] font-semibold leading-tight">{chip.labelEn}</span>
-                        <span className="text-[10px] text-stone-400 leading-tight">{chip.labelHi}</span>
+                        Reset 7s
                       </button>
-                    );
-                  })}
-                </div>
+                    </div>
 
-                <textarea
-                  id="custom-instructions-input"
-                  value={customPrompt}
-                  onChange={(e) => setCustomPrompt(e.target.value.slice(0, 300))}
-                  maxLength={300}
-                  rows={2}
-                  placeholder={
-                    isSmartCanvasCustom
-                      ? 'Optional: Write a short caption, date note, or greeting for this frame...'
-                      : 'Optional: e.g. Remove sunglasses, navy suit, or leave blank for exact template style...'
-                  }
-                  className="w-full px-3 py-2 rounded-xl luxury-input-focus text-xs text-white placeholder-stone-500 resize-none"
-                />
-                <p className="text-[10px] text-stone-400 leading-tight">
-                  {isSmartCanvasCustom
-                    ? 'Caption text is placed directly on the rendered frame. Leave blank for the template’s default caption.'
-                    : 'Leave blank to preserve the template’s default sunglasses, clothing, jewelry, and styling automatically.'}
-                </p>
+                    {isLongRange && (
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setLongVideoPreference('auto_multipart')}
+                          className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer ${
+                            longVideoPreference === 'auto_multipart' || !canUseSingleContinuous
+                              ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
+                              : 'bg-white/5 border-white/10 text-stone-300'
+                          }`}
+                        >
+                          <span className="font-bold block">Auto Multi-Part</span>
+                          <span className="text-[10px] text-stone-400">Cheaper 15s chunks</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canUseSingleContinuous}
+                          onClick={() => canUseSingleContinuous && setLongVideoPreference('single_continuous')}
+                          className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer disabled:opacity-40 ${
+                            longVideoPreference === 'single_continuous' && canUseSingleContinuous
+                              ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
+                              : 'bg-white/5 border-white/10 text-stone-300'
+                          }`}
+                        >
+                          <span className="font-bold block">Single Continuous ≤30s</span>
+                          <span className="text-[10px] text-stone-400">
+                            {canUseSingleContinuous ? 'Standard Genjutsu' : 'Unavailable >30s'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : tpl.type === 'video' ? (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Output Quality</span>
+                        </span>
+                        <span className="text-[10px] text-stone-400">Supported by {tpl.model || 'Flash'}</span>
+                      </div>
+                      <div className="flex gap-2">
+                        {supportedResolutions.length > 0 ? (
+                          supportedResolutions.map((res) => (
+                            <button
+                              key={res}
+                              type="button"
+                              onClick={() => setSelectedResolution(res)}
+                              className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                selectedResolution === res
+                                  ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
+                                  : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                              }`}
+                            >
+                              {res}
+                              {res === '480p' && ' (Economy)'}
+                              {res === '720p' && ' (Standard)'}
+                              {res === '1080p' && ' (Ultra)'}
+                            </button>
+                          ))
+                        ) : (
+                          <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
+                            {isVerifiedAdminUser ? 'Resolution check required (Admin)' : `${tpl.resolutionLabel || '480p'} Standard`}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-white/10">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <Play className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Output Duration</span>
+                        </span>
+                        <span className="text-[10px] text-stone-400">Credits scale proportionally</span>
+                      </div>
+                      <div className="flex gap-2">
+                        {isSmartTemplate ? (
+                          [5, 8].map((dur) => (
+                            <button
+                              key={dur}
+                              type="button"
+                              onClick={() => setSelectedDuration(dur)}
+                              className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                selectedDuration === dur
+                                  ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
+                                  : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                              }`}
+                            >
+                              {dur}s
+                            </button>
+                          ))
+                        ) : (modelEntry && modelEntry.minDurationSeconds !== undefined && modelEntry.maxDurationSeconds !== undefined) ? (
+                          Array.from(
+                            new Set(
+                              [
+                                modelEntry.minDurationSeconds,
+                                modelEntry.appDefaultDurationSeconds,
+                                modelEntry.maxDurationSeconds
+                              ].filter((v): v is number => typeof v === 'number' && v > 0)
+                            )
+                          )
+                            .sort((a, b) => a - b)
+                            .map((dur) => (
+                              <button
+                                key={dur}
+                                type="button"
+                                onClick={() => setSelectedDuration(dur)}
+                                className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                  selectedDuration === dur
+                                    ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
+                                    : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                }`}
+                              >
+                                {dur}s
+                              </button>
+                            ))
+                        ) : (
+                          <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
+                            {tpl.durationSeconds || 7}s Standard Output
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+
+                {/* Wardrobe Source Selector (Simple English UI) */}
+                {tpl.allowWardrobeChoice && (
+                  <div className="pt-2 border-t border-white/10 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Wardrobe Source</span>
+                      </span>
+                      <span className="text-[10px] text-amber-300 font-medium">Outfit Option</span>
+                    </div>
+
+                    {(tpl.category === 'Couple' || Boolean((tpl as any).isCouple)) ? (
+                      <div className="space-y-2">
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold text-stone-300">Person A Outfit:</span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(['AUTO', 'CUSTOMER_PHOTO', 'TEMPLATE_VIDEO'] as const).map((mode) => (
+                              <button
+                                key={'a_' + mode}
+                                type="button"
+                                onClick={() => setWardrobeSourceA(mode)}
+                                className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                                  wardrobeSourceA === mode
+                                    ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
+                                    : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                }`}
+                              >
+                                {mode === 'AUTO' ? 'Auto' : mode === 'CUSTOMER_PHOTO' ? 'My Photo' : 'Template'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold text-stone-300">Person B Outfit:</span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(['AUTO', 'CUSTOMER_PHOTO', 'TEMPLATE_VIDEO'] as const).map((mode) => (
+                              <button
+                                key={'b_' + mode}
+                                type="button"
+                                onClick={() => setWardrobeSourceB(mode)}
+                                className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                                  wardrobeSourceB === mode
+                                    ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
+                                    : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                }`}
+                              >
+                                {mode === 'AUTO' ? 'Auto' : mode === 'CUSTOMER_PHOTO' ? 'Partner Photo' : 'Template'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setWardrobeSource('AUTO')}
+                          className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
+                            wardrobeSource === 'AUTO'
+                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
+                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                          }`}
+                        >
+                          <span>Auto</span>
+                          <span className="text-[9px] opacity-80">Recommended</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWardrobeSource('CUSTOMER_PHOTO')}
+                          className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
+                            wardrobeSource === 'CUSTOMER_PHOTO'
+                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
+                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                          }`}
+                        >
+                          <span>My Photo</span>
+                          <span className="text-[9px] opacity-80">Keep Clothes</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWardrobeSource('TEMPLATE_VIDEO')}
+                          className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
+                            wardrobeSource === 'TEMPLATE_VIDEO'
+                              ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
+                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                          }`}
+                        >
+                          <span>Template</span>
+                          <span className="text-[9px] opacity-80">Template Style</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Customize Your Result (Optional) */}
+                {(() => {
+                  const isSmartCanvasCustom = isSmartCanvasCustomization(tpl);
+                  return (
+                    <div className="pt-2 border-t border-white/10 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="custom-instructions-input" className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                          <span>
+                            {isSmartCanvasCustom ? 'Customize Frame Caption (Optional)' : 'Customize Your Result (Optional)'}
+                          </span>
+                        </label>
+                        <span
+                          className={`text-[10px] font-mono tabular-nums font-semibold ${
+                            customPrompt.length >= 280 ? 'text-amber-400' : 'text-stone-400'
+                          }`}
+                        >
+                          {customPrompt.length}/300
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Customization suggestions">
+                        {getBilingualCustomizationChips(tpl, 'pre_gen').map((chip) => {
+                          const isSelected = customPrompt.toLowerCase().includes(chip.promptDirective.toLowerCase());
+                          return (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              onClick={() => {
+                                setCustomPrompt((prev) => {
+                                  const cleanPrev = prev.trim();
+                                  if (cleanPrev.toLowerCase().includes(chip.promptDirective.toLowerCase())) {
+                                    return prev;
+                                  }
+                                  const separator = isSmartCanvasCustom ? ' · ' : '; ';
+                                  const next = cleanPrev ? `${cleanPrev}${separator}${chip.promptDirective}` : chip.promptDirective;
+                                  return next.slice(0, 300);
+                                });
+                              }}
+                              className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
+                                isSelected
+                                  ? 'luxury-irid-thin-selected text-amber-100'
+                                  : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
+                              }`}
+                            >
+                              <span className="text-[11px] font-semibold leading-tight">{chip.labelEn}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <textarea
+                        id="custom-instructions-input"
+                        value={customPrompt}
+                        onChange={(e) => setCustomPrompt(e.target.value.slice(0, 300))}
+                        maxLength={300}
+                        rows={2}
+                        placeholder={
+                          isSmartCanvasCustom
+                            ? 'Optional: Write a short caption, date note, or greeting for this frame...'
+                            : 'Optional: e.g. Remove sunglasses, navy suit, or leave blank for exact template style...'
+                        }
+                        className="w-full px-3 py-2 rounded-xl luxury-input-focus text-xs text-white placeholder-stone-500 resize-none"
+                      />
+                    </div>
+                  );
+                })()}
+
+                {/* Required Consent Checkbox inside Advanced Settings */}
+                {requiresLikenessConsent && (
+                  <div
+                    ref={consentSectionRef}
+                    className={`p-3 rounded-xl bg-[#12151D] border transition-all ${
+                      highlightConsent
+                        ? 'border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
+                        : 'border-[#282C37]'
+                    }`}
+                  >
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={likenessConsentAccepted}
+                        onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
+                      />
+                      <div className="space-y-0.5 text-xs">
+                        <span className="font-bold text-white flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
+                          <span>Required Consent *</span>
+                        </span>
+                        <p className="text-[11px] text-stone-300 leading-relaxed">
+                          I confirm I own or have explicit permission for all uploaded photos and likenesses.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                )}
               </div>
-            );
-          })()}
+            )}
 
-          {/* REQUIRED LIKENESS CONSENT (FaceSwap / Higgsfield Motion Transfer) */}
-          {requiresLikenessConsent && (
-            <div className="p-3.5 rounded-2xl luxury-surface-card">
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={likenessConsentAccepted}
-                  onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
-                />
-                <div className="space-y-0.5 text-xs">
-                  <span className="font-bold text-white flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
-                    <span>Likeness Consent (आवश्यक अनुमति) *</span>
-                  </span>
-                  <p className="text-[10.5px] text-stone-300 leading-relaxed">
-                    मैं पुष्टि करता/करती हूँ कि अपलोड की गई फोटो मेरी अपनी है या मुझे इसके AI FaceSwap उपयोग की अनुमति है। I confirm I have consent for all uploaded likenesses.
-                  </p>
-                </div>
-              </label>
-            </div>
-          )}
+            {isQuotePending && isVerifiedAdminUser && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <span>⚡ Admin notice: Provider quote or model tariff needs check ({customerQuote.status}).</span>
+              </div>
+            )}
+          </div>
 
           {/* SAFE DIAGNOSTIC ERROR DISPLAY WITH COPY DETAILS */}
           {uploadError && (
@@ -2258,7 +2266,7 @@ export const TemplateDetailModal: React.FC = () => {
 
         {/* 5. SECONDARY CREATE OWN CTA FOR FACE SWAP TEMPLATES ONLY */}
         {tpl.isFaceSwap && (
-          <section className="pt-3 border-t border-white/10 space-y-2.5">
+          <section className="pt-3 border-t border-white/10">
             <button
               type="button"
               onClick={handleOpenCreateOwnStudio}
@@ -2269,33 +2277,26 @@ export const TemplateDetailModal: React.FC = () => {
                 <div>
                   <span className="block">Create Own (Upload Your Video)</span>
                   <span className="block text-[10px] text-stone-400 font-normal">
-                    अपना खुद का वीडियो अपलोड करके Face Swap बनाने के लिए Studio खोलें
+                    Open Studio to upload your own MP4 or MOV reel
                   </span>
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
             </button>
-
-            <div className="flex items-center justify-between gap-2 flex-wrap px-1">
-              <span className="text-[11px] text-stone-400">
-                Create Own Tutorial Guide
-              </span>
-              <HowItWorksControls placement="faceswap_create_own" compact />
-            </div>
           </section>
         )}
       </main>
 
       {/* 5. STICKY BOTTOM GENERATION CTA */}
-      <footer className="fixed bottom-0 inset-x-0 z-40 p-3.5 bg-gradient-to-t from-[#070609] via-[#070609]/95 to-transparent backdrop-blur-xl border-t border-white/10">
+      <footer className="fixed bottom-0 inset-x-0 z-40 p-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
         <div className="max-w-md mx-auto space-y-1.5">
           {(isCustomerPaused || isTemplateBlockedForCustomer) && (
             <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="leading-snug">
                 {isCustomerPaused
-                  ? (generationGate.reason || 'Generation temporarily paused for maintenance · कोई क्रेडिट नहीं कटेगा।')
-                  : 'This template is temporarily unavailable · कोई क्रेडिट नहीं कटेगा।'}
+                  ? (generationGate.reason || 'Generation paused for maintenance. No credits deducted.')
+                  : 'This template is temporarily unavailable. No credits deducted.'}
               </span>
             </div>
           )}
@@ -2310,86 +2311,99 @@ export const TemplateDetailModal: React.FC = () => {
               !isQuotePending &&
               liveCreditCost > 0;
             return (
-              <button
-                onClick={() => handleGenerateClick()}
-                disabled={
-                  isGenerating ||
-                  isCustomerPaused ||
-                  isTemplateBlockedForCustomer ||
-                  !isReadyForSubmit ||
-                  (requiresLikenessConsent && !likenessConsentAccepted) ||
-                  isQuotePending ||
-                  liveCreditCost <= 0
-                }
-                className={`w-full min-h-[44px] py-3.5 sm:py-4 px-5 sm:px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl ${
-                  isCtaReady
-                    ? 'luxury-cta-primary cursor-pointer'
-                    : 'luxury-cta-disabled cursor-not-allowed'
-                }`}
-              >
-                <span className="luxury-sheen" aria-hidden="true" />
-                <div className="relative z-[1] flex items-center gap-2 min-w-0">
-                  {isGenerating ? (
-                    <>
-                      <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
-                      <span className="truncate">Generating AI Result...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-5 h-5 fill-current shrink-0" />
-                      <span className="truncate text-sm sm:text-base">
-                        {isCustomerPaused
-                          ? 'Generation Temporarily Paused'
-                          : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
-                          ? (isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable')
-                          : isSinglePersonFaceSwap
-                          ? (!isReadyForSubmit
-                              ? 'Add Face Photos (4–5 Recommended)'
-                              : requiresLikenessConsent && !likenessConsentAccepted
-                              ? 'Confirm Likeness Consent'
-                              : 'Swap Face Now')
-                          : tpl.isFaceSwap
-                          ? (!isAllInputsReady
-                              ? 'Upload Couple Photos to Continue'
-                              : requiresLikenessConsent && !likenessConsentAccepted
-                              ? 'Confirm Likeness Consent'
-                              : 'Swap Face Now')
-                          : isAllInputsReady
-                          ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
-                          : (tpl.category === 'Couple'
-                              ? (filledSlotsCount === 0 ? 'Upload 2 Photos to Continue' : 'Upload Partner Photo to Continue')
-                              : `Add ${totalSlots - filledSlotsCount} More ${hasVideoSlots ? 'Video' : 'Photo'}`)}
-                      </span>
-                    </>
-                  )}
-                </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleGenerateClick()}
+                  disabled={
+                    isGenerating ||
+                    isCustomerPaused ||
+                    isTemplateBlockedForCustomer ||
+                    !isReadyForSubmit ||
+                    (requiresLikenessConsent && !likenessConsentAccepted) ||
+                    isQuotePending ||
+                    liveCreditCost <= 0
+                  }
+                  className={`flex-1 min-h-[44px] py-3.5 sm:py-4 px-4 sm:px-5 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl ${
+                    isCtaReady
+                      ? 'luxury-cta-primary cursor-pointer'
+                      : 'luxury-cta-disabled cursor-not-allowed'
+                  }`}
+                >
+                  <span className="luxury-sheen" aria-hidden="true" />
+                  <div className="relative z-[1] flex items-center gap-2 min-w-0">
+                    {isGenerating ? (
+                      <>
+                        <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
+                        <span className="truncate">Generating AI Result...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-5 h-5 fill-current shrink-0" />
+                        <span className="truncate text-sm sm:text-base">
+                          {isCustomerPaused
+                            ? 'Generation Paused'
+                            : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
+                            ? (isVerifiedAdminUser ? 'Verification Pending' : 'Temporarily Unavailable')
+                            : isSinglePersonFaceSwap
+                            ? (!isReadyForSubmit
+                                ? 'Add Face Photos (4–5 Recommended)'
+                                : requiresLikenessConsent && !likenessConsentAccepted
+                                ? 'Confirm Consent to Generate'
+                                : 'Swap Face Now')
+                            : tpl.isFaceSwap
+                            ? (!isAllInputsReady
+                                ? 'Upload Couple Photos to Continue'
+                                : requiresLikenessConsent && !likenessConsentAccepted
+                                ? 'Confirm Consent to Generate'
+                                : 'Swap Face Now')
+                            : isAllInputsReady
+                            ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
+                            : (tpl.category === 'Couple'
+                                ? (filledSlotsCount === 0 ? 'Upload 2 Photos to Continue' : 'Upload Partner Photo to Continue')
+                                : `Add ${totalSlots - filledSlotsCount} More ${hasVideoSlots ? 'Video' : 'Photo'}`)}
+                        </span>
+                      </>
+                    )}
+                  </div>
 
-                <div className="relative z-[1] flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/55 text-[#f5d77f] border border-[#d4af37]/45 text-xs font-black tabular-nums shrink-0">
-                  <span>
-                    {isVerifiedAdminUser
-                      ? '0 Credits (Admin)'
-                      : (liveCreditCost > 0 ? `${liveCreditCost} Credits` : `${tpl.creditCost || 0} Credits`)}
-                  </span>
-                </div>
-              </button>
+                  <div className="relative z-[1] flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/55 text-[#f5d77f] border border-[#d4af37]/45 text-xs font-black tabular-nums shrink-0">
+                    <span>
+                      {isVerifiedAdminUser
+                        ? '0 Credits (Admin)'
+                        : (liveCreditCost > 0 ? `${liveCreditCost} Credits` : `${tpl.creditCost || 0} Credits`)}
+                    </span>
+                  </div>
+                </button>
+              </div>
             );
           })()}
 
-          <p className="text-[10.5px] text-center text-stone-400">
-            {isCustomerPaused
-              ? 'Templates browsing & My Creations downloads remain fully active.'
-              : customerQuote.status === 'FX_EXPIRED' && liveFxStatus && !liveFxStatus.isFresh
-              ? 'Live USD/INR exchange rate refreshing. Please retry in a moment.'
-              : customerQuote.status === 'EVALUATION_ONLY'
-              ? 'Evaluation model is currently reserved for Studio testing.'
-              : isQuotePending || liveCreditCost <= 0
-              ? 'This template is temporarily unavailable right now.'
-              : requiresLikenessConsent && !likenessConsentAccepted
-              ? 'Please accept the Likeness Consent checkbox above before generating.'
-              : !hasCredits
-              ? `Requires ${liveCreditCost} credits (Your Balance: ${userBalance})`
-              : 'Server-guaranteed generation with 100% exact refund on failure'}
-          </p>
+          <div className="flex items-center justify-center gap-2 flex-wrap text-[10.5px] text-center text-stone-400">
+            <span>
+              {isCustomerPaused
+                ? 'Templates browsing & My Creations downloads remain active.'
+                : customerQuote.status === 'FX_EXPIRED' && liveFxStatus && !liveFxStatus.isFresh
+                ? 'Exchange rate refreshing. Please retry in a moment.'
+                : customerQuote.status === 'EVALUATION_ONLY'
+                ? 'Evaluation model reserved for Studio testing.'
+                : isQuotePending || liveCreditCost <= 0
+                ? 'This template is temporarily unavailable right now.'
+                : requiresLikenessConsent && !likenessConsentAccepted
+                ? 'Consent required in Advanced Settings before generating.'
+                : !hasCredits
+                ? `Requires ${liveCreditCost} credits (Balance: ${userBalance})`
+                : '100% credit refund if generation fails'}
+            </span>
+            {requiresLikenessConsent && !likenessConsentAccepted && (
+              <button
+                type="button"
+                onClick={handleReviewPermissions}
+                className="text-[11px] font-bold text-[#f5d77f] hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+              >
+                Review Permissions
+              </button>
+            )}
+          </div>
         </div>
       </footer>
 

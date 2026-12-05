@@ -500,19 +500,19 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <HowItWorksControls placement="faceswap_studio" compact />
+            <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 shrink-0 overflow-x-auto no-scrollbar">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={handleOpenFaceSwap}
-                className="min-h-[44px] py-2 px-4 luxury-cta-primary rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                className="min-h-[44px] py-2 px-3 sm:px-4 luxury-cta-primary rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="luxury-sheen" aria-hidden="true" />
                 <Wand2 className="w-3.5 h-3.5 text-[#f5d77f] relative z-[1]" />
                 <span className="relative z-[1]">Try Face Swap</span>
                 <ArrowRight className="w-3.5 h-3.5 relative z-[1]" />
               </motion.button>
+              <HowItWorksControls placement="faceswap_studio" compact nowrap />
             </div>
           </div>
 

@@ -200,17 +200,20 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
             mediaPlaybackCoordinator.releasePlay(playerId);
             onPlayStateChange?.(false);
           }}
-          onWaiting={() => {
+          onWaiting={(e) => {
+            if (!autoPlay || networkProfile.saveData || e.currentTarget.paused) return;
             if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+            const videoTarget = e.currentTarget;
             waitingTimerRef.current = setTimeout(() => {
+              if (!videoTarget || videoTarget.paused || videoTarget.readyState >= 3) return;
               reportMediaPlaybackIssue({
                 vector: 'MEDIA_SLOW_BUFFERING',
-                message: `Slow media buffering (>4s stall) in ${errorStage}`,
+                message: `Slow media buffering (>6s stall) in ${errorStage}`,
                 templateId,
                 errorStage,
                 endpoint: effectiveSrc
               });
-            }, 4000);
+            }, 6500);
           }}
           onPlaying={() => {
             if (waitingTimerRef.current) {

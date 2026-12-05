@@ -528,14 +528,15 @@ export class VideoTrimmerService {
    * Normalizes future administrative video uploads (e.g. HEVC/H.265 -> H.264 yuv420p +faststart)
    * so browsers/Android WebViews can decode previews reliably without touching existing R2 assets.
    */
-  async normalizeVideoBufferForBrowser(inputBuffer: Buffer): Promise<VideoNormalizationResult> {
-    const srcPath = path.join(TEMP_DIR, `norm_src_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`);
+  async normalizeVideoBufferForBrowser(inputBuffer: Buffer, sourceExt: string = '.mp4'): Promise<VideoNormalizationResult> {
+    const cleanExt = sourceExt && sourceExt.startsWith('.') ? sourceExt.replace(/[^a-zA-Z0-9.]/g, '') : '.mp4';
+    const srcPath = path.join(TEMP_DIR, `norm_src_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${cleanExt}`);
     const outPath = path.join(TEMP_DIR, `norm_out_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`);
     try {
       fs.writeFileSync(srcPath, inputBuffer);
       const { codec, pixFmt } = await this.probeVideoCodec(srcPath);
       const isBrowserStandardH264 = codec === 'h264' && pixFmt === 'yuv420p';
-      if (isBrowserStandardH264) {
+      if (isBrowserStandardH264 && cleanExt === '.mp4') {
         return { buffer: inputBuffer, transcoded: false, originalCodec: codec };
       }
       await execAsync(

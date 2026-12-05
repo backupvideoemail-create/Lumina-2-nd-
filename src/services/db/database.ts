@@ -63,6 +63,30 @@ export const CANONICAL_PROJECT_NUMBER = '855598524398';
 export const CANONICAL_PROJECT_NAME = 'AI Prime Studio';
 export const CANONICAL_DATABASE_ID = '(default)';
 
+const isSeedRealVideoRef = (url?: string): boolean => {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:video/')) return true;
+  const base = trimmed.split('?')[0].split('#')[0].toLowerCase();
+  return (
+    base.endsWith('.mp4') ||
+    base.endsWith('.mov') ||
+    base.endsWith('.webm') ||
+    base.endsWith('.m4v') ||
+    base.startsWith('/api/media/vid_')
+  );
+};
+
+const applySeedFaceSwapScene = (s: FaceSwapScene): FaceSwapScene => {
+  const hasRealVideo = isSeedRealVideoRef(s.sourceVideoPreview);
+  return {
+    ...s,
+    isActive: hasRealVideo,
+    status: hasRealVideo ? 'published' : 'draft'
+  };
+};
+
 export class AuthoritativeDatabaseError extends Error {
   public readonly code = 'AUTHORITATIVE_DB_UNAVAILABLE';
   public readonly statusCode = 503;
@@ -1109,6 +1133,7 @@ function normalizeTutorialsByPlacement(
         ...(typeof item.fileId === 'string' && item.fileId ? { fileId: item.fileId } : {}),
         ...(typeof item.durationSeconds === 'number' ? { durationSeconds: item.durationSeconds } : {}),
         ...(typeof item.sizeBytes === 'number' ? { sizeBytes: item.sizeBytes } : {}),
+        ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey ? { idempotencyKey: item.idempotencyKey } : {}),
         updatedAt: typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : new Date().toISOString(),
         ...(typeof item.updatedBy === 'string' && item.updatedBy ? { updatedBy: item.updatedBy } : {})
       });
@@ -1654,7 +1679,7 @@ export class ProductionDatabase {
       if (scenesDoc?.exists && scenesDoc.data()?.scenes) {
         const firestoreScenes: FaceSwapScene[] = scenesDoc.data().scenes;
         const sceneMap = new Map<string, FaceSwapScene>();
-        SEED_FACE_SWAP_SCENES.forEach(s => sceneMap.set(s.id, { ...s, isActive: true, status: 'published' }));
+        SEED_FACE_SWAP_SCENES.forEach(s => sceneMap.set(s.id, applySeedFaceSwapScene(s)));
         (this.db.faceSwapScenes || []).forEach(s => sceneMap.set(s.id, s));
         firestoreScenes.forEach(s => sceneMap.set(s.id, s));
         const syncedScenes = Array.from(sceneMap.values()).map(s => {
@@ -1802,7 +1827,7 @@ export class ProductionDatabase {
       if (scenesDoc.exists && scenesDoc.data()?.scenes) {
         const firestoreScenes: FaceSwapScene[] = scenesDoc.data().scenes;
         const sceneMap = new Map<string, FaceSwapScene>();
-        SEED_FACE_SWAP_SCENES.forEach(s => sceneMap.set(s.id, { ...s, isActive: true, status: 'published' }));
+        SEED_FACE_SWAP_SCENES.forEach(s => sceneMap.set(s.id, applySeedFaceSwapScene(s)));
         (this.db.faceSwapScenes || []).forEach(s => sceneMap.set(s.id, s));
         firestoreScenes.forEach(s => sceneMap.set(s.id, s));
         this.db.faceSwapScenes = Array.from(sceneMap.values()).map(s => {
@@ -1935,7 +1960,7 @@ export class ProductionDatabase {
         parsed.faceSwapDemoVideoUrl = parsed.faceSwapDemoVideoUrl || 'https://assets.mixkit.co/videos/preview/mixkit-girl-dancing-happy-in-a-field-of-yellow-flowers-40277-large.mp4';
         
         const sceneMap = new Map<string, FaceSwapScene>();
-        SEED_FACE_SWAP_SCENES.forEach(s => sceneMap.set(s.id, { ...s, isActive: true, status: 'published' }));
+        SEED_FACE_SWAP_SCENES.forEach(s => sceneMap.set(s.id, applySeedFaceSwapScene(s)));
         (parsed.faceSwapScenes || []).forEach((s: FaceSwapScene) => {
           if (s.id === 'fsv_trending_dance_stage' && s.title === 'Viral Instagram Dance Sequence') {
             s.title = 'Viral Instagram Reels Sequence';
@@ -1982,7 +2007,7 @@ export class ProductionDatabase {
       templates: isIsolatedTestEnv ? [...SEED_TEMPLATES] : [],
       banners: isIsolatedTestEnv ? [...HOME_HERO_BANNERS] : [],
       faceSwapDemoVideoUrl: 'https://assets.mixkit.co/videos/preview/mixkit-girl-dancing-happy-in-a-field-of-yellow-flowers-40277-large.mp4',
-      faceSwapScenes: SEED_FACE_SWAP_SCENES.map(s => ({ ...s, isActive: true, status: 'published' })),
+      faceSwapScenes: SEED_FACE_SWAP_SCENES.map(applySeedFaceSwapScene),
       userLikes: {},
       processedWebhooks: [],
       reports: [],
@@ -4860,23 +4885,43 @@ export class ProductionDatabase {
 
   public async addTutorialItemAuthoritative(
     item: Omit<TutorialVideoItem, 'id' | 'updatedAt'> & { id?: string }
-  ): Promise<{ item: TutorialVideoItem; tutorials: TutorialsByPlacement }> {
+  ): Promise<{ item: TutorialVideoItem; tutorials: TutorialsByPlacement; deduplicated?: boolean }> {
     const current = await this.getTutorialsByPlacementAuthoritative(false);
     const list = [...(current[item.placement] || [])];
+    const cleanTitle = (item.title || 'Tutorial Video').trim().slice(0, 120);
+    const cleanIdem = typeof item.idempotencyKey === 'string' && item.idempotencyKey.trim()
+      ? item.idempotencyKey.trim().slice(0, 120)
+      : undefined;
+
+    // Idempotent retry & duplicate clip reconciliation (Guardrail 1):
+    // If metadata already persisted to Firestore on an earlier attempt whose HTTP response was missed,
+    // return the authoritative existing record without inserting a duplicate clip.
+    const existingMatch = list.find((existing) => {
+      if (cleanIdem && existing.idempotencyKey && existing.idempotencyKey === cleanIdem) return true;
+      if (item.fileId && existing.fileId && existing.fileId === item.fileId) return true;
+      if (item.r2Key && existing.r2Key && existing.r2Key === item.r2Key) return true;
+      if (item.videoUrl && existing.videoUrl === item.videoUrl && existing.title === cleanTitle) return true;
+      return false;
+    });
+    if (existingMatch) {
+      return { item: existingMatch, tutorials: current, deduplicated: true };
+    }
+
     const nextItem: TutorialVideoItem = {
       ...item,
       id: item.id && item.id.trim() ? item.id.trim() : `tut_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-      title: (item.title || 'Tutorial Video').trim().slice(0, 120),
+      title: cleanTitle,
       description: item.description ? item.description.trim().slice(0, 300) : undefined,
       order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : list.length,
       isPublished: Boolean(item.isPublished && item.videoUrl),
+      ...(cleanIdem ? { idempotencyKey: cleanIdem } : {}),
       updatedAt: new Date().toISOString()
     };
     list.push(nextItem);
     list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const nextMap: TutorialsByPlacement = { ...current, [item.placement]: list };
     const saved = await this.persistTutorialsByPlacementMap(nextMap, item.updatedBy);
-    return { item: nextItem, tutorials: saved };
+    return { item: nextItem, tutorials: saved, deduplicated: false };
   }
 
   public async updateTutorialItemAuthoritative(

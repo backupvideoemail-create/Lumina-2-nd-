@@ -293,12 +293,12 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
       transition={{ type: 'spring', stiffness: 400, damping: 25 }}
       onClick={handleCardClick}
       onContextMenu={(e) => e.preventDefault()}
-      className={`group relative rounded-[24px] p-[1.5px] cursor-pointer transition-all duration-300 ${
-        template.isFeatured ? 'luxury-irid-thin' : 'luxury-surface-card'
+      className={`group relative rounded-[24px] p-[1.5px] cursor-pointer transition-all duration-300 luxury-irid-thin ${
+        template.isFeatured ? 'ring-1 ring-[#f5d77f]/35' : 'luxury-surface-card'
       } shadow-[0_16px_36px_-10px_rgba(0,0,0,0.85)] hover:shadow-[0_22px_45px_-8px_rgba(0,0,0,0.95),0_0_20px_rgba(212,175,55,0.25)] select-none protected-media gpu-accelerated ${heightClasses[size]}`}
     >
       {/* Full-Frame Card Chassis */}
-      <div className="relative w-full h-full rounded-[22.5px] overflow-hidden bg-[#16141d] flex flex-col justify-between">
+      <div className="relative w-full h-full rounded-[22.5px] overflow-hidden bg-[#12151D] flex flex-col justify-between">
         
         {/* Loading Media Skeleton / Spinner - Only while loading, removed as soon as loaded */}
         {!isMediaLoaded && !allPostersFailed && (
@@ -398,17 +398,20 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
                 e.currentTarget.play().catch(() => {});
               }
             }}
-            onWaiting={() => {
+            onWaiting={(e) => {
+              if (!shouldPlayActive || networkProfile.saveData || e.currentTarget.paused) return;
               if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+              const videoTarget = e.currentTarget;
               waitingTimerRef.current = setTimeout(() => {
+                if (!videoTarget || videoTarget.paused || videoTarget.readyState >= 3) return;
                 reportMediaPlaybackIssue({
                   vector: 'MEDIA_SLOW_BUFFERING',
-                  message: `Template card slow buffering (${template.id})`,
+                  message: `Template card slow buffering (>6s stall, ${template.id})`,
                   templateId: template.id,
                   errorStage: 'template_card_preview',
                   endpoint: resolvedVideoSrc
                 });
-              }, 4500);
+              }, 6000);
             }}
             onPlaying={() => {
               setIsMediaLoaded(true);

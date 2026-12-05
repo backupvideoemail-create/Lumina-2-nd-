@@ -561,6 +561,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [tutorialTitle, setTutorialTitle] = useState('');
   const [tutorialDescription, setTutorialDescription] = useState('');
   const [tutorialSizeBytes, setTutorialSizeBytes] = useState<number | undefined>(undefined);
+  const [tutorialIdempotencyKey, setTutorialIdempotencyKey] = useState<string>('');
   const [tutorialIsPublished, setTutorialIsPublished] = useState(true);
   const [guideTitleHi, setGuideTitleHi] = useState('');
   const [guideTitleEn, setGuideTitleEn] = useState('');
@@ -898,7 +899,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       setRecipeModel(reg?.modelId || 'hf_mult_motion_control_flash');
       setRecipeWorkflow(reg?.workflow || 'MOTION_TRANSFER');
       setRecipePrompt(DEFAULT_MOTION_TRANSFER_RECIPE_PROMPT);
-      setTplCostUsd(est.estimatedProviderCostUsd ?? 0.95);
+      setTplCostUsd(est.estimatedProviderCostUsd ?? 0);
       setTplDetectedType('video');
       setTplInputType('IMAGE_ONLY');
       setTplResolutionLabel(resLabel);
@@ -919,7 +920,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       setRecipeModel(reg?.modelId || 'hf_mult_replace_object_flash');
       setRecipeWorkflow(reg?.workflow || 'OBJECT_SWAP');
       setRecipePrompt('Seamless AI object/character replacement matching scene lighting, reflections, shadows, and natural depth of field.');
-      setTplCostUsd(est.estimatedProviderCostUsd ?? 0.95);
+      setTplCostUsd(est.estimatedProviderCostUsd ?? 0);
       setTplDetectedType('video');
       setTplInputType('IMAGE_ONLY');
       setTplResolutionLabel(resLabel);
@@ -1234,7 +1235,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplDescription(item.description || `Official ${item.provider} ${item.name}`);
     setTplCategory(item.category || 'Trending');
     setTplAspectRatio(item.aspectRatio || '9:16');
-    setTplCostUsd(item.providerCostUsd || 0.25);
+    setTplCostUsd(
+      item.providerCostUsd ??
+        resolveAuthoritativeTemplatePricing({
+          modelId: item.model,
+          type: item.outputType === 'video' ? 'video' : 'photo',
+          engine: 'AI_GENERATION'
+        }).providerCostUsd
+    );
     setTplDetectedType(item.outputType === 'video' ? 'video' : 'photo');
     setTplInputType(item.inputType || 'IMAGE_OR_VIDEO');
 
@@ -1329,7 +1337,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplIsActive(tpl.isActive !== false);
     setTplBadge(tpl.badge || '');
     setTplTagsInput(tpl.tags ? tpl.tags.join(', ') : '');
-    setTplCostUsd(tpl.providerCostUsd || 0.25);
+    setTplCostUsd(
+      tpl.providerCostUsd ??
+        resolveAuthoritativeTemplatePricing({
+          modelId: tpl.model || tpl.recipe?.model,
+          type: tpl.type,
+          engine: tpl.engine,
+          resolution: tpl.resolutionLabel as any,
+          durationSeconds: tpl.durationSeconds
+        }).providerCostUsd
+    );
     setTplCoverPreview(tpl.coverImage || tpl.sampleResult || tpl.sampleAfter || tpl.cover || '');
     setTplCoverVideoPreview(tpl.coverVideo || (tpl.cover?.endsWith('.mp4') ? tpl.cover : ''));
     setTplMediaPreview(tpl.preview || tpl.sampleResult || tpl.sampleAfter || tpl.cover || '');
@@ -3020,7 +3037,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       };
       if (token) uploadHeaders['Authorization'] = `Bearer ${token}`;
 
-      const uploadUrl = `/api/admin/upload-media?requireR2=true&filename=${encodeURIComponent(
+      const uploadUrl = `/api/admin/upload-media?requireR2=true&purpose=tutorial&allowWebmNormalize=true&filename=${encodeURIComponent(
         `tutorial_${activeTutorialPlacement}`
       )}&mimeType=${encodeURIComponent(file.type || 'video/mp4')}`;
 
@@ -3029,7 +3046,19 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         headers: uploadHeaders,
         body: file
       });
-      const data = await res.json().catch(() => null);
+      const uploadContentType = res.headers.get('content-type') || '';
+      const uploadRawText = await res.text();
+      let data: any = null;
+      try {
+        data = uploadRawText ? JSON.parse(uploadRawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!uploadContentType.includes('application/json') || !data) {
+        throw new Error(
+          `Upload endpoint returned non-JSON response (${uploadContentType || 'unknown'}, HTTP ${res.status}). Check server route / proxy.`
+        );
+      }
       if (!res.ok || !data?.url) {
         const msg =
           data?.error ||
@@ -3040,7 +3069,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       }
 
       setTutorialVideoUrl(data.url);
-      setTutorialSizeBytes(file.size);
+      setTutorialSizeBytes(data.sizeBytes || file.size);
+      setTutorialIdempotencyKey(`tut_idem_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`);
       if (!tutorialTitle.trim()) {
         setTutorialTitle(file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Tutorial Walkthrough');
       }
@@ -3058,16 +3088,22 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const handleAddTutorialVideo = async () => {
     setTutorialError(null);
     if (!tutorialVideoUrl.trim()) {
-      setTutorialError('Please upload a tutorial video (<=25MB MP4/MOV) to Cloudflare R2 first.');
+      setTutorialError('Please upload a tutorial video (<=25MB MP4/MOV/WEBM) to Cloudflare R2 first.');
       return;
     }
     const cleanTitle = tutorialTitle.trim() || 'Tutorial Walkthrough';
+    const idemKey = tutorialIdempotencyKey || `tut_idem_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    if (!tutorialIdempotencyKey) setTutorialIdempotencyKey(idemKey);
+
     setIsSavingTutorial(true);
     try {
       const existingCount = (tutorialsMap?.[activeTutorialPlacement] || []).length;
       const res = await fetch('/api/admin/tutorials', {
         method: 'POST',
-        headers: getAdminHeaders(),
+        headers: {
+          ...getAdminHeaders(),
+          'X-Idempotency-Key': idemKey
+        },
         body: JSON.stringify({
           placement: activeTutorialPlacement,
           title: cleanTitle,
@@ -3075,10 +3111,23 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           videoUrl: tutorialVideoUrl.trim(),
           isPublished: tutorialIsPublished,
           sizeBytes: tutorialSizeBytes,
-          order: existingCount
+          order: existingCount,
+          idempotencyKey: idemKey
         })
       });
-      const data = await res.json().catch(() => null);
+      const contentType = res.headers.get('content-type') || '';
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!contentType.includes('application/json') || !data) {
+        throw new Error(
+          `Tutorial save endpoint returned non-JSON response (${contentType || 'unknown'}, HTTP ${res.status}). Check server deployment / SPA proxy.`
+        );
+      }
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || `Failed to save tutorial clip (HTTP ${res.status})`);
       }
@@ -3087,6 +3136,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       setTutorialTitle('');
       setTutorialDescription('');
       setTutorialSizeBytes(undefined);
+      setTutorialIdempotencyKey('');
       await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
       showNotification(`Tutorial clip added to "${activeTutorialPlacement}"!`);
     } catch (err: any) {
@@ -5839,7 +5889,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                               setTplResolutionLabel(firstModel.appDefaultResolution || (nextType === 'video' ? '720p' : '1080p'));
                                               setTplDurationSeconds(nextType === 'video' ? (firstModel.appDefaultDurationSeconds || 4) : undefined);
                                             }
-                                            setTplCostUsd(firstModel.publishedPerImageUsd ?? 0.25);
+                                            setTplCostUsd(
+                                              firstModel.publishedPerImageUsd ??
+                                                resolveAuthoritativeTemplatePricing({
+                                                  modelId: firstModel.modelId,
+                                                  type: firstModel.templateTypes[0] || 'photo',
+                                                  engine: nextProvider === 'smart_template' ? 'SMART_TEMPLATE' : 'AI_GENERATION'
+                                                }).providerCostUsd
+                                            );
                                           }
                                         }
                                       }}
@@ -6214,7 +6271,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                           type="number"
                           step="0.01"
                           value={tplCostUsd}
-                          onChange={(e) => setTplCostUsd(parseFloat(e.target.value) || 0.25)}
+                          onChange={(e) => setTplCostUsd(Math.max(0, parseFloat(e.target.value) || 0))}
                           className="w-full mt-1.5 px-3 py-2.5 rounded-xl bg-stone-900 border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none"
                         />
                         <span className="text-[10px] text-stone-500 mt-1 block">Dynamic +40% rule will apply</span>
