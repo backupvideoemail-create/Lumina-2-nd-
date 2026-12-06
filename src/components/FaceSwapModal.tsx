@@ -95,6 +95,9 @@ export const FaceSwapModal: React.FC = () => {
   const [quoteModelUsed, setQuoteModelUsed] = useState<string>('hf_mult_motion_control_flash');
   const [isCalculating, setIsCalculating] = useState<boolean>(false);
   const [fxUnavailableMessage, setFxUnavailableMessage] = useState<string | null>(null);
+  // Raw server/technical reason (never shown as the main message). Shown only inside a small
+  // "Technical details" fold-out so the Owner / Manager can copy it when reporting a problem.
+  const [fxTechDetail, setFxTechDetail] = useState<string | null>(null);
 
   // Price-Increase Confirmation State (409 flow)
   const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | null>(null);
@@ -175,6 +178,7 @@ export const FaceSwapModal: React.FC = () => {
     const fetchCost = async () => {
       setIsCalculating(true);
       setFxUnavailableMessage(null);
+      setFxTechDetail(null);
       try {
         const effectiveLongPref =
           isLongRange && longVideoPreference === 'single_continuous' && canUseSingleContinuous
@@ -203,19 +207,24 @@ export const FaceSwapModal: React.FC = () => {
             setFxUnavailableMessage(null);
           }
         } else if (isMounted) {
+          const rawReason = [data?.code, data?.error].filter(Boolean).join(' | ') || `HTTP ${res.status}`;
           if (res.status === 503 || data?.code === 'FX_RATE_EXPIRED') {
-            setFxUnavailableMessage(data?.error || 'Live exchange rate unavailable. Please retry in a moment.');
+            setFxUnavailableMessage('Price is being refreshed. Please wait a moment and try again. Your credits are safe.');
+            setFxTechDetail(`Live USD/INR exchange-rate could not be fetched by the server, so the credit price cannot be calculated safely. Generation is blocked on purpose (fail-closed) and nothing is charged. Raw reason: ${rawReason}`);
             setCalculatedCredits(0);
           } else if (data?.code === 'EVALUATION_ONLY') {
-            setFxUnavailableMessage('Selected scene model is currently reserved for Owner evaluation.');
+            setFxUnavailableMessage('This scene is not available right now. Please try another scene.');
+            setFxTechDetail(`Scene model is flagged EVALUATION_ONLY (reserved for Owner testing, not for customers). Raw reason: ${rawReason}`);
             setCalculatedCredits(0);
           } else {
-            setFxUnavailableMessage(data?.error || 'Quote unavailable for selected configuration.');
+            setFxUnavailableMessage('We could not calculate the price for this selection. Please change the settings or try again.');
+            setFxTechDetail(`Server quote request was rejected. Raw reason: ${rawReason}`);
           }
         }
-      } catch {
+      } catch (err) {
         if (isMounted) {
-          setFxUnavailableMessage('Unable to reach server pricing service. Check connection.');
+          setFxUnavailableMessage('Could not reach the server. Please check your internet connection and try again.');
+          setFxTechDetail(`Network error while calling /api/faceswap/calculate-cost: ${err instanceof Error ? err.message : String(err)}`);
         }
       } finally {
         if (isMounted) setIsCalculating(false);
@@ -523,8 +532,8 @@ export const FaceSwapModal: React.FC = () => {
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#d4af37] text-black text-[10px] font-black uppercase tracking-wider">
               {quoteModelUsed === 'hf_genjutsu_motion_transfer_standard'
-                ? 'Higgsfield Standard Genjutsu'
-                : 'Higgsfield Genjutsu Light'}
+                ? 'Face & Character Swap · Standard'
+                : 'Face & Character Swap'}
             </span>
             <span className="text-[10px] text-amber-200/90 font-mono font-bold">
               {selectedResolution} · {selectedDuration}s ({safeStart}s→{safeEnd}s)
@@ -807,7 +816,7 @@ export const FaceSwapModal: React.FC = () => {
                         }`}
                       >
                         <span className="font-bold block">Auto Multi-Part (Cheaper)</span>
-                        <span className="text-[10px] text-stone-400">15s Genjutsu Light chunks</span>
+                        <span className="text-[10px] text-stone-400">Split into 15s parts</span>
                       </button>
                       <button
                         type="button"
@@ -821,7 +830,7 @@ export const FaceSwapModal: React.FC = () => {
                       >
                         <span className="font-bold block">Single Continuous ≤30s</span>
                         <span className="text-[10px] text-stone-400">
-                          {canUseSingleContinuous ? 'Standard Genjutsu (1 clip)' : 'Unavailable >30s'}
+                          {canUseSingleContinuous ? 'Single smooth clip' : 'Unavailable >30s'}
                         </span>
                       </button>
                     </div>
@@ -980,7 +989,7 @@ export const FaceSwapModal: React.FC = () => {
                     : `${activeScene?.creditCost || 27} ✦`}
                 </span>
                 <span className="text-[9px] text-stone-400 block">
-                  {fxUnavailableMessage ? 'FX Rate Unavailable' : 'Credits Only'}
+                  {fxUnavailableMessage ? 'Price updating…' : 'Credits Only'}
                 </span>
               </div>
               <div className="w-8 h-8 rounded-full bg-amber-500/20 flex items-center justify-center text-amber-400">
@@ -1077,7 +1086,15 @@ export const FaceSwapModal: React.FC = () => {
         {fxUnavailableMessage && (
           <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
-            <span>{fxUnavailableMessage}</span>
+            <div className="min-w-0 space-y-1">
+              <span className="block">{fxUnavailableMessage}</span>
+              {fxTechDetail && (
+                <details className="text-[10px] text-amber-200/70">
+                  <summary className="cursor-pointer select-none underline underline-offset-2">Technical details (for support)</summary>
+                  <p className="mt-1 break-words select-text leading-relaxed">{fxTechDetail}</p>
+                </details>
+              )}
+            </div>
           </div>
         )}
       </main>
@@ -1100,9 +1117,9 @@ export const FaceSwapModal: React.FC = () => {
               <Wand2 className="w-5 h-5 fill-current shrink-0" />
               <span className="text-sm sm:text-base truncate">
                 {isGenerating
-                  ? 'Synthesizing Genjutsu Video...'
+                  ? 'Creating your video...'
                   : fxUnavailableMessage
-                  ? 'FX Rate Unavailable'
+                  ? 'Price updating — try again'
                   : `Generate Face Video (${selectedDuration}s)`}
               </span>
             </div>

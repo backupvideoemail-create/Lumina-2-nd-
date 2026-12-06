@@ -149,6 +149,21 @@ import { execSync } from 'child_process';
 import { AUTHORIZED_ADMIN_EMAILS, isAuthorizedAdminEmail } from './src/config/adminConfig.ts';
 
 dotenv.config({ override: true });
+
+// SAFETY NET (does not change any project/database identity): a single failed background
+// promise (for example a Firestore listener that cannot get Google credentials, or a
+// temporary network error) must never take the whole server down for every customer.
+// Node's default is to exit the process on an unhandled rejection. We log a clear,
+// secret-free line instead and keep serving; every request path still has its own
+// try/catch and fail-closed checks (payments, credits and generation are unaffected).
+if (!(globalThis as any).__luminaRejectionGuardInstalled) {
+  (globalThis as any).__luminaRejectionGuardInstalled = true;
+  process.on('unhandledRejection', (reason: unknown) => {
+    const text = reason instanceof Error ? reason.message : String(reason);
+    console.error('[ServerGuard] Unhandled background error (server kept running):', text.slice(0, 300));
+  });
+}
+
 enforceRuntimeDatabaseLock();
 {
   const startupDbGuard = getDatabaseGuardState();
@@ -9962,7 +9977,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
   } catch (reserveErr: any) {
     console.error('[FaceSwap Credit Reservation Error]:', reserveErr?.message || reserveErr);
     return res.status(503).json({
-      error: 'Failed to reserve credits in authoritative database. Zero Higgsfield API calls were made.',
+      error: 'We could not reserve your credits right now. No video was started and nothing was charged. Please try again in a moment.',
       code: 'CREDIT_RESERVATION_FAILED',
       stage: 'credit_reservation'
     });
@@ -10188,7 +10203,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     }
     const refunded = await refundBeforeDispatch(`Refund: FaceSwap generation record save failed (${faceSwapQuote.billableDurationSeconds}s)`);
     return res.status(503).json({
-      error: 'Database persistence unavailable before starting FaceSwap generation. Zero Higgsfield API calls were made.',
+      error: 'We could not start your video right now. No video was started and nothing was charged. Please try again in a moment.',
       code: 'GENERATION_PERSISTENCE_FAILED',
       stage: 'persistence',
       refunded,

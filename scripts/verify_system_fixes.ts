@@ -2128,7 +2128,7 @@ async function runSystemVerification() {
   assert(!tplView35.includes('displayList.slice(0, 8)') && tplView35.includes('displayList.slice(0, 2)'), '35.7 TemplatesView avoids batch-downloading 8 templates/videos simultaneously');
 
   // 35.8 PlansModal Bottom Disclaimer Font-Size Micro-Fix (Exact Text Preserved)
-  assert(plansModal35.includes('text-[7.5px] sm:text-[9px]'), '35.8 PlansModal shrinks only disclaimer font size to fit 2 lines on mobile');
+  assert(plansModal35.includes('text-[9px] text-stone-300/90 leading-snug'), '35.8 PlansModal disclaimer is 9px (Owner-approved 06 Dec 2026: slightly crisper, still exactly 2 lines on 360-430px mobile, wording unchanged)');
   assert(plansModal35.includes('Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.'), '35.8 PlansModal preserves exact disclaimer wording & punctuation');
 
   // 35.9 Android Support Email & Usable-Only Template Filters

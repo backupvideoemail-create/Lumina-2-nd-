@@ -462,6 +462,8 @@ export interface HowItWorksControlsProps {
   compact?: boolean;
   nowrap?: boolean;
   hidePlayButton?: boolean;
+  /** 'gold' = warm golden pill for the "How It Works?" button (opt-in; default unchanged) */
+  tone?: 'default' | 'gold';
   helpLabel?: string;
   playLabel?: string;
   onOpenHelp?: (placement: TutorialPlacementId) => void;
@@ -478,6 +480,7 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
   compact = false,
   nowrap = false,
   hidePlayButton = false,
+  tone = 'default',
   helpLabel = 'How It Works?',
   playLabel = 'Play',
   onOpenHelp,
@@ -511,9 +514,13 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
             }
           }}
           aria-label={`How it works: ${placement}`}
-          className={`${btnSizing} luxury-irid-thin rounded-xl font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer shrink-0`}
+          className={`${btnSizing} ${
+            tone === 'gold'
+              ? 'rounded-xl font-bold text-[#fbe7a1] bg-gradient-to-b from-[#d4af37]/30 to-[#8a6a1c]/25 border border-[#f5d77f]/60 shadow-[0_4px_14px_-4px_rgba(212,175,55,0.45),inset_0_1px_0_rgba(255,241,184,0.25)] hover:from-[#d4af37]/40 hover:to-[#8a6a1c]/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f] transition-colors duration-200'
+              : 'luxury-irid-thin rounded-xl font-bold text-[#f5d77f]'
+          } inline-flex items-center gap-1.5 cursor-pointer shrink-0`}
         >
-          <HelpCircle className="w-3.5 h-3.5 text-[#f5d77f] shrink-0" />
+          <HelpCircle className="w-3.5 h-3.5 text-[#f5d77f] shrink-0" aria-hidden="true" />
           <span>{helpLabel}</span>
         </button>
 

@@ -579,9 +579,6 @@ export const PlansModal: React.FC = () => {
                       >
                         ₹{plan.price}
                       </div>
-                      <div className="text-[10px] text-stone-400 font-semibold mt-1">
-                        {plan.periodLabel}
-                      </div>
                     </div>
                   </motion.div>
                 );
@@ -643,9 +640,9 @@ export const PlansModal: React.FC = () => {
                         : handleStartRealPayment
                     }
                     disabled={isPaying || isReconciling}
-                    className="w-full py-3.5 sm:py-4 px-6 rounded-2xl bg-gradient-to-r from-[#fca311] via-[#ea580c] to-[#2563eb] hover:opacity-95 text-black text-base sm:text-lg font-black flex items-center justify-center gap-2 shadow-[0_12px_40px_rgba(234,88,12,0.5),0_12px_40px_rgba(37,99,235,0.45)] transition-all cursor-pointer disabled:opacity-50 tracking-tight relative overflow-hidden"
+                    className="luxury-cta-primary w-full min-h-[60px] py-3.5 sm:py-4 px-6 rounded-2xl text-[#1a1305]! text-base sm:text-lg font-black flex items-center justify-center gap-2 cursor-pointer tracking-tight relative overflow-hidden bg-[linear-gradient(to_bottom,#fff0b3_0%,#f0c94f_45%,#c9972b_100%),conic-gradient(from_var(--luxury-angle),#f5d77f_0deg,#d4af37_72deg,#b8860b_125deg,#8b5cf6_185deg,#22d3ee_235deg,#14b8a6_280deg,#f5d77f_360deg)]! shadow-[0_0_26px_-2px_rgba(245,215,127,0.65),0_0_44px_-8px_rgba(139,92,246,0.35),0_10px_28px_-8px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.6)]! disabled:opacity-60 disabled:animate-none!"
                   >
-                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent -translate-x-full animate-[shimmer_2.5s_infinite]" />
+                    <span className="luxury-sheen" aria-hidden="true" />
                     <span className="relative z-10">
                       {isReconciling
                         ? 'Checking Razorpay...'
@@ -657,11 +654,11 @@ export const PlansModal: React.FC = () => {
                         ? 'Continue & Pay ₹1'
                         : `Continue & Pay ₹${currentPlan.price}`}
                     </span>
-                    <ArrowRight className="w-5 h-5 stroke-[3] text-black relative z-10" />
+                    <ArrowRight className="w-5 h-5 stroke-[3] text-[#1a1305] relative z-10" aria-hidden="true" />
                   </motion.button>
 
-                  <div className="text-center pt-2 px-5">
-                    <p className="text-[7.5px] sm:text-[9px] text-stone-400 leading-tight font-normal max-w-sm mx-auto">
+                  <div className="text-center pt-2 px-2">
+                    <p className="text-[9px] text-stone-300/90 leading-snug tracking-tight font-normal max-w-md mx-auto">
                       Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.
                     </p>
                   </div>
