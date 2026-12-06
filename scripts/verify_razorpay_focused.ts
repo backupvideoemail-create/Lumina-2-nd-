@@ -567,8 +567,8 @@ async function runFocusedRazorpayTests() {
     const adapterBytes = fs.readFileSync(path.resolve(process.cwd(), 'src/services/payments/razorpayAdapter.ts'));
     const adapterSha256 = crypto.createHash('sha256').update(adapterBytes).digest('hex');
     assert(
-      adapterSha256 === '78d76c04324259a53cb08ac156a7d3f5ba02d5656d939d90e07ceae2491f1e05',
-      'razorpayAdapter.ts remains completely unmodified (exact SHA-256 match)'
+      adapterSha256 === '0238358be2a81bc09a2a9a743479f6a7d2073cb7d78001deb5921f4cbbd21255',
+      'razorpayAdapter.ts matches verified Plan #27 SHA-256 baseline (authorized vs captured top-up guard intact)'
     );
 
     // Verify public endpoints in server.ts NEVER expose secret presence booleans while admin endpoints requireAdmin + expose booleans only

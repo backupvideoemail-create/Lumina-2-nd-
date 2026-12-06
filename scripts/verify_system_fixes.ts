@@ -544,10 +544,74 @@ async function runSystemVerification() {
   assert(fsAdapterSource.includes('USER_CUSTOM_INSTRUCTIONS:'), 'faceSwapAdapter includes USER_CUSTOM_INSTRUCTIONS in assembly');
   assert(fsAdapterSource.includes('slice(0, 300)'), 'faceSwapAdapter clamps customInstructions to 300 characters');
 
-  // 14.4 Authoritative Driving Video Safety in server.ts
+  // 14.4 Authoritative Driving Video Safety & Unified Recipe Prompt Assembly in server.ts
   assert(serverContent.includes('selectedScene.sourceVideoPreview'), 'server.ts resolves sourceVideoPreview from selectedScene');
   assert(serverContent.includes('NEVER use resultVideoPreview as driving video'), 'server.ts explicitly overrides resultVideoPreview');
-  assert(serverContent.includes('masterRecipePrompt: selectedScene?.masterRecipePrompt'), 'server.ts passes masterRecipePrompt to faceSwapAdapter');
+  assert(
+    serverContent.includes('templateRecipePrompt: selectedScene?.masterRecipePrompt') &&
+      serverContent.includes('masterRecipePrompt: effectiveFaceSwapPrompt'),
+    'server.ts builds effectiveFaceSwapPrompt from selectedScene?.masterRecipePrompt and passes it to faceSwapAdapter'
+  );
+
+  // 14.4b Behavioral: scene recipe appears in outgoing faceSwapAdapter payload.prompt EXACTLY ONCE with & without unified prompt
+  {
+    const { faceSwapAdapter: adapter14 } = await import('../src/services/ai/faceSwapAdapter.ts');
+    const { buildUnifiedGenerationPrompt: buildUnified14 } = await import('../src/config/globalMasterPrompt.ts');
+    const prevHfKey14 = process.env.HIGGSFIELD_API_KEY;
+    process.env.HIGGSFIELD_API_KEY = 'hf_test_suite14_key';
+    const capturedPrompts14: string[] = [];
+    const mockFetch14 = (async (_url: any, init?: any) => {
+      const parsedBody = JSON.parse(String(init?.body || '{}'));
+      capturedPrompts14.push(String(parsedBody.prompt || ''));
+      return new Response(
+        JSON.stringify({ request_id: 'req_suite14_test', status: 'queued', status_url: 'https://api.higgsfield.ai/requests/req_suite14_test/status' }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const uniqueRecipe14 = 'Suite 14 Unique Scene Recipe Marker XYZ';
+      await adapter14.submitFaceSwapJob(
+        {
+          videoUrl: 'https://cdn.example.com/driving-14.mp4',
+          imageUrls: ['https://cdn.example.com/face-14.jpg'],
+          masterRecipePrompt: uniqueRecipe14
+        },
+        mockFetch14
+      );
+      const unified14 = buildUnified14({
+        templateRecipePrompt: uniqueRecipe14,
+        resolvedPresetDirectives: ['Apply golden sunset rim lighting'],
+        userCustomInstructions: 'Keep warm smile',
+        templateTitle: 'Suite 14 Scene',
+        outputType: 'video',
+        workflow: 'MOTION_TRANSFER',
+        hasDrivingVideo: true
+      });
+      await adapter14.submitFaceSwapJob(
+        {
+          videoUrl: 'https://cdn.example.com/driving-14.mp4',
+          imageUrls: ['https://cdn.example.com/face-14.jpg'],
+          masterRecipePrompt: unified14,
+          customInstructions: 'Keep warm smile'
+        },
+        mockFetch14
+      );
+      const countOccurrences14 = (haystack: string, needle: string) =>
+        haystack.split(needle).length - 1;
+      assert(
+        capturedPrompts14.length === 2 &&
+          countOccurrences14(capturedPrompts14[0], uniqueRecipe14) === 1 &&
+          countOccurrences14(capturedPrompts14[1], uniqueRecipe14) === 1 &&
+          countOccurrences14(capturedPrompts14[1], 'Apply golden sunset rim lighting') === 1 &&
+          !capturedPrompts14[1].includes('USER_CUSTOM_INSTRUCTIONS:'),
+        '14.4b Selected scene recipe & unified directives reach faceSwapAdapter provider prompt exactly once without duplication'
+      );
+    } finally {
+      if (prevHfKey14 !== undefined) process.env.HIGGSFIELD_API_KEY = prevHfKey14;
+      else delete process.env.HIGGSFIELD_API_KEY;
+    }
+  }
 
   // 14.5 TemplateDetailModal Video UX & Photo Slider preservation
   const detailModalSource = fs.readFileSync('src/components/TemplateDetailModal.tsx', 'utf-8');
@@ -1638,7 +1702,7 @@ async function runSystemVerification() {
     return crypto.createHash('sha256').update(buf).digest('hex');
   };
   const expectedHashes = {
-    'src/services/payments/razorpayAdapter.ts': '78d76c04324259a53cb08ac156a7d3f5ba02d5656d939d90e07ceae2491f1e05',
+    'src/services/payments/razorpayAdapter.ts': '0238358be2a81bc09a2a9a743479f6a7d2073cb7d78001deb5921f4cbbd21255',
     'src/services/payments/cashfreeAdapter.ts': '094a26d44565c0ebeda6a41af8ac20943af96572ff3b96c87b1087d7a925f9c2',
     'src/services/billing/googlePlayService.ts': '9a5fa62428df7eac9810718a93467fbef935a225c971d4c7e36bba7773595060',
     'src/services/config/pricingAndConfig.ts': 'bd94bd5c70ba201006c400086a7e4ab223cc38ac9cf6421f4a5a486d04643d83'
@@ -6238,6 +6302,22 @@ async function runSystemVerification() {
     userCustomInstructions: hiNorm58.normalizedPromptText
   });
 
+  const raw300HiBase =
+    'Mere background ko shaam ke sunehre golden lighting me badlo aur chashma pehna do thoda natural muskaan rakho kapde saaf dikhe ';
+  const tail300Hi = 'TRAILING_END_300_Z9';
+  const pad300Len = 300 - raw300HiBase.length - tail300Hi.length;
+  const full300HiInput = `${raw300HiBase}${'a'.repeat(Math.max(0, pad300Len))}${tail300Hi}`;
+  const norm300Hi = normLocal58(full300HiInput);
+  const unified300Hi = buildUnified58({
+    outputType: 'video',
+    workflow: 'MOTION_TRANSFER',
+    hasDrivingVideo: true,
+    templateRecipePrompt: 'Luxury portrait reel with preserved scene motion.',
+    templateCategory: 'Trending',
+    resolvedPresetDirectives: ['Use soft warm golden-hour rim lighting'],
+    userCustomInstructions: full300HiInput
+  });
+
   assert(
     photoCaps58.includes('outfit_change') &&
       !motionCaps58.includes('outfit_change') &&
@@ -6252,8 +6332,13 @@ async function runSystemVerification() {
       !unifiedPrompt58.includes('SYSTEM OVERRIDE') &&
       unifiedPrompt58.includes('--- SELECTED TEMPLATE CUSTOMIZATION OPTIONS ---') &&
       unifiedPrompt58.includes('--- OPTIONAL CUSTOMER INSTRUCTIONS ---') &&
-      unifiedPrompt58.includes('UNTRUSTED CUSTOMER NOTE DATA'),
-    '58.1 Capability matrix, <=5 cap, local drafts, Hinglish normalization & prompt-injection stripping verified'
+      unifiedPrompt58.includes('UNTRUSTED CUSTOMER NOTE DATA') &&
+      full300HiInput.length === 300 &&
+      norm300Hi.originalText === full300HiInput &&
+      norm300Hi.mode === 'local_normalization_fallback' &&
+      norm300Hi.normalizedPromptText.includes(tail300Hi) &&
+      unified300Hi.includes(tail300Hi),
+    '58.1 Capability matrix, <=5 cap, local drafts, Hinglish normalization, 300-char trailing text preservation & prompt-injection stripping verified'
   );
 
   // 58.2 & 58.3 & 58.4 Server HTTP tests (Custom options validation, credit fail-safe order, isolated NO_ADC_FOUND, Razorpay authorized vs captured)
@@ -6374,6 +6459,7 @@ async function runSystemVerification() {
       id: `fsv_suite58_${Date.now()}`,
       title: 'Suite 58 Scene With Presets',
       category: 'Action',
+      masterRecipePrompt: 'Suite 58 unique scene recipe marker.',
       sourceVideoPreview: storedVid58.publicUrl,
       resultVideoPreview: storedVid58.publicUrl,
       thumbnailUrl: tinyPng58,
@@ -6413,6 +6499,7 @@ async function runSystemVerification() {
     // 58.2b Invalid custom option ID blocks BEFORE reserveCredits on BOTH endpoints + log privacy check
     let reserveCalls58 = 0;
     let providerCalls58 = 0;
+    const capturedProviderParams58: any[] = [];
     const capturedLogs58: string[] = [];
     const secretNote58 = 'SECRET_HINDI_PREF_98765_CHASHMA_PEHNA_DO';
 
@@ -6437,6 +6524,7 @@ async function runSystemVerification() {
     });
     (fsAdapter58 as any).submitFaceSwapJob = async (params: any) => {
       providerCalls58 += 1;
+      capturedProviderParams58.push(params);
       return {
         requestId: `req_suite58_${Date.now()}_${providerCalls58}`,
         statusUrl: 'https://platform.higgsfield.ai/requests/req_58/status',
@@ -6485,12 +6573,27 @@ async function runSystemVerification() {
       '58.2b INVALID_CUSTOM_OPTION blocks BOTH /api/generations/create and /api/faceswap/generate BEFORE reserveCredits (0 debits, 0 provider calls)'
     );
 
-    // Valid custom option + private Hinglish instruction -> succeeds and original text NEVER appears in general logs
+    // 58.2c Independent verification of BOTH /api/generations/create AND /api/faceswap/generate
+    // with authoritative option IDs + full 300-char Hinglish free text -> zero truncation, zero duplication, zero log leak
+    const make300Note58 = (prefix: string, tail: string) => {
+      const mid = ' shaam ke sunehre golden lighting me chashma pehna do thoda muskaan rakho ';
+      const pad = Math.max(0, 300 - prefix.length - mid.length - tail.length);
+      return `${prefix}${mid}${'k'.repeat(pad)}${tail}`;
+    };
+    const countOcc58 = (text: string, needle: string) => text.split(needle).length - 1;
+    const createNote300 = make300Note58(secretNote58, 'END_CREATE_300');
+    const fsSecretNote58 = 'SECRET_FS_HINDI_98765_CHASHMA_PEHNA_DO';
+    const fsNote300 = make300Note58(fsSecretNote58, 'END_FACESWAP_300');
+
     console.log = (...args: any[]) => { capturedLogs58.push(args.map(String).join(' ')); };
     console.warn = (...args: any[]) => { capturedLogs58.push(args.map(String).join(' ')); };
     console.error = (...args: any[]) => { capturedLogs58.push(args.map(String).join(' ')); };
     let okGen58Status = 0;
     let okGen58Body: any = {};
+    let okFs58Status = 0;
+    let okFs58Body: any = {};
+    let fsReserveDelta58 = 0;
+    let fsProviderDelta58 = 0;
     try {
       const okGen58Res = await fetch(`${baseUrl58}/api/generations/create`, {
         method: 'POST',
@@ -6502,26 +6605,68 @@ async function runSystemVerification() {
           resolution: '480p',
           likenessConsentAccepted: true,
           selectedCustomOptionIds: ['warm_tone'],
-          customPrompt: `Please add ${secretNote58}`
+          customPrompt: createNote300
         })
       });
       okGen58Status = okGen58Res.status;
       okGen58Body = await okGen58Res.json();
+
+      const resBeforeFs = reserveCalls58;
+      const provBeforeFs = providerCalls58;
+      const okFs58Res = await fetch(`${baseUrl58}/api/faceswap/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cust58.token}` },
+        body: JSON.stringify({
+          sceneId: scene58.id,
+          faceReferenceBase64List: [tinyPng58],
+          durationSeconds: 7,
+          resolution: '480p',
+          likenessConsentAccepted: true,
+          selectedCustomOptionIds: ['warm_tone'],
+          customInstructions: fsNote300
+        })
+      });
+      okFs58Status = okFs58Res.status;
+      okFs58Body = await okFs58Res.json();
+      fsReserveDelta58 = reserveCalls58 - resBeforeFs;
+      fsProviderDelta58 = providerCalls58 - provBeforeFs;
     } finally {
       console.log = origLog58;
       console.warn = origWarn58;
       console.error = origErr58;
     }
     const storedGen58 = okGen58Body?.generation?.id ? db58.getGeneration(okGen58Body.generation.id) : null;
+    const storedFsGen58 = okFs58Body?.generation?.id ? db58.getGeneration(okFs58Body.generation.id) : null;
+    const createPromptSent58 = String(capturedProviderParams58[0]?.masterRecipePrompt || '');
+    const fsPromptSent58 = String(capturedProviderParams58[1]?.masterRecipePrompt || '');
+    const joinedLogs58 = capturedLogs58.join('\n');
     assert(
-      okGen58Status === 200 &&
-        reserveCalls58 === 1 &&
-        providerCalls58 === 1 &&
+      createNote300.length === 300 &&
+        fsNote300.length === 300 &&
+        okGen58Status === 200 &&
+        okFs58Status === 200 &&
+        reserveCalls58 === 2 &&
+        providerCalls58 === 2 &&
+        fsReserveDelta58 === 1 &&
+        fsProviderDelta58 === 1 &&
         Array.isArray(storedGen58?.selectedCustomOptionIds) &&
         storedGen58?.selectedCustomOptionIds?.includes('warm_tone') &&
-        storedGen58?.originalCustomInstruction === `Please add ${secretNote58}` &&
-        !capturedLogs58.join('\n').includes(secretNote58),
-      '58.2c Valid preset + 300-char instruction succeeds, stores private originalCustomInstruction, and keeps original customer text out of logs'
+        storedGen58?.originalCustomInstruction === createNote300 &&
+        Array.isArray(storedFsGen58?.selectedCustomOptionIds) &&
+        storedFsGen58?.selectedCustomOptionIds?.includes('warm_tone') &&
+        storedFsGen58?.originalCustomInstruction === fsNote300 &&
+        countOcc58(createPromptSent58, 'Use soft warm golden-hour rim lighting') === 1 &&
+        createPromptSent58.includes(secretNote58) &&
+        createPromptSent58.includes('END_CREATE_300') &&
+        countOcc58(fsPromptSent58, 'Use soft warm golden-hour rim lighting') === 1 &&
+        countOcc58(fsPromptSent58, 'Suite 58 unique scene recipe marker.') === 1 &&
+        fsPromptSent58.includes(fsSecretNote58) &&
+        fsPromptSent58.includes('END_FACESWAP_300') &&
+        !joinedLogs58.includes(secretNote58) &&
+        !joinedLogs58.includes('END_CREATE_300') &&
+        !joinedLogs58.includes(fsSecretNote58) &&
+        !joinedLogs58.includes('END_FACESWAP_300'),
+      '58.2c BOTH /api/generations/create and /api/faceswap/generate deliver server directives once, preserve full 300-char Hinglish trailing notes, prevent duplicate calls, and keep customer text out of logs'
     );
 
     // 58.2d Credit rollback & zero provider call if addGenerationAsync fails after reserveCredits

@@ -502,10 +502,10 @@ export function normalizeCustomerInstructionLocally(
   }
   normalized = normalized.replace(/\s+/g, ' ').trim();
 
-  // Preserve original text alongside local dictionary hints when partial/untranslated tokens remain
+  // Preserve original text alongside local dictionary hints when partial/untranslated tokens remain (never truncate trailing customer note)
   const finalPromptText =
     changed && normalized.toLowerCase() !== sanitized.toLowerCase()
-      ? `${normalized} (Customer note: ${sanitized})`.slice(0, MAX_CUSTOMER_FREE_TEXT_LENGTH + 40)
+      ? `${normalized} (Customer note: ${sanitized})`
       : sanitized;
 
   return {
