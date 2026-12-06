@@ -918,7 +918,7 @@ export const HomeView: React.FC = () => {
               setSelectedCategories([]);
               setActiveTab('templates');
             }}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl luxury-surface-card border border-amber-500/20 hover:border-amber-500/45 text-stone-100 text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
+            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
           >
             <ImageIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-amber-300" />
             <span>PHOTO</span>
@@ -932,7 +932,7 @@ export const HomeView: React.FC = () => {
               setSelectedCategories([]);
               setActiveTab('templates');
             }}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl luxury-surface-card border border-amber-500/20 hover:border-amber-500/45 text-stone-100 text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
+            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
           >
             <Video className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-amber-300" />
             <span>VIDEO</span>
@@ -945,7 +945,7 @@ export const HomeView: React.FC = () => {
               setSelectedCategory('Trending');
               setActiveTab('templates');
             }}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl luxury-surface-card border border-amber-500/20 hover:border-amber-500/45 text-stone-100 text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
+            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
           >
             <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#ff9f00]" />
             <span>TRENDING</span>

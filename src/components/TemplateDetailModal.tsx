@@ -1944,7 +1944,7 @@ export const TemplateDetailModal: React.FC = () => {
                 <span>
                   {hfMultiPartQuote.partCount > 1
                     ? `Multi-Part (${hfMultiPartQuote.partCount} parts: ${multiPartSegments.map((s) => `${s.durationSeconds}s`).join(' + ')})`
-                    : 'Single Continuous ≤ 30s (Standard Genjutsu)'}
+                    : 'Single Continuous ≤ 30s (Standard)'}
                 </span>
               </div>
             )}
@@ -2076,7 +2076,7 @@ export const TemplateDetailModal: React.FC = () => {
                         >
                           <span className="font-bold block">Single Continuous ≤30s</span>
                           <span className="text-[10px] text-stone-400">
-                            {canUseSingleContinuous ? 'Standard Genjutsu' : 'Unavailable >30s'}
+                            {canUseSingleContinuous ? 'Single smooth clip' : 'Unavailable >30s'}
                           </span>
                         </button>
                       </div>
@@ -2612,7 +2612,7 @@ export const TemplateDetailModal: React.FC = () => {
               {isCustomerPaused
                 ? 'Templates browsing & My Creations downloads remain active.'
                 : customerQuote.status === 'FX_EXPIRED' && liveFxStatus && !liveFxStatus.isFresh
-                ? 'Exchange rate refreshing. Please retry in a moment.'
+                ? 'Price is being refreshed. Please try again in a moment.'
                 : customerQuote.status === 'EVALUATION_ONLY'
                 ? 'Evaluation model reserved for Studio testing.'
                 : isQuotePending || liveCreditCost <= 0

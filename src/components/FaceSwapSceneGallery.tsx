@@ -193,7 +193,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
             <h3 className="text-sm sm:text-base font-extrabold text-white tracking-tight flex items-center gap-1.5 flex-wrap">
               <span>Face Swap Trending Scenes</span>
               <span className="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-bold border border-amber-500/30">
-                AI Genjutsu
+                AI Face Swap
               </span>
             </h3>
             <p className="text-[11px] text-stone-400 line-clamp-1">
