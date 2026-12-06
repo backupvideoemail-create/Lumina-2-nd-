@@ -502,18 +502,18 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            <div className="flex flex-nowrap items-center gap-2 w-full sm:w-auto sm:shrink-0">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={handleOpenFaceSwap}
-                className="min-h-[44px] py-2 px-4 sm:px-5 rounded-xl text-[12px] sm:text-[13px] font-black tracking-wide flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap luxury-cta-primary text-[#1a1305]! bg-[linear-gradient(to_bottom,#fbe7a1,#e9c35a,#c9972b)]! border-[1px]! border-[#fff1b8]/70! animate-none! shadow-[0_6px_18px_-4px_rgba(212,175,55,0.55),inset_0_1px_0_rgba(255,255,255,0.55)]! hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f] focus-visible:ring-offset-2 focus-visible:ring-offset-black transition-[filter,transform] duration-200"
+                className="min-h-[48px] py-2 px-4 sm:px-6 flex-1 sm:flex-none rounded-xl text-[12px] sm:text-[13px] font-black tracking-wide flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap luxury-cta-primary text-[#1a1305]! bg-[linear-gradient(to_bottom,#fbe7a1,#e9c35a,#c9972b)]! border-[1px]! border-[#fff1b8]/70! animate-none! shadow-[0_6px_18px_-4px_rgba(212,175,55,0.55),inset_0_1px_0_rgba(255,255,255,0.55)]! hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f] focus-visible:ring-offset-2 focus-visible:ring-offset-black transition-[filter,transform] duration-200"
               >
                 <Wand2 className="w-3.5 h-3.5 text-[#1a1305]" aria-hidden="true" />
                 <span>Try Face Swap</span>
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </motion.button>
-              <HowItWorksControls placement="faceswap_studio" compact tone="gold" />
+              <HowItWorksControls placement="faceswap_studio" compact nowrap showPlay={false} tone="gold" />
             </div>
           </div>
 

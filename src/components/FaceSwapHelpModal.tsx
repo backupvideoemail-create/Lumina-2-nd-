@@ -463,6 +463,8 @@ export interface HowItWorksControlsProps {
   nowrap?: boolean;
   /** 'gold' = warm golden pill for the "How It Works?" button (opt-in; default unchanged) */
   tone?: 'default' | 'gold';
+  /** Hide the separate Play button (tutorial video is available inside the How It Works modal) */
+  showPlay?: boolean;
   helpLabel?: string;
   playLabel?: string;
   onOpenHelp?: (placement: TutorialPlacementId) => void;
@@ -479,6 +481,7 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
   compact = false,
   nowrap = false,
   tone = 'default',
+  showPlay = true,
   helpLabel = 'How It Works?',
   playLabel = 'Play',
   onOpenHelp,
@@ -522,6 +525,7 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
           <span>{helpLabel}</span>
         </button>
 
+        {showPlay && (
         <button
           type="button"
           onClick={(e) => {
@@ -543,9 +547,10 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
             </span>
           )}
         </button>
+        )}
       </div>
 
-      {!onOpenVideo && (
+      {showPlay && !onOpenVideo && (
         <TutorialPlayerModal
           isOpen={localPlayerOpen}
           onClose={() => setLocalPlayerOpen(false)}
