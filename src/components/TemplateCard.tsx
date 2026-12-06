@@ -457,10 +457,10 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         {/* Minimal Bottom Shadow Scrim */}
         <div className="absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/95 via-black/45 to-transparent pointer-events-none z-10" />
 
-        {/* Top Floating Glass Badges */}
+        {/* Top Floating Badges */}
         <div className="relative z-20 p-2.5 flex items-center justify-between pointer-events-none">
           {/* Format / Type Pill */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 text-[10px] font-semibold text-stone-200 shadow-md">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/80 border border-white/15 text-[10px] font-semibold text-stone-200 shadow-md">
             {template.isFaceSwap ? (
               <>
                 <UserCheck className="w-3 h-3 text-amber-400" />
@@ -480,7 +480,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
           </div>
 
           {/* Credit Cost Pill */}
-          <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-xl border border-amber-500/40 text-[10px] font-bold text-amber-300 shadow-[0_2px_12px_rgba(212,175,55,0.3)]">
+          <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/80 border border-amber-500/40 text-[10px] font-bold text-amber-300 shadow-[0_2px_12px_rgba(212,175,55,0.3)]">
             <Sparkles className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
             <span>{template.creditCost} ✦</span>
           </div>
@@ -488,7 +488,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
 
         {/* Sample Face Inset for Face Swap Templates (Small thumbnail that does not block the card) */}
         {template.isFaceSwap && sampleFace && (
-          <div className="absolute top-12 left-2.5 z-20 pointer-events-none flex items-center gap-1.5 p-1 rounded-xl bg-black/75 backdrop-blur-md border border-purple-400/40 shadow-lg">
+          <div className="absolute top-12 left-2.5 z-20 pointer-events-none flex items-center gap-1.5 p-1 rounded-xl bg-black/85 border border-purple-400/40 shadow-lg">
             <img
               src={sampleFace}
               alt="Face Reference"
@@ -509,7 +509,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
 
         {/* Hover Center Play Button */}
         <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none opacity-0 group-hover:opacity-100 transition-all duration-300 transform scale-90 group-hover:scale-100">
-          <div className="w-12 h-12 rounded-full bg-black/60 backdrop-blur-xl border border-amber-400/50 flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.7)]">
+          <div className="w-12 h-12 rounded-full bg-black/80 border border-amber-400/50 flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.7)]">
             {template.isFaceSwap ? (
               <UserCheck className="w-5 h-5 text-amber-300" />
             ) : (
@@ -518,8 +518,8 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
           </div>
         </div>
 
-        {/* iPhone-Style Floating Liquid-Glass Overlapping Bottom Dock */}
-        <div className="relative z-20 mx-2 mb-2 p-2.5 rounded-2xl bg-black/60 backdrop-blur-xl border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.5)] flex flex-col gap-1">
+        {/* Floating Overlapping Bottom Dock */}
+        <div className="relative z-20 mx-2 mb-2 p-2.5 rounded-2xl bg-black/80 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.5)] flex flex-col gap-1">
           {/* Top micro metadata row */}
           <div className="flex items-center justify-between gap-1">
             <div className="flex items-center gap-1.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-300/90 truncate">

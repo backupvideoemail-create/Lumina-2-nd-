@@ -181,7 +181,9 @@ export class MediaStorageService {
     this.ensureDirectory();
     this.loadIndex();
     this.initR2Client();
-    this.loadMetadataFromFirestore().catch(() => {});
+    this.loadMetadataFromFirestore().catch((err: any) => {
+      console.warn('[MediaStorage] Background Firestore metadata load failed:', err?.message || err);
+    });
   }
 
   private async loadMetadataFromFirestore() {
@@ -195,7 +197,8 @@ export class MediaStorageService {
         }
       });
     } catch (err: any) {
-      console.warn('[MediaStorage] Firestore metadata load note:', err.message);
+      const msg = String(err?.message || err);
+      console.warn('[MediaStorage] Firestore metadata load failure:', msg);
     }
   }
 

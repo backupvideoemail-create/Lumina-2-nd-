@@ -98,6 +98,41 @@ export class AuthoritativeDatabaseError extends Error {
   }
 }
 
+export interface BackgroundFirestoreFailureEvent {
+  operation: string;
+  message: string;
+  isNoAdcFound: boolean;
+  critical: boolean;
+}
+
+let backgroundFirestoreFailureHook: ((event: BackgroundFirestoreFailureEvent) => void) | null = null;
+const recentBackgroundFailureTimes = new Map<string, number>();
+
+export function configureDatabaseMonitoring(
+  hook: ((event: BackgroundFirestoreFailureEvent) => void) | null
+): void {
+  backgroundFirestoreFailureHook = hook;
+}
+
+export function isNoAdcErrorMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    msg.includes('NO_ADC_FOUND') ||
+    lower.includes('could not load the default credentials') ||
+    lower.includes('application default credentials') ||
+    lower.includes('metadata lookup failed') ||
+    lower.includes('could not refresh access token')
+  );
+}
+
+export function sanitizeFirestoreErrorString(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown Firestore error');
+  return raw
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED_TOKEN]')
+    .replace(/(rzp_(?:live|test)_[A-Za-z0-9]+|AIza[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,})/g, '[REDACTED_SECRET]')
+    .slice(0, 240);
+}
+
 export interface DatabaseGuardState {
   expectedProjectId: string;
   expectedDatabaseId: string;
@@ -521,6 +556,26 @@ export function normalizeTemplateForFirestore(tpl: Template): Template {
         if (typeof slot.isRequired === 'boolean') cleanSlot.isRequired = slot.isRequired;
         if (typeof slot.slotId === 'string' && slot.slotId.trim()) cleanSlot.slotId = slot.slotId.trim();
         return cleanSlot;
+      });
+  }
+
+  if (Array.isArray(cleanTop.customerCustomizationOptions)) {
+    cleanTop.customerCustomizationOptions = cleanTop.customerCustomizationOptions
+      .filter((opt: any) => opt && typeof opt === 'object' && !Array.isArray(opt))
+      .slice(0, 5)
+      .map((opt: any, idx: number) => {
+        const cleanOpt: Record<string, any> = {
+          id: typeof opt.id === 'string' && opt.id.trim() ? opt.id.trim().slice(0, 40) : `opt_${idx + 1}`,
+          labelHi: typeof opt.labelHi === 'string' ? opt.labelHi.trim().slice(0, 48) : '',
+          labelEn: typeof opt.labelEn === 'string' ? opt.labelEn.trim().slice(0, 48) : '',
+          promptDirectiveEn: typeof opt.promptDirectiveEn === 'string' ? opt.promptDirectiveEn.trim().slice(0, 160) : '',
+          capability: typeof opt.capability === 'string' && opt.capability.trim() ? opt.capability.trim() : 'visual_edit',
+          enabled: opt.enabled !== false
+        };
+        if (typeof opt.conflictGroup === 'string' && opt.conflictGroup.trim()) {
+          cleanOpt.conflictGroup = opt.conflictGroup.trim().slice(0, 40);
+        }
+        return cleanOpt;
       });
   }
 
@@ -1293,6 +1348,64 @@ export class ProductionDatabase {
     return this.firestoreOverride !== undefined ? this.firestoreOverride : adminFirestoreDb;
   }
 
+  private isReportingBackgroundError = false;
+
+  public reportBackgroundFirestoreError(
+    operation: string,
+    err: unknown,
+    options?: { critical?: boolean; emitMonitoring?: boolean }
+  ): void {
+    const message = sanitizeFirestoreErrorString(err);
+    const isNoAdcFound = isNoAdcErrorMessage(message);
+    const critical = Boolean(options?.critical || isNoAdcFound);
+    runtimeDbGuardState.lastFirestoreError = message;
+
+    const logPrefix = isNoAdcFound
+      ? '[Database Firestore Background NO_ADC_FOUND]'
+      : '[Database Firestore Background Error]';
+    if (critical) {
+      console.error(`${logPrefix} ${operation}: ${message}`);
+    } else {
+      console.warn(`${logPrefix} ${operation}: ${message}`);
+    }
+
+    if (options?.emitMonitoring === false || this.isReportingBackgroundError || !backgroundFirestoreFailureHook) {
+      return;
+    }
+    const throttleKey = `${operation}:${isNoAdcFound ? 'NO_ADC' : 'ERR'}`;
+    const now = Date.now();
+    const lastSent = recentBackgroundFailureTimes.get(throttleKey) || 0;
+    if (now - lastSent < 60_000) {
+      return;
+    }
+    recentBackgroundFailureTimes.set(throttleKey, now);
+    this.isReportingBackgroundError = true;
+    try {
+      backgroundFirestoreFailureHook({ operation, message, isNoAdcFound, critical });
+    } catch {
+      // Never let a monitoring callback loop or crash
+    } finally {
+      this.isReportingBackgroundError = false;
+    }
+  }
+
+  private fireAndForgetSync(
+    collectionName: string,
+    docId: string,
+    data: any,
+    critical: boolean = false
+  ): void {
+    this.syncToFirestore(collectionName, docId, data)
+      .then((res) => {
+        if (!res.cloudPersisted && res.error && this.firestoreDb) {
+          this.reportBackgroundFirestoreError(`sync:${collectionName}/${docId}`, res.error, { critical });
+        }
+      })
+      .catch((err) => {
+        this.reportBackgroundFirestoreError(`sync:${collectionName}/${docId}`, err, { critical });
+      });
+  }
+
   private isStrictAuthoritativeUnavailable(): boolean {
     return (
       this.firestoreOverride === null ||
@@ -1445,7 +1558,7 @@ export class ProductionDatabase {
     this.db = this.init();
     if (this.firestoreDb && !isIsolatedTestEnv) {
       this.readyPromise = this.loadAuthoritativeFromFirestore().catch((err: any) => {
-        console.warn('[Database] Firestore startup sync warning:', err.message);
+        this.reportBackgroundFirestoreError('startup_ready_promise', err, { critical: true });
       });
     } else {
       this.readyPromise = Promise.resolve();
@@ -1462,12 +1575,15 @@ export class ProductionDatabase {
         .get()
         .then((doc: any) => ({ ok: true as const, doc }))
         .catch((delErr: any) => {
-          console.error('[Database Critical] Failed to fetch authoritative deleted template tombstones from Firestore during startup:', delErr.message);
+          this.reportBackgroundFirestoreError('startup_deleted_tombstones', delErr, { critical: true });
           return { ok: false as const, doc: null };
         });
 
       const optionalGet = <T = any>(promise: Promise<T>): Promise<T | null> =>
-        promise.catch(() => null);
+        promise.catch((err: any) => {
+          this.reportBackgroundFirestoreError('startup_optional_doc_get', err, { critical: false });
+          return null;
+        });
 
       const [
         walletsSnap,
@@ -1749,8 +1865,7 @@ export class ProductionDatabase {
       if (!isIsolatedTestEnv) {
         this.catalogueStatus = 'OFFLINE';
       }
-      runtimeDbGuardState.lastFirestoreError = err?.message || String(err);
-      console.warn('[Database] Firestore authoritative sync note:', err.message);
+      this.reportBackgroundFirestoreError('loadAuthoritativeFromFirestore', err, { critical: true });
     }
   }
 
@@ -2058,10 +2173,17 @@ export class ProductionDatabase {
     if (!fsDb) {
       return { success: false, cloudPersisted: false, error: 'Firestore Admin SDK not connected' };
     }
-    const sanitized =
-      collectionName === 'templates' && data && typeof data === 'object'
-        ? normalizeTemplateForFirestore(data as Template)
-        : normalizePlainFirestoreValue(data, { stripDataUrls: false, maxStringBytes: FIRESTORE_SAFE_STRING_BYTES });
+    let sanitized: any;
+    try {
+      sanitized =
+        collectionName === 'templates' && data && typeof data === 'object'
+          ? normalizeTemplateForFirestore(data as Template)
+          : normalizePlainFirestoreValue(data, { stripDataUrls: false, maxStringBytes: FIRESTORE_SAFE_STRING_BYTES });
+    } catch (prepErr: any) {
+      const prepMessage = sanitizeFirestoreErrorString(prepErr);
+      this.reportBackgroundFirestoreError(`prepare:${collectionName}/${docId}`, prepMessage, { critical: true });
+      return { success: false, cloudPersisted: false, error: prepMessage };
+    }
     const isCritical = ['auth_identities', 'users', 'wallets', 'templates'].includes(collectionName);
     const maxAttempts = isCritical ? 3 : 1;
     const isDurableLedger = ['generations', 'payments', 'subscriptions'].includes(collectionName);
@@ -2073,11 +2195,11 @@ export class ProductionDatabase {
         return { success: true, cloudPersisted: true };
       } catch (err: any) {
         if (attempt === effectiveMaxAttempts) {
-          console.error(`[Firestore Sync Critical] ${collectionName}/${docId} failed after ${attempt} attempts:`, err.message);
-          return { success: false, cloudPersisted: false, error: err.message };
+          this.reportBackgroundFirestoreError(`set:${collectionName}/${docId}`, err, { critical: isCritical || isDurableLedger });
+          return { success: false, cloudPersisted: false, error: sanitizeFirestoreErrorString(err) };
         }
         const delay = attempt * 150;
-        console.warn(`[Firestore Sync Retry] ${collectionName}/${docId} attempt ${attempt} failed: ${err.message}. Retrying in ${delay}ms...`);
+        console.warn(`[Firestore Sync Retry] ${collectionName}/${docId} attempt ${attempt} failed: ${sanitizeFirestoreErrorString(err)}. Retrying in ${delay}ms...`);
         await new Promise((r) => setTimeout(r, delay));
       }
     }
@@ -2090,7 +2212,7 @@ export class ProductionDatabase {
     try {
       await fsDb.collection(collectionName).doc(docId).delete();
     } catch (err: any) {
-      console.warn(`[Firestore Delete] ${collectionName}/${docId}:`, err.message);
+      this.reportBackgroundFirestoreError(`delete:${collectionName}/${docId}`, err, { critical: false });
     }
   }
 
@@ -2194,7 +2316,7 @@ export class ProductionDatabase {
     }
     if (persistIfShifted && tailDistance > 3) {
       this.save();
-      this.syncToFirestore('auth_identities', identity.userId, identity);
+      this.fireAndForgetSync('auth_identities', identity.userId, identity, true);
     }
   }
 
@@ -2209,7 +2331,7 @@ export class ProductionDatabase {
       const isAdminEmail = isAuthorizedAdminEmail(effectiveEmail);
       if (isAdminEmail && u.role !== 'admin') {
         u.role = 'admin';
-        this.syncToFirestore('users', u.id, u);
+        this.fireAndForgetSync('users', u.id, u, true);
       }
       return u;
     };
@@ -2258,7 +2380,7 @@ export class ProductionDatabase {
       const isAdminEmail = isAuthorizedAdminEmail(effectiveEmail);
       if (isAdminEmail && u.role !== 'admin') {
         u.role = 'admin';
-        this.syncToFirestore('users', u.id, u);
+        this.fireAndForgetSync('users', u.id, u, true);
       }
       return u;
     };
@@ -2393,7 +2515,7 @@ export class ProductionDatabase {
         existingUser.role = 'admin';
       }
       if (!params.skipBackgroundSync) {
-        this.syncToFirestore('users', existingUser.id, existingUser);
+        this.fireAndForgetSync('users', existingUser.id, existingUser, true);
       }
       let identity = this.db.authIdentities[existingUser.id];
       if (!identity) {
@@ -2413,7 +2535,7 @@ export class ProductionDatabase {
       if (params.email && !identity.email) identity.email = params.email;
       if (params.phone && !identity.phone) identity.phone = params.phone;
       if (!params.skipBackgroundSync) {
-        this.syncToFirestore('auth_identities', existingUser.id, identity);
+        this.fireAndForgetSync('auth_identities', existingUser.id, identity, true);
       }
       this.save();
       return { user: existingUser, token: sessionToken, isNewUser: false };
@@ -2456,9 +2578,9 @@ export class ProductionDatabase {
 
     this.save();
     if (!params.skipBackgroundSync) {
-      this.syncToFirestore('users', newUserId, newUser);
-      this.syncToFirestore('auth_identities', newUserId, newIdentity);
-      this.syncToFirestore('wallets', newUserId, this.db.wallets[newUserId]);
+      this.fireAndForgetSync('users', newUserId, newUser, true);
+      this.fireAndForgetSync('auth_identities', newUserId, newIdentity, true);
+      this.fireAndForgetSync('wallets', newUserId, this.db.wallets[newUserId], true);
     }
 
     return { user: newUser, token: sessionToken, isNewUser: true };
@@ -2467,7 +2589,7 @@ export class ProductionDatabase {
   public async saveUser(user: UserProfile): Promise<void> {
     this.db.users[user.id] = user;
     this.save();
-    this.syncToFirestore('users', user.id, user);
+    this.fireAndForgetSync('users', user.id, user, true);
   }
 
   public revokeToken(token: string): boolean {
@@ -2475,7 +2597,7 @@ export class ProductionDatabase {
       if (identity.sessionTokens && identity.sessionTokens.includes(token)) {
         identity.sessionTokens = identity.sessionTokens.filter(t => t !== token);
         this.save();
-        this.syncToFirestore('auth_identities', userId, identity);
+        this.fireAndForgetSync('auth_identities', userId, identity, false);
         return true;
       }
     }
@@ -3649,7 +3771,7 @@ export class ProductionDatabase {
       this.db.users[stored.userId].generationCount = (this.db.users[stored.userId].generationCount || 0) + 1;
     }
     this.save();
-    this.syncToFirestore('generations', stored.id, stored);
+    this.fireAndForgetSync('generations', stored.id, stored, true);
   }
 
   public async addGenerationAsync(gen: Generation): Promise<Generation> {
@@ -3703,7 +3825,7 @@ export class ProductionDatabase {
 
       Object.assign(gen, updates);
       this.save();
-      this.syncToFirestore('generations', genId, gen);
+      this.fireAndForgetSync('generations', genId, gen, true);
     }
   }
 
@@ -4459,7 +4581,7 @@ export class ProductionDatabase {
   public async setBanners(banners: HomeBannerItem[]): Promise<void> {
     this.db.banners = banners;
     this.save();
-    this.syncToFirestore('config', 'banners', { banners, updatedAt: new Date().toISOString() });
+    this.fireAndForgetSync('config', 'banners', { banners, updatedAt: new Date().toISOString() }, false);
     await this.bumpCatalogRevision();
   }
 
@@ -4545,7 +4667,7 @@ export class ProductionDatabase {
 
     this.db.pricingBanner = updated;
     this.save();
-    this.syncToFirestore('config', 'pricing_banner', updated);
+    this.fireAndForgetSync('config', 'pricing_banner', updated, false);
     return newItem;
   }
 
@@ -4565,7 +4687,7 @@ export class ProductionDatabase {
       }
       this.db.pricingBanner = currentConfig;
       this.save();
-      this.syncToFirestore('config', 'pricing_banner', currentConfig);
+      this.fireAndForgetSync('config', 'pricing_banner', currentConfig, false);
       return true;
     }
     return false;
@@ -4580,7 +4702,7 @@ export class ProductionDatabase {
     currentConfig.updatedAt = new Date().toISOString();
     this.db.pricingBanner = currentConfig;
     this.save();
-    this.syncToFirestore('config', 'pricing_banner', currentConfig);
+    this.fireAndForgetSync('config', 'pricing_banner', currentConfig, false);
     return item;
   }
 
@@ -4593,7 +4715,7 @@ export class ProductionDatabase {
     currentConfig.updatedAt = new Date().toISOString();
     this.db.pricingBanner = currentConfig;
     this.save();
-    this.syncToFirestore('config', 'pricing_banner', currentConfig);
+    this.fireAndForgetSync('config', 'pricing_banner', currentConfig, false);
     return item;
   }
 
@@ -4634,7 +4756,7 @@ export class ProductionDatabase {
     };
     this.db.pricingBanner = updated;
     this.save();
-    this.syncToFirestore('config', 'pricing_banner', updated);
+    this.fireAndForgetSync('config', 'pricing_banner', updated, false);
     return updated;
   }
 
@@ -4648,7 +4770,7 @@ export class ProductionDatabase {
   public setFaceSwapDemoVideoUrl(url: string): void {
     this.db.faceSwapDemoVideoUrl = url;
     this.save();
-    this.syncToFirestore('config', 'faceswap_demo', { demoVideoUrl: url, updatedAt: new Date().toISOString() });
+    this.fireAndForgetSync('config', 'faceswap_demo', { demoVideoUrl: url, updatedAt: new Date().toISOString() }, false);
   }
 
   public getFaceSwapTutorialConfig(publishedOnly: boolean = true): FaceSwapTutorialVideoConfig {
@@ -5199,7 +5321,7 @@ export class ProductionDatabase {
     }
 
     this.save();
-    this.syncToFirestore('user_likes', userId, { templateIds: this.db.userLikes[userId] });
+    this.fireAndForgetSync('user_likes', userId, { templateIds: this.db.userLikes[userId] }, false);
     return { isLiked: !isAlreadyLiked, totalLikes };
   }
 
@@ -5556,10 +5678,10 @@ export class ProductionDatabase {
       ...prompts
     };
     this.save();
-    this.syncToFirestore('config', 'category_prompts', {
+    this.fireAndForgetSync('config', 'category_prompts', {
       prompts: this.db.categoryPrompts,
       updatedAt: new Date().toISOString()
-    });
+    }, false);
     return this.db.categoryPrompts;
   }
 
@@ -5569,10 +5691,10 @@ export class ProductionDatabase {
     }
     this.db.categoryPrompts[category] = prompt.trim();
     this.save();
-    this.syncToFirestore('config', 'category_prompts', {
+    this.fireAndForgetSync('config', 'category_prompts', {
       prompts: this.db.categoryPrompts,
       updatedAt: new Date().toISOString()
-    });
+    }, false);
     return prompt.trim();
   }
 
@@ -5599,7 +5721,7 @@ export class ProductionDatabase {
       this.db.adminTestRuns = this.db.adminTestRuns.slice(0, 500);
     }
     this.save();
-    this.syncToFirestore('admin_test_runs', record.id, record);
+    this.fireAndForgetSync('admin_test_runs', record.id, record, false);
     return record;
   }
 
@@ -5631,7 +5753,7 @@ export class ProductionDatabase {
         (this.db as any).restrictedSubscriptions[existingSub.id] = restrictedRecord;
       }
       // Keep subscriptions index keyed in Firestore with accountDeleted: true
-      this.syncToFirestore('subscriptions', userId, restrictedRecord);
+      this.fireAndForgetSync('subscriptions', userId, restrictedRecord, true);
     }
 
     delete this.db.users[userId];
@@ -5644,10 +5766,10 @@ export class ProductionDatabase {
 
     this.save();
 
-    this.deleteFromFirestore('users', userId);
-    this.deleteFromFirestore('auth_identities', userId);
-    this.deleteFromFirestore('wallets', userId);
-    this.deleteFromFirestore('user_likes', userId);
+    this.deleteFromFirestore('users', userId).catch((err) => this.reportBackgroundFirestoreError(`delete:users/${userId}`, err, { critical: false }));
+    this.deleteFromFirestore('auth_identities', userId).catch((err) => this.reportBackgroundFirestoreError(`delete:auth_identities/${userId}`, err, { critical: false }));
+    this.deleteFromFirestore('wallets', userId).catch((err) => this.reportBackgroundFirestoreError(`delete:wallets/${userId}`, err, { critical: false }));
+    this.deleteFromFirestore('user_likes', userId).catch((err) => this.reportBackgroundFirestoreError(`delete:user_likes/${userId}`, err, { critical: false }));
 
     return true;
   }
@@ -6048,7 +6170,11 @@ export class ProductionDatabase {
       }
       await fsDb.collection('incidents').doc(String(alert.id)).set(payload, { merge: true });
     } catch (err: any) {
-      console.warn('[Incidents] Non-blocking persistIncidentRecord note:', err?.message || err);
+      // emitMonitoring: false prevents infinite recursion when Firestore/ADC itself is down
+      this.reportBackgroundFirestoreError(`persistIncidentRecord/${alert.id}`, err, {
+        critical: false,
+        emitMonitoring: false
+      });
     }
   }
 
@@ -6107,7 +6233,13 @@ export class ProductionDatabase {
     this.save();
     const fsDb = this.firestoreDb;
     if (fsDb) {
-      fsDb.collection('config').doc('fx_rate_cache').set(JSON.parse(JSON.stringify(record)), { merge: true }).catch(() => {});
+      fsDb
+        .collection('config')
+        .doc('fx_rate_cache')
+        .set(JSON.parse(JSON.stringify(record)), { merge: true })
+        .catch((err: any) => {
+          this.reportBackgroundFirestoreError('saveFxCacheRecord', err, { critical: false });
+        });
     }
   }
 
@@ -6131,7 +6263,13 @@ export class ProductionDatabase {
     this.save();
     const fsDb = this.firestoreDb;
     if (fsDb) {
-      fsDb.collection('owner_omni_tests').doc(record.id).set(JSON.parse(JSON.stringify(record)), { merge: true }).catch(() => {});
+      fsDb
+        .collection('owner_omni_tests')
+        .doc(record.id)
+        .set(JSON.parse(JSON.stringify(record)), { merge: true })
+        .catch((err: any) => {
+          this.reportBackgroundFirestoreError(`recordOwnerOmniTest/${record.id}`, err, { critical: false });
+        });
     }
     return record;
   }

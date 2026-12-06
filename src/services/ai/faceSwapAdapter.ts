@@ -291,7 +291,11 @@ Never blend, average, cross-apply, or fuse their faces.`;
 
     // Build prompt without duplicating instructions
     const recipePrompt = params.masterRecipePrompt?.trim() || '';
+    const alreadyHasUnifiedPrompt =
+      recipePrompt.includes('<!-- AI_PRIME_STUDIO_UNIFIED_PROMPT_v1 -->') ||
+      recipePrompt.includes('--- SELECTED TEMPLATE CUSTOMIZATION OPTIONS ---');
     const alreadyHasUserCustomInstructions = Boolean(
+      alreadyHasUnifiedPrompt ||
       (params.customInstructions && recipePrompt.includes(params.customInstructions.trim())) ||
       recipePrompt.includes('--- OPTIONAL CUSTOMER INSTRUCTIONS ---') ||
       recipePrompt.includes('USER_CUSTOM_INSTRUCTIONS:') ||
@@ -300,6 +304,7 @@ Never blend, average, cross-apply, or fuse their faces.`;
 
     let finalPrompt = '';
     const recipeHasIdentityRule =
+      alreadyHasUnifiedPrompt ||
       recipePrompt.includes('COUPLE DUAL IDENTITY') ||
       recipePrompt.includes('IDENTITY INTEGRITY') ||
       recipePrompt.includes('FACE SWAP IDENTITY');

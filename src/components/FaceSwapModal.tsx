@@ -19,11 +19,21 @@ import {
   Sliders
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { FaceSwapScene, FaceSwapGenerateRequest, Template, TutorialPlacementId } from '../types';
+import {
+  FaceSwapScene,
+  FaceSwapGenerateRequest,
+  Template,
+  TutorialPlacementId,
+  MAX_CUSTOMER_FREE_TEXT_LENGTH
+} from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { computeMultiPartSegments } from '../services/pricing/pricingService';
 import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 import { FaceSwapHelpModal, TutorialPlayerModal, HowItWorksControls } from './FaceSwapHelpModal';
+import {
+  containsHindiOrHinglish,
+  getEligibleCustomerOptions
+} from '../services/validation/customOptionsHelper';
 
 const MAX_FACESWAP_VIDEO_BYTES = 25 * 1024 * 1024;
 const DEFAULT_FACESWAP_DURATION_SECONDS = 7;
@@ -80,8 +90,9 @@ export const FaceSwapModal: React.FC = () => {
   // Face Reference Images (1 to 8 photos)
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
 
-  // Custom Instructions (Optional)
+  // Custom Instructions & Per-Scene Presets (Optional)
   const [customInstructions, setCustomInstructions] = useState<string>('');
+  const [selectedCustomOptionIds, setSelectedCustomOptionIds] = useState<string[]>([]);
 
   // Required Likeness Consent
   const [likenessConsentAccepted, setLikenessConsentAccepted] = useState<boolean>(false);
@@ -89,8 +100,8 @@ export const FaceSwapModal: React.FC = () => {
   // Tutorial Modal State
   const [tutorialModalPlacement, setTutorialModalPlacement] = useState<TutorialPlacementId | null>(null);
 
-  // Authoritative Credit Calculation
-  const [calculatedCredits, setCalculatedCredits] = useState<number>(activeScene?.creditCost || 27);
+  // Authoritative Credit Calculation (starts at 0 until server quote resolves)
+  const [calculatedCredits, setCalculatedCredits] = useState<number>(0);
   const [quotePartCount, setQuotePartCount] = useState<number>(1);
   const [quoteModelUsed, setQuoteModelUsed] = useState<string>('hf_mult_motion_control_flash');
   const [isCalculating, setIsCalculating] = useState<boolean>(false);
@@ -150,6 +161,7 @@ export const FaceSwapModal: React.FC = () => {
     setVideoSourceMode(faceSwapInitialMode === 'preset' ? 'preset' : 'upload');
     setPriceConfirmation(null);
     setPendingIdempotencyKey(null);
+    setSelectedCustomOptionIds([]);
     if (faceSwapInitialMode === 'upload' && !selectedFaceSwapScene) {
       setSelectedPresetVideo('');
     }
@@ -159,6 +171,35 @@ export const FaceSwapModal: React.FC = () => {
       setEndSeconds(Math.min(DEFAULT_FACESWAP_DURATION_SECONDS, clipLen));
     }
   }, [faceSwapModalOpen, faceSwapInitialMode, selectedFaceSwapScene]);
+
+  // Reset selected per-scene custom option IDs when switching scenes or source mode
+  useEffect(() => {
+    setSelectedCustomOptionIds([]);
+  }, [activeScene?.id, videoSourceMode]);
+
+  // Close nested sub-modals first, then FaceSwapModal on Escape
+  useEffect(() => {
+    if (!faceSwapModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (tutorialModalPlacement) {
+        setTutorialModalPlacement(null);
+        return;
+      }
+      if (faceSwapHelpOpen) {
+        setFaceSwapHelpOpen(false);
+        return;
+      }
+      if (priceConfirmation) {
+        setPriceConfirmation(null);
+        setPendingIdempotencyKey(null);
+        return;
+      }
+      setFaceSwapModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [faceSwapModalOpen, tutorialModalPlacement, faceSwapHelpOpen, priceConfirmation, setFaceSwapHelpOpen, setFaceSwapModalOpen]);
 
   const clipTotalDuration =
     videoSourceMode === 'upload'
@@ -444,7 +485,13 @@ export const FaceSwapModal: React.FC = () => {
       likenessConsentAccepted: true,
       idempotencyKey: activeIdemKey,
       faceReferenceBase64List: referenceImages,
-      customInstructions: customInstructions.trim() ? customInstructions.trim().slice(0, 300) : undefined
+      selectedCustomOptionIds:
+        videoSourceMode === 'preset' && selectedCustomOptionIds.length > 0
+          ? selectedCustomOptionIds
+          : undefined,
+      customInstructions: customInstructions.trim()
+        ? customInstructions.trim().slice(0, MAX_CUSTOMER_FREE_TEXT_LENGTH)
+        : undefined
     };
 
     const res = await generateFaceSwapVideo(payload);
@@ -916,23 +963,82 @@ export const FaceSwapModal: React.FC = () => {
 
           {showAdvancedSettings && (
             <div className="space-y-3 pt-2 border-t border-white/10">
+              {videoSourceMode === 'preset' && activeScene && (() => {
+                const scenePresetOptions = getEligibleCustomerOptions(activeScene);
+                if (scenePresetOptions.length === 0) return null;
+                return (
+                  <div className="space-y-2 pb-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-stone-200">
+                        Scene Presets ({selectedCustomOptionIds.length}/{scenePresetOptions.length})
+                      </span>
+                      {selectedCustomOptionIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCustomOptionIds([])}
+                          className="text-[10px] font-semibold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {scenePresetOptions.map((opt) => {
+                        const isSelected = selectedCustomOptionIds.includes(opt.id);
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedCustomOptionIds((prev) =>
+                                prev.includes(opt.id)
+                                  ? prev.filter((id) => id !== opt.id)
+                                  : [...prev, opt.id]
+                              )
+                            }
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#d4af37]/20 border-[#d4af37] text-[#f5d77f]'
+                                : 'bg-black/40 border-white/10 text-stone-300 hover:border-white/25'
+                            }`}
+                          >
+                            {isSelected ? '✓ ' : '+ '}
+                            {opt.labelEn}
+                            {opt.labelHi && opt.labelHi !== opt.labelEn ? ` · ${opt.labelHi}` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-stone-200">
                     Custom Instructions (Optional)
                   </label>
-                  <span className="text-[10px] text-stone-400">{customInstructions.length}/300</span>
+                  <span className="text-[10px] text-stone-400">
+                    {customInstructions.length}/{MAX_CUSTOMER_FREE_TEXT_LENGTH}
+                  </span>
                 </div>
                 <div className="relative rounded-2xl p-2.5 luxury-input-focus focus-within:border-[#f5d77f]/70">
                   <textarea
                     value={customInstructions}
-                    onChange={(e) => setCustomInstructions(e.target.value)}
+                    onChange={(e) =>
+                      setCustomInstructions(e.target.value.slice(0, MAX_CUSTOMER_FREE_TEXT_LENGTH))
+                    }
                     placeholder="Optional: e.g. Keep natural skin tone, soft lighting, or leave blank..."
                     rows={2}
-                    maxLength={300}
+                    maxLength={MAX_CUSTOMER_FREE_TEXT_LENGTH}
                     className="w-full bg-transparent text-xs text-white placeholder-stone-500 focus:outline-none resize-none leading-relaxed"
                   />
                 </div>
+                {containsHindiOrHinglish(customInstructions) && (
+                  <p className="text-[10px] text-amber-200/80 leading-relaxed">
+                    हिंदी / Hinglish निर्देश सुरक्षित रूप से सहेजे जाएंगे (सामान्य बदलाव स्थानीय नियम से समझे जाते हैं; जटिल निर्देशों के लिए आसान अंग्रेज़ी लिखना बेहतर रहेगा)।
+                  </p>
+                )}
               </div>
 
               <div
@@ -982,14 +1088,20 @@ export const FaceSwapModal: React.FC = () => {
               <div>
                 <span className="text-[10px] uppercase font-bold text-stone-400 block">Required</span>
                 <span className="text-xl font-black text-amber-300 font-mono tabular-nums">
-                  {calculatedCredits > 0
-                    ? `${calculatedCredits} ✦`
-                    : isCalculating
+                  {isCalculating
                     ? 'Calculating...'
-                    : `${activeScene?.creditCost || 27} ✦`}
+                    : calculatedCredits > 0
+                    ? `${calculatedCredits} ✦`
+                    : fxUnavailableMessage
+                    ? 'Updating...'
+                    : 'Quote Pending'}
                 </span>
                 <span className="text-[9px] text-stone-400 block">
-                  {fxUnavailableMessage ? 'Price updating…' : 'Credits Only'}
+                  {isCalculating
+                    ? 'Fetching live quote…'
+                    : fxUnavailableMessage
+                    ? 'Price updating…'
+                    : 'Credits Only'}
                 </span>
               </div>
               <div className="w-8 h-8 rounded-full bg-amber-500/20 flex items-center justify-center text-amber-400">
@@ -1034,8 +1146,8 @@ export const FaceSwapModal: React.FC = () => {
                     : introOfferState === 'pending_reconciliation'
                     ? 'Verify Pending ₹1 Payment'
                     : isIntroEligible
-                    ? 'Unlock Credits · Pro Pass (₹1)'
-                    : 'Unlock Credits · Pro Plans'}
+                    ? 'Unlock Credits · ₹1 Intro Offer'
+                    : 'Unlock Credits · View Plans'}
                 </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
@@ -1126,11 +1238,13 @@ export const FaceSwapModal: React.FC = () => {
 
             <div className="relative z-[1] flex items-center gap-1 px-3 py-1 rounded-xl bg-black/55 text-[#f5d77f] border border-[#d4af37]/45 text-xs font-bold tabular-nums shrink-0">
               <span>
-                {calculatedCredits > 0
-                  ? `${calculatedCredits} Credits`
-                  : isCalculating
+                {isCalculating
                   ? 'Calculating...'
-                  : `${activeScene?.creditCost || 27} Credits`}
+                  : calculatedCredits > 0
+                  ? `${calculatedCredits} Credits`
+                  : fxUnavailableMessage
+                  ? 'Updating...'
+                  : 'Quote Pending'}
               </span>
             </div>
           </button>

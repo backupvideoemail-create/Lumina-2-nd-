@@ -52,8 +52,20 @@ import {
   TutorialVideoItem,
   TutorialsByPlacement,
   TutorialPlacementGuide,
-  TutorialGuidesByPlacement
+  TutorialGuidesByPlacement,
+  TemplateCustomOption,
+  TemplateCustomOptionCapability,
+  MAX_CUSTOM_OPTIONS_PER_TEMPLATE,
+  MAX_CUSTOM_OPTION_LABEL_LENGTH,
+  MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH
 } from '../types';
+import {
+  getAllowedCustomOptionCapabilities,
+  CAPABILITY_LABELS,
+  generateLocalCustomOptionDrafts,
+  CustomOptionDraft,
+  validateAndSanitizeTemplateCustomOptions
+} from '../services/validation/customOptionsHelper';
 import {
   normalizeTemplateReadinessStatus,
   normalizeFaceSwapSceneAdminStatus,
@@ -526,6 +538,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [bannerDurationSeconds, setBannerDurationSeconds] = useState<number>(DEFAULT_BANNER_DURATION_SECONDS);
   const [tplAllowWardrobeChoice, setTplAllowWardrobeChoice] = useState<boolean>(false);
   const [tplDefaultWardrobeSource, setTplDefaultWardrobeSource] = useState<'AUTO' | 'CUSTOMER_PHOTO' | 'TEMPLATE_VIDEO'>('AUTO');
+  const [tplCustomOptions, setTplCustomOptions] = useState<TemplateCustomOption[]>([]);
+  const [customOptionDrafts, setCustomOptionDrafts] = useState<CustomOptionDraft[]>([]);
+  const [customOptionsError, setCustomOptionsError] = useState<string | null>(null);
   const [adapterAuditList, setAdapterAuditList] = useState<any[]>([]);
   const [isLoadingAdapters, setIsLoadingAdapters] = useState<boolean>(false);
 
@@ -1445,6 +1460,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     fetchTemplateOperationRecommendation(inferredOp, tpl.type, false);
 
     setRecipeDrivingVideoPreview('');
+    setTplCustomOptions(
+      Array.isArray(tpl.customerCustomizationOptions) ? tpl.customerCustomizationOptions : []
+    );
+    setCustomOptionDrafts([]);
+    setCustomOptionsError(null);
     setSubTab('edit');
   };
 
@@ -1678,6 +1698,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             durationSeconds: resolvedDuration,
             recipe: recipePayload,
             requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined,
+            customerCustomizationOptions: tplCustomOptions,
             providerCostUsd: resolveAuthoritativeTemplatePricing({
               modelId: recipeModel,
               type: tplDetectedType,
@@ -1814,6 +1835,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             durationSeconds: resolvedDuration,
             recipe: recipePayload,
             requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined,
+            customerCustomizationOptions: tplCustomOptions.length > 0 ? tplCustomOptions : undefined,
             providerCostUsd: resolveAuthoritativeTemplatePricing({
               modelId: recipeModel,
               type: tplDetectedType,
@@ -1857,6 +1879,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             setTplSampleBefore('');
             setRecipeDrivingVideoPreview('');
             setRecipeDrivingVideoUrl('');
+            setTplCustomOptions([]);
+            setCustomOptionDrafts([]);
+            setCustomOptionsError(null);
             setImportNotice(null);
           } else {
             const errMsg =
@@ -4299,6 +4324,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         setTplSampleFaceThumbnail('');
                         setRecipeDrivingVideoUrl('');
                         setRecipeDrivingVideoPreview('');
+                        setTplCustomOptions([]);
+                        setCustomOptionDrafts([]);
+                        setCustomOptionsError(null);
                         setTplRoutingMode('auto');
                         setTplOperation('PHOTO_GENERATION');
                         setShowManualOverride(false);
@@ -6173,6 +6201,291 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {/* Per-Template Customer Customization Options (Optional, Max 5, Capability-Filtered) */}
+                  {(() => {
+                    const candidateTplContext = {
+                      type: tplDetectedType,
+                      engine: tplEngine,
+                      provider: recipeProvider,
+                      model: recipeModel,
+                      workflow: recipeWorkflow,
+                      inputType: tplInputType,
+                      title: tplTitle,
+                      description: tplDescription,
+                      category: tplCategory,
+                      recipe: {
+                        provider: recipeProvider,
+                        model: recipeModel,
+                        engine: tplEngine,
+                        workflow: recipeWorkflow,
+                        inputType: tplInputType,
+                        prompt: recipePrompt
+                      }
+                    } as Partial<Template>;
+                    const allowedCaps = getAllowedCustomOptionCapabilities(candidateTplContext);
+                    const handleSuggestLocalDrafts = () => {
+                      const drafts = generateLocalCustomOptionDrafts(candidateTplContext).filter(
+                        (d) => !tplCustomOptions.some((existingOpt) => existingOpt.id === d.id)
+                      );
+                      setCustomOptionDrafts(drafts);
+                      setCustomOptionsError(
+                        drafts.length === 0
+                          ? 'No additional unused local draft suggestions match this template capability.'
+                          : null
+                      );
+                    };
+                    const handleApproveDraft = (draft: CustomOptionDraft) => {
+                      if (tplCustomOptions.length >= MAX_CUSTOM_OPTIONS_PER_TEMPLATE) {
+                        setCustomOptionsError(
+                          `Maximum ${MAX_CUSTOM_OPTIONS_PER_TEMPLATE} options allowed per template. Remove one before approving another.`
+                        );
+                        return;
+                      }
+                      const { isDraft: _isDraft, draftReasonHi: _reason, ...cleanOpt } = draft;
+                      const candidateList = [...tplCustomOptions, cleanOpt];
+                      const check = validateAndSanitizeTemplateCustomOptions(candidateList, candidateTplContext);
+                      if (!check.ok) {
+                        setCustomOptionsError(check.error);
+                        return;
+                      }
+                      setTplCustomOptions(check.options);
+                      setCustomOptionDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+                      setCustomOptionsError(null);
+                    };
+                    const handleAddBlankOption = () => {
+                      if (tplCustomOptions.length >= MAX_CUSTOM_OPTIONS_PER_TEMPLATE) {
+                        setCustomOptionsError(`Maximum ${MAX_CUSTOM_OPTIONS_PER_TEMPLATE} options allowed per template.`);
+                        return;
+                      }
+                      const defaultCap: TemplateCustomOptionCapability = allowedCaps[0] || 'visual_edit';
+                      const nextIdx = tplCustomOptions.length + 1;
+                      const newOpt: TemplateCustomOption = {
+                        id: `custom_opt_${Date.now().toString(36).slice(-4)}_${nextIdx}`,
+                        labelHi: '',
+                        labelEn: '',
+                        promptDirectiveEn: '',
+                        capability: defaultCap,
+                        enabled: true
+                      };
+                      setTplCustomOptions((prev) => [...prev, newOpt]);
+                      setCustomOptionsError(null);
+                    };
+
+                    return (
+                      <div className="mt-3 pt-3 border-t border-white/10 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <label className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
+                              <Sliders className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Customer Quick Options (Optional · {tplCustomOptions.length}/{MAX_CUSTOM_OPTIONS_PER_TEMPLATE})</span>
+                            </label>
+                            <p className="text-[10px] text-stone-400 mt-0.5">
+                              {allowedCaps.length > 0
+                                ? `Allowed for this model: ${allowedCaps.map((c) => CAPABILITY_LABELS[c]?.labelEn || c).join(', ')}`
+                                : 'Current model/workflow has no editable customer option capabilities.'}
+                            </p>
+                          </div>
+                          {allowedCaps.length > 0 && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={handleSuggestLocalDrafts}
+                                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[10px] font-bold cursor-pointer"
+                              >
+                                Suggest Drafts (Local)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleAddBlankOption}
+                                disabled={tplCustomOptions.length >= MAX_CUSTOM_OPTIONS_PER_TEMPLATE}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-40 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                + Add Option
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {customOptionsError && (
+                          <div className="p-2 rounded-lg bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-200">
+                            {customOptionsError}
+                          </div>
+                        )}
+
+                        {customOptionDrafts.length > 0 && (
+                          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold text-amber-200 uppercase tracking-wider">
+                                Zero-Cost Local Drafts (Owner Approval Required)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setCustomOptionDrafts([])}
+                                className="text-[10px] text-stone-400 hover:text-white cursor-pointer"
+                              >
+                                Dismiss All
+                              </button>
+                            </div>
+                            <div className="space-y-1.5">
+                              {customOptionDrafts.map((draft) => (
+                                <div key={draft.id} className="p-2 rounded-lg bg-black/40 border border-white/10 flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-[11px] font-bold text-white truncate">
+                                      {draft.labelEn} · <span className="text-amber-300">{draft.labelHi}</span>
+                                    </div>
+                                    <div className="text-[10px] text-stone-400 truncate">{draft.promptDirectiveEn}</div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApproveDraft(draft)}
+                                      className="px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 text-[10px] font-bold cursor-pointer"
+                                    >
+                                      Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCustomOptionDrafts((prev) => prev.filter((d) => d.id !== draft.id))}
+                                      className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 text-stone-400 text-[10px] cursor-pointer"
+                                    >
+                                      Ignore
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {tplCustomOptions.map((opt, idx) => (
+                          <div key={opt.id} className="p-2.5 rounded-xl bg-black/40 border border-white/10 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono text-stone-400">
+                                #{idx + 1} · ID: {opt.id}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <label className="flex items-center gap-1 text-[10px] text-stone-300 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={opt.enabled !== false}
+                                    onChange={(e) => {
+                                      const next = [...tplCustomOptions];
+                                      next[idx] = { ...opt, enabled: e.target.checked };
+                                      setTplCustomOptions(next);
+                                    }}
+                                    className="accent-amber-400"
+                                  />
+                                  <span>Enabled</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => setTplCustomOptions((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="text-[10px] text-stone-400">
+                                  English Label ({opt.labelEn.length}/{MAX_CUSTOM_OPTION_LABEL_LENGTH})
+                                </label>
+                                <input
+                                  type="text"
+                                  value={opt.labelEn}
+                                  maxLength={MAX_CUSTOM_OPTION_LABEL_LENGTH}
+                                  onChange={(e) => {
+                                    const next = [...tplCustomOptions];
+                                    next[idx] = { ...opt, labelEn: e.target.value.slice(0, MAX_CUSTOM_OPTION_LABEL_LENGTH) };
+                                    setTplCustomOptions(next);
+                                  }}
+                                  placeholder="e.g. Royal Black Outfit"
+                                  className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-white text-[11px]"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[10px] text-stone-400">
+                                  Hindi Label ({opt.labelHi.length}/{MAX_CUSTOM_OPTION_LABEL_LENGTH})
+                                </label>
+                                <input
+                                  type="text"
+                                  value={opt.labelHi}
+                                  maxLength={MAX_CUSTOM_OPTION_LABEL_LENGTH}
+                                  onChange={(e) => {
+                                    const next = [...tplCustomOptions];
+                                    next[idx] = { ...opt, labelHi: e.target.value.slice(0, MAX_CUSTOM_OPTION_LABEL_LENGTH) };
+                                    setTplCustomOptions(next);
+                                  }}
+                                  placeholder="जैसे: रॉयल ब्लैक आउटफिट"
+                                  className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-white text-[11px]"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="text-[10px] text-stone-400">
+                                Server English Prompt Directive ({opt.promptDirectiveEn.length}/{MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH})
+                              </label>
+                              <input
+                                type="text"
+                                value={opt.promptDirectiveEn}
+                                maxLength={MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH}
+                                onChange={(e) => {
+                                  const next = [...tplCustomOptions];
+                                  next[idx] = {
+                                    ...opt,
+                                    promptDirectiveEn: e.target.value.slice(0, MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH)
+                                  };
+                                  setTplCustomOptions(next);
+                                }}
+                                placeholder="Authoritative English instruction applied server-side"
+                                className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-white text-[11px]"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="text-[10px] text-stone-400">Capability</label>
+                                <select
+                                  value={opt.capability}
+                                  onChange={(e) => {
+                                    const next = [...tplCustomOptions];
+                                    next[idx] = { ...opt, capability: e.target.value as TemplateCustomOptionCapability };
+                                    setTplCustomOptions(next);
+                                  }}
+                                  className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-white text-[11px]"
+                                >
+                                  {(allowedCaps.length > 0 ? allowedCaps : [opt.capability]).map((cap) => (
+                                    <option key={cap} value={cap}>
+                                      {CAPABILITY_LABELS[cap]?.labelEn || cap}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="text-[10px] text-stone-400">Conflict Group (Optional)</label>
+                                <input
+                                  type="text"
+                                  value={opt.conflictGroup || ''}
+                                  maxLength={32}
+                                  onChange={(e) => {
+                                    const next = [...tplCustomOptions];
+                                    next[idx] = { ...opt, conflictGroup: e.target.value || undefined };
+                                    setTplCustomOptions(next);
+                                  }}
+                                  placeholder="e.g. outfit_style"
+                                  className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg bg-stone-900 border border-white/10 text-white text-[11px]"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Step 4: Template Details & Metadata */}

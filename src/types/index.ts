@@ -100,6 +100,29 @@ export interface TemplateExecutionRecipe {
 
 export type TemplateRoutingMode = 'auto' | 'manual';
 
+export type TemplateCustomOptionCapability =
+  | 'visual_edit'
+  | 'outfit_change'
+  | 'lighting_mood'
+  | 'video_motion_style'
+  | 'object_swap'
+  | 'caption_text';
+
+export interface TemplateCustomOption {
+  id: string;
+  labelHi: string;
+  labelEn: string;
+  promptDirectiveEn: string;
+  capability: TemplateCustomOptionCapability;
+  enabled: boolean;
+  conflictGroup?: string;
+}
+
+export const MAX_CUSTOM_OPTIONS_PER_TEMPLATE = 5;
+export const MAX_CUSTOM_OPTION_LABEL_LENGTH = 48;
+export const MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH = 160;
+export const MAX_CUSTOMER_FREE_TEXT_LENGTH = 300;
+
 export type SemanticInputRole =
   | 'CUSTOMER_SOURCE_PHOTO'
   | 'CUSTOMER_SOURCE_PHOTO_PERSON_A'
@@ -201,6 +224,7 @@ export interface Template {
   operation?: string;
   recommendedModel?: string;
   recommendationReason?: string;
+  customerCustomizationOptions?: TemplateCustomOption[];
 }
 
 export interface UserProfile {
@@ -373,6 +397,8 @@ export interface Generation {
   };
   isIterativeEdit?: boolean;
   customPrompt?: string;
+  selectedCustomOptionIds?: string[];
+  originalCustomInstruction?: string;
   pipelineDiagnostics?: GenerationPipelineDiagnostics;
   pricingSnapshot?: {
     capturedAt: string;
@@ -535,6 +561,7 @@ export interface FaceSwapScene {
   operation?: string;
   recommendedModel?: string;
   recommendationReason?: string;
+  customerCustomizationOptions?: TemplateCustomOption[];
 }
 
 export interface FxRateStatus {
@@ -619,6 +646,7 @@ export interface FaceSwapGenerateRequest {
   faceReferenceUrls?: string[];
   faceReferenceBase64List?: string[];
   customInstructions?: string;
+  selectedCustomOptionIds?: string[];
 }
 
 export type TutorialPlacementId =

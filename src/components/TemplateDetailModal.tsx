@@ -34,6 +34,10 @@ import {
   isSmartCanvasCustomization,
   resolveTemplateInputSlots
 } from '../services/validation/templateReadiness';
+import {
+  getEligibleCustomerOptions,
+  containsHindiOrHinglish
+} from '../services/validation/customOptionsHelper';
 import { useApp } from '../context/AppContext';
 import { isVideoMedia } from '../utils/mediaUtils';
 import {
@@ -91,6 +95,7 @@ export const TemplateDetailModal: React.FC = () => {
   const [videoError, setVideoError] = useState(false);
   const [activeVideoTab, setActiveVideoTab] = useState<'before' | 'after'>('after');
   const [customPrompt, setCustomPrompt] = useState('');
+  const [selectedCustomOptionIds, setSelectedCustomOptionIds] = useState<string[]>([]);
   const [copiedError, setCopiedError] = useState(false);
   const [liveFxStatus, setLiveFxStatus] = useState<FxRateStatus | null>(null);
   const [diagnosticDetails, setDiagnosticDetails] = useState<{
@@ -164,6 +169,7 @@ export const TemplateDetailModal: React.FC = () => {
     setVideoError(false);
     setActiveVideoTab('after');
     setCustomPrompt('');
+    setSelectedCustomOptionIds([]);
     setSliderPosition(50);
     setIsDraggingSlider(false);
     setCopiedError(false);
@@ -559,6 +565,30 @@ export const TemplateDetailModal: React.FC = () => {
     newRequiredCredits: number;
     idempotencyKey: string;
   } | null>(null);
+
+  // Close nested sub-modals/picker first, then TemplateDetailModal on Escape
+  useEffect(() => {
+    if (!selectedTemplate) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (tutorialModalOpen) {
+        setTutorialModalOpen(false);
+        return;
+      }
+      if (priceConfirmation) {
+        setPriceConfirmation(null);
+        setPendingIdempotencyKey(null);
+        return;
+      }
+      if (isPickerOpen) {
+        setIsPickerOpen(false);
+        return;
+      }
+      setSelectedTemplate(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedTemplate, tutorialModalOpen, priceConfirmation, isPickerOpen, setSelectedTemplate]);
 
   useEffect(() => {
     if (selectedTemplate) {
@@ -1046,7 +1076,8 @@ export const TemplateDetailModal: React.FC = () => {
       model: tpl.model,
       wardrobeSource,
       wardrobeSourceA,
-      wardrobeSourceB
+      wardrobeSourceB,
+      selectedCustomOptionIds: selectedCustomOptionIds.length > 0 ? selectedCustomOptionIds : undefined
     };
 
     if (!user) {
@@ -1088,7 +1119,8 @@ export const TemplateDetailModal: React.FC = () => {
             likenessConsentAccepted: true,
             idempotencyKey: activeIdemKey,
             faceReferenceBase64List: faceRefPhotos,
-            customInstructions: finalPrompt ? finalPrompt.slice(0, 300) : undefined
+            customInstructions: finalPrompt ? finalPrompt.slice(0, 300) : undefined,
+            selectedCustomOptionIds: selectedCustomOptionIds.length > 0 ? selectedCustomOptionIds : undefined
           })
         : await createGeneration(
             tpl.id,
@@ -1429,7 +1461,7 @@ export const TemplateDetailModal: React.FC = () => {
               {/* Subtle Buffering Indicator Overlay while seeking or waiting on slow connection */}
               {isVideoLoading && !videoError && isCurrentSrcPlayableVideo && (
                 <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
-                  <div className="w-10 h-10 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center shadow-lg">
+                  <div className="w-10 h-10 rounded-full bg-black/80 border border-white/15 flex items-center justify-center shadow-lg">
                     <div className="w-5 h-5 border-2 border-amber-400/25 border-t-amber-400 rounded-full animate-spin" />
                   </div>
                 </div>
@@ -1442,10 +1474,10 @@ export const TemplateDetailModal: React.FC = () => {
               {/* Floating Top Badge & YouTube-Style Auto Quality Selector */}
               <div className="absolute top-4 left-4 z-20 flex items-center gap-2 flex-wrap">
                 <span
-                  className={`px-2.5 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider backdrop-blur-md shadow-md pointer-events-none ${
+                  className={`px-2.5 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider shadow-md pointer-events-none ${
                     activeVideoTab === 'before'
-                      ? 'bg-sky-500/30 border-sky-400/60 text-sky-100'
-                      : 'bg-amber-500/30 border-amber-400/60 text-amber-200'
+                      ? 'bg-sky-950/90 border-sky-400/60 text-sky-100'
+                      : 'bg-amber-950/90 border-amber-400/60 text-amber-200'
                   }`}
                 >
                   {activeVideoTab === 'before' ? 'Original Driving Video' : 'AI Rendered Video Result'}
@@ -1469,12 +1501,12 @@ export const TemplateDetailModal: React.FC = () => {
                       }
                     }}
                     title="Tap to switch playback quality (Auto, 720p, 480p)"
-                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold tracking-tight backdrop-blur-md shadow flex items-center gap-1.5 cursor-pointer transition-all ${
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold tracking-tight shadow flex items-center gap-1.5 cursor-pointer transition-all ${
                       hdStatus === 'upgraded'
-                        ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-300'
+                        ? 'bg-emerald-950/90 border-emerald-400/50 text-emerald-300'
                         : qualityMode === 'auto'
-                        ? 'bg-black/75 border-[#d4af37]/50 text-[#f5d77f] hover:bg-black/90'
-                        : 'bg-black/75 border-white/25 text-white hover:bg-black/90'
+                        ? 'bg-black/85 border-[#d4af37]/50 text-[#f5d77f] hover:bg-black'
+                        : 'bg-black/85 border-white/25 text-white hover:bg-black'
                     }`}
                   >
                     <span
@@ -1533,7 +1565,7 @@ export const TemplateDetailModal: React.FC = () => {
                       if (videoPlayerRef.current) videoPlayerRef.current.muted = true;
                     }
                   }}
-                  className="p-2 rounded-full bg-black/65 backdrop-blur-md border border-white/20 text-white hover:bg-black/85 transition-all cursor-pointer"
+                  className="p-2 rounded-full bg-black/80 border border-white/20 text-white hover:bg-black transition-all cursor-pointer"
                   title={isVideoMuted ? 'Tap to unmute sound' : 'Tap to mute sound'}
                 >
                   {isVideoMuted ? <VolumeX className="w-3.5 h-3.5 text-stone-400" /> : <Volume2 className="w-3.5 h-3.5 text-amber-300" />}
@@ -1542,7 +1574,7 @@ export const TemplateDetailModal: React.FC = () => {
 
               {/* Face sample pill if present */}
               {sampleFaceThumb && (
-                <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 p-1.5 rounded-2xl bg-black/85 backdrop-blur-xl border border-white/20 shadow-2xl pointer-events-none">
+                <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 p-1.5 rounded-2xl bg-black/90 border border-white/20 shadow-2xl pointer-events-none">
                   <img
                     src={sampleFaceThumb}
                     alt="Face sample"
@@ -1652,19 +1684,19 @@ export const TemplateDetailModal: React.FC = () => {
 
                 {/* High-contrast floating BEFORE & AFTER Labels */}
                 <div className="absolute top-4 left-4 z-20 pointer-events-none">
-                  <span className="px-2.5 py-1 rounded-full bg-sky-500/35 border border-sky-400/60 text-sky-100 text-[10px] font-black uppercase tracking-wider backdrop-blur-md shadow-md">
+                  <span className="px-2.5 py-1 rounded-full bg-sky-950/90 border border-sky-400/60 text-sky-100 text-[10px] font-black uppercase tracking-wider shadow-md">
                     BEFORE (Original)
                   </span>
                 </div>
                 <div className="absolute top-4 right-4 z-20 pointer-events-none">
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/35 border border-emerald-400/60 text-emerald-100 text-[10px] font-black uppercase tracking-wider backdrop-blur-md shadow-md">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/60 text-emerald-100 text-[10px] font-black uppercase tracking-wider shadow-md">
                     AFTER (AI Result)
                   </span>
                 </div>
 
                 {/* Center Drag Instruction Hint */}
                 <div className="absolute bottom-4 inset-x-0 mx-auto w-fit z-20 pointer-events-none">
-                  <div className="px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/20 text-[10px] font-semibold text-stone-300 flex items-center gap-1.5 shadow-lg">
+                  <div className="px-3 py-1 rounded-full bg-black/85 border border-white/20 text-[10px] font-semibold text-stone-300 flex items-center gap-1.5 shadow-lg">
                     <span>◀ Slide to compare transformation ▶</span>
                   </div>
                 </div>
@@ -1675,10 +1707,10 @@ export const TemplateDetailModal: React.FC = () => {
             {!hasBeforeAfterComparison && (
               <div className="absolute top-4 left-4 z-20 pointer-events-none">
                 <span
-                  className={`px-2.5 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider backdrop-blur-md shadow-md ${
+                  className={`px-2.5 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider shadow-md ${
                     hasActualSample
-                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-                      : 'bg-stone-900/80 border-white/20 text-stone-300'
+                      ? 'bg-emerald-950/90 border-emerald-400/40 text-emerald-300'
+                      : 'bg-stone-900/90 border-white/20 text-stone-300'
                   }`}
                 >
                   {hasActualSample ? 'AI Sample Result' : 'Style Reference Preview'}
@@ -1688,7 +1720,7 @@ export const TemplateDetailModal: React.FC = () => {
 
             {/* COMPACT FACE THUMBNAIL BADGE */}
             {sampleFaceThumb && (
-              <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 p-1.5 rounded-2xl bg-black/85 backdrop-blur-xl border border-white/20 shadow-2xl">
+              <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 p-1.5 rounded-2xl bg-black/90 border border-white/20 shadow-2xl">
                 <img
                   src={sampleFaceThumb}
                   alt="Display-only face sample"
@@ -2276,6 +2308,23 @@ export const TemplateDetailModal: React.FC = () => {
                 {/* Customize Your Result (Optional) */}
                 {(() => {
                   const isSmartCanvasCustom = isSmartCanvasCustomization(tpl);
+                  const eligibleCustomOptions = getEligibleCustomerOptions(tpl);
+                  const hasHindiOrHinglish = containsHindiOrHinglish(customPrompt) || /[^\x00-\x7F]/.test(customPrompt);
+                  const togglePresetOption = (optId: string, conflictGroup?: string) => {
+                    setSelectedCustomOptionIds((prev) => {
+                      if (prev.includes(optId)) {
+                        return prev.filter((id) => id !== optId);
+                      }
+                      const nextBase = conflictGroup
+                        ? prev.filter((id) => {
+                            const existingOpt = eligibleCustomOptions.find((o) => o.id === id);
+                            return existingOpt?.conflictGroup !== conflictGroup;
+                          })
+                        : prev;
+                      return [...nextBase, optId];
+                    });
+                  };
+
                   return (
                     <div className="pt-2 border-t border-white/10 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -2294,35 +2343,68 @@ export const TemplateDetailModal: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Customization suggestions">
-                        {getBilingualCustomizationChips(tpl, 'pre_gen').map((chip) => {
-                          const isSelected = customPrompt.toLowerCase().includes(chip.promptDirective.toLowerCase());
-                          return (
-                            <button
-                              key={chip.id}
-                              type="button"
-                              onClick={() => {
-                                setCustomPrompt((prev) => {
-                                  const cleanPrev = prev.trim();
-                                  if (cleanPrev.toLowerCase().includes(chip.promptDirective.toLowerCase())) {
-                                    return prev;
-                                  }
-                                  const separator = isSmartCanvasCustom ? ' · ' : '; ';
-                                  const next = cleanPrev ? `${cleanPrev}${separator}${chip.promptDirective}` : chip.promptDirective;
-                                  return next.slice(0, 300);
-                                });
-                              }}
-                              className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
-                                isSelected
-                                  ? 'luxury-irid-thin-selected text-amber-100'
-                                  : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
-                              }`}
-                            >
-                              <span className="text-[11px] font-semibold leading-tight">{chip.labelEn}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {eligibleCustomOptions.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px] text-stone-400">
+                            <span>Template Quick Options (separate from 300-char note)</span>
+                            {selectedCustomOptionIds.length > 0 && (
+                              <span className="text-amber-300 font-semibold">{selectedCustomOptionIds.length} selected</span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Per-template customization options">
+                            {eligibleCustomOptions.map((opt) => {
+                              const isSelected = selectedCustomOptionIds.includes(opt.id);
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => togglePresetOption(opt.id, opt.conflictGroup)}
+                                  className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
+                                    isSelected
+                                      ? 'luxury-irid-thin-selected text-amber-100'
+                                      : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
+                                  }`}
+                                >
+                                  <span className="text-[11px] font-semibold leading-tight">{opt.labelEn}</span>
+                                  {opt.labelHi && opt.labelHi !== opt.labelEn && (
+                                    <span className="text-[10px] text-stone-400 leading-tight">{opt.labelHi}</span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Customization suggestions">
+                          {getBilingualCustomizationChips(tpl, 'pre_gen').map((chip) => {
+                            const isSelected = customPrompt.toLowerCase().includes(chip.promptDirective.toLowerCase());
+                            return (
+                              <button
+                                key={chip.id}
+                                type="button"
+                                onClick={() => {
+                                  setCustomPrompt((prev) => {
+                                    const cleanPrev = prev.trim();
+                                    if (cleanPrev.toLowerCase().includes(chip.promptDirective.toLowerCase())) {
+                                      return prev;
+                                    }
+                                    const separator = isSmartCanvasCustom ? ' · ' : '; ';
+                                    const next = cleanPrev ? `${cleanPrev}${separator}${chip.promptDirective}` : chip.promptDirective;
+                                    return next.slice(0, 300);
+                                  });
+                                }}
+                                className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
+                                  isSelected
+                                    ? 'luxury-irid-thin-selected text-amber-100'
+                                    : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
+                                }`}
+                              >
+                                <span className="text-[11px] font-semibold leading-tight">{chip.labelEn}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       <textarea
                         id="custom-instructions-input"
@@ -2337,6 +2419,12 @@ export const TemplateDetailModal: React.FC = () => {
                         }
                         className="w-full px-3 py-2 rounded-xl luxury-input-focus text-xs text-white placeholder-stone-500 resize-none"
                       />
+
+                      {hasHindiOrHinglish && (
+                        <p className="text-[10px] text-amber-200/85 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5 leading-snug">
+                          Hindi / Hinglish local fallback active: आपका मूल निर्देश सुरक्षित रखा गया है और सामान्य शब्द स्थानीय शब्दकोश से रूपांतरित किए गए हैं (कोई बाहरी translation API कॉल नहीं की जाती)।
+                        </p>
+                      )}
                     </div>
                   );
                 })()}
@@ -2480,7 +2568,7 @@ export const TemplateDetailModal: React.FC = () => {
                       loading="lazy"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                     />
-                    <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[8px] font-bold text-amber-300">
+                    <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/85 text-[8px] font-bold text-amber-300">
                       {rel.creditCost} ✦
                     </div>
                   </div>

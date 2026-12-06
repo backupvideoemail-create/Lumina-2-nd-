@@ -1,29 +1,68 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ShieldAlert } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { HomeView } from './views/HomeView';
-import { TemplatesView } from './views/TemplatesView';
-import { CreationsView } from './views/CreationsView';
-import { ProfileView } from './views/ProfileView';
 import { BottomNav } from './components/BottomNav';
-import { Drawer } from './components/Drawer';
-import { TemplateDetailModal } from './components/TemplateDetailModal';
-import { InsufficientCreditsModal } from './components/InsufficientCreditsModal';
-import { GenerationViewerModal } from './components/GenerationViewerModal';
-import { PlansModal } from './components/PlansModal';
-import { TopUpModal } from './components/TopUpModal';
-import { TransactionLedgerModal } from './components/TransactionLedgerModal';
-import { SupportModal } from './components/SupportModal';
-import { LegalModal } from './components/LegalModal';
-import { ReportModal } from './components/ReportModal';
-import { AuthModal } from './components/AuthModal';
-import { FaceSwapModal } from './components/FaceSwapModal';
-import { TemplateManagerModal } from './components/TemplateManagerModal';
-import { DiagnosticsModal } from './components/DiagnosticsModal';
-import { AdminDashboardModal } from './components/AdminDashboardModal';
-import { FeedbackModal } from './components/FeedbackModal';
 import { FaceSwapHelpModal } from './components/FaceSwapHelpModal';
+
+const TemplatesView = lazy(() =>
+  import('./views/TemplatesView').then((m) => ({ default: m.TemplatesView }))
+);
+const CreationsView = lazy(() =>
+  import('./views/CreationsView').then((m) => ({ default: m.CreationsView }))
+);
+const ProfileView = lazy(() =>
+  import('./views/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const Drawer = lazy(() =>
+  import('./components/Drawer').then((m) => ({ default: m.Drawer }))
+);
+const TemplateDetailModal = lazy(() =>
+  import('./components/TemplateDetailModal').then((m) => ({ default: m.TemplateDetailModal }))
+);
+const InsufficientCreditsModal = lazy(() =>
+  import('./components/InsufficientCreditsModal').then((m) => ({ default: m.InsufficientCreditsModal }))
+);
+const GenerationViewerModal = lazy(() =>
+  import('./components/GenerationViewerModal').then((m) => ({ default: m.GenerationViewerModal }))
+);
+const PlansModal = lazy(() =>
+  import('./components/PlansModal').then((m) => ({ default: m.PlansModal }))
+);
+const TopUpModal = lazy(() =>
+  import('./components/TopUpModal').then((m) => ({ default: m.TopUpModal }))
+);
+const TransactionLedgerModal = lazy(() =>
+  import('./components/TransactionLedgerModal').then((m) => ({ default: m.TransactionLedgerModal }))
+);
+const SupportModal = lazy(() =>
+  import('./components/SupportModal').then((m) => ({ default: m.SupportModal }))
+);
+const LegalModal = lazy(() =>
+  import('./components/LegalModal').then((m) => ({ default: m.LegalModal }))
+);
+const ReportModal = lazy(() =>
+  import('./components/ReportModal').then((m) => ({ default: m.ReportModal }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const FaceSwapModal = lazy(() =>
+  import('./components/FaceSwapModal').then((m) => ({ default: m.FaceSwapModal }))
+);
+const TemplateManagerModal = lazy(() =>
+  import('./components/TemplateManagerModal').then((m) => ({ default: m.TemplateManagerModal }))
+);
+const DiagnosticsModal = lazy(() =>
+  import('./components/DiagnosticsModal').then((m) => ({ default: m.DiagnosticsModal }))
+);
+const AdminDashboardModal = lazy(() =>
+  import('./components/AdminDashboardModal').then((m) => ({ default: m.AdminDashboardModal }))
+);
+const FeedbackModal = lazy(() =>
+  import('./components/FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
+);
 
 const AppContent: React.FC = () => {
   const { activeTab, templateManagerOpen, setTemplateManagerOpen, diagnosticsModalOpen, setDiagnosticsModalOpen, adminDashboardOpen, setAdminDashboardOpen, selectedTemplate, setLegalModal, faceSwapHelpOpen, setFaceSwapHelpOpen, faceSwapHelpPlacement, faceSwapModalOpen } = useApp();
@@ -120,84 +159,94 @@ const AppContent: React.FC = () => {
       </AnimatePresence>
       {/* Active Tab Screen with Smooth Transition */}
       <main className="flex-1 w-full">
-        <AnimatePresence mode="wait">
-          {activeTab === 'home' && (
-            <motion.div
-              key="home"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-            >
-              <HomeView />
-            </motion.div>
-          )}
+        <Suspense fallback={null}>
+          <AnimatePresence mode="wait">
+            {activeTab === 'home' && (
+              <motion.div
+                key="home"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                <HomeView />
+              </motion.div>
+            )}
 
-          {activeTab === 'templates' && (
-            <motion.div
-              key="templates"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-            >
-              <TemplatesView />
-            </motion.div>
-          )}
+            {activeTab === 'templates' && (
+              <motion.div
+                key="templates"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                <TemplatesView />
+              </motion.div>
+            )}
 
-          {activeTab === 'creations' && (
-            <motion.div
-              key="creations"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-            >
-              <CreationsView />
-            </motion.div>
-          )}
+            {activeTab === 'creations' && (
+              <motion.div
+                key="creations"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                <CreationsView />
+              </motion.div>
+            )}
 
-          {activeTab === 'profile' && (
-            <motion.div
-              key="profile"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-            >
-              <ProfileView />
-            </motion.div>
-          )}
-        </AnimatePresence>
+            {activeTab === 'profile' && (
+              <motion.div
+                key="profile"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                <ProfileView />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </Suspense>
       </main>
 
       {/* Floating Bottom Navigation Bar */}
       <BottomNav />
 
-      {/* Side Navigation Drawer */}
-      <Drawer />
-
-      {/* Overlay Modals & Bottom Sheets */}
-      <TemplateDetailModal />
-      <InsufficientCreditsModal />
-      <GenerationViewerModal />
-      <PlansModal />
-      <TopUpModal />
-      <TransactionLedgerModal />
-      <SupportModal />
-      <FeedbackModal />
-      <LegalModal />
-      <ReportModal />
-      <AuthModal />
-      <FaceSwapModal />
-      <FaceSwapHelpModal
-        isOpen={faceSwapHelpOpen && !faceSwapModalOpen}
-        placement={faceSwapHelpPlacement}
-        onClose={() => setFaceSwapHelpOpen(false)}
-      />
-      <TemplateManagerModal isOpen={templateManagerOpen} onClose={() => setTemplateManagerOpen(false)} />
-      <DiagnosticsModal isOpen={diagnosticsModalOpen} onClose={() => setDiagnosticsModalOpen(false)} />
-      <AdminDashboardModal isOpen={adminDashboardOpen} onClose={() => setAdminDashboardOpen(false)} />
+      {/* Lazy-Loaded Side Drawer, Overlay Modals & Admin Tools */}
+      <Suspense fallback={null}>
+        <Drawer />
+        <TemplateDetailModal />
+        <InsufficientCreditsModal />
+        <GenerationViewerModal />
+        <PlansModal />
+        <TopUpModal />
+        <TransactionLedgerModal />
+        <SupportModal />
+        <FeedbackModal />
+        <LegalModal />
+        <ReportModal />
+        <AuthModal />
+        <FaceSwapModal />
+        {faceSwapHelpOpen && !faceSwapModalOpen && (
+          <FaceSwapHelpModal
+            isOpen={faceSwapHelpOpen && !faceSwapModalOpen}
+            placement={faceSwapHelpPlacement}
+            onClose={() => setFaceSwapHelpOpen(false)}
+          />
+        )}
+        {templateManagerOpen && (
+          <TemplateManagerModal isOpen={templateManagerOpen} onClose={() => setTemplateManagerOpen(false)} />
+        )}
+        {diagnosticsModalOpen && (
+          <DiagnosticsModal isOpen={diagnosticsModalOpen} onClose={() => setDiagnosticsModalOpen(false)} />
+        )}
+        {adminDashboardOpen && (
+          <AdminDashboardModal isOpen={adminDashboardOpen} onClose={() => setAdminDashboardOpen(false)} />
+        )}
+      </Suspense>
     </div>
   );
 };

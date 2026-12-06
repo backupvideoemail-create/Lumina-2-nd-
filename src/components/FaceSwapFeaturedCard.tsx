@@ -257,7 +257,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               type="button"
               onClick={handleScrollToGallery}
               title="Browse all Face Swap Trending Scenes below"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 backdrop-blur-md text-stone-200 hover:text-white text-[10px] sm:text-[11px] font-semibold border border-white/10 cursor-pointer transition-all truncate"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-stone-200 hover:text-white text-[10px] sm:text-[11px] font-semibold border border-white/10 cursor-pointer transition-all truncate"
             >
               <Video className="w-3 h-3 text-[#d4af37] shrink-0" />
               <span className="truncate">Trending Dance &amp; Character Swap</span>
@@ -367,9 +367,9 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                   type="button"
                   onClick={handleToggleMute}
                   title={isMuted ? 'Tap to unmute sound' : 'Sound active · Tap to mute'}
-                  className={`px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 backdrop-blur-md border transition-all cursor-pointer ${
+                  className={`px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 border transition-all cursor-pointer ${
                     isMuted
-                      ? 'bg-black/75 border-white/20 text-stone-300 hover:text-white hover:bg-black/90'
+                      ? 'bg-black/85 border-white/20 text-stone-300 hover:text-white hover:bg-black'
                       : 'bg-[#d4af37] border-[#d4af37] text-stone-950 shadow-[0_0_12px_rgba(212,175,55,0.5)]'
                   }`}
                 >
@@ -390,7 +390,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                   type="button"
                   onClick={handleTogglePlay}
                   title={isPlaying ? 'Pause' : 'Play'}
-                  className="w-7 h-7 rounded-full bg-black/75 backdrop-blur-md border border-white/20 text-stone-200 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+                  className="w-7 h-7 rounded-full bg-black/85 border border-white/20 text-stone-200 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
                 >
                   {isPlaying ? (
                     <Pause className="w-3 h-3" />

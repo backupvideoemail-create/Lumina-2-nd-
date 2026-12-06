@@ -522,9 +522,9 @@ export class RazorpayAdapter {
       );
 
       // Status check:
-      // For subscription / AutoPay mandate authorization: status can be 'captured' OR 'authorized'
-      // For standard one-time purchases: status MUST be 'captured'
-      const isAllowedStatus = isSubscriptionPayment
+      // For subscription / AutoPay mandate verification handshake (not topup): signature step may inspect 'authorized' before server capture check
+      // For standard one-time top-up purchases: status MUST strictly be 'captured'
+      const isAllowedStatus = (isSubscriptionPayment && params.type !== 'topup')
         ? (paymentData.status === 'captured' || paymentData.status === 'authorized')
         : (paymentData.status === 'captured');
 

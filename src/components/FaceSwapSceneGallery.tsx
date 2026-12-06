@@ -347,10 +347,10 @@ export const FaceSwapSceneGallery: React.FC = () => {
 
                 {/* Top Badges: Category Pill + Duration Badge (zero collision with bottom title) */}
                 <div className="absolute top-2 inset-x-2 z-[4] flex items-center justify-between gap-1.5 pointer-events-none">
-                  <span className="px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[9.5px] font-bold text-stone-200 truncate max-w-[130px]">
+                  <span className="px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[9.5px] font-bold text-stone-200 truncate max-w-[130px]">
                     {scene.category || 'Reel Scene'}
                   </span>
-                  <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur-md text-[9px] font-bold text-stone-200 border border-white/10 shrink-0">
+                  <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/80 text-[9px] font-bold text-stone-200 border border-white/10 shrink-0">
                     <Video className="w-2.5 h-2.5 text-amber-400" />
                     <span>{scene.durationSeconds || 8}s</span>
                   </span>

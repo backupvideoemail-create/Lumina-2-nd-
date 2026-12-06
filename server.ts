@@ -73,6 +73,7 @@ import {
   getDatabaseGuardState,
   enforceRuntimeDatabaseLock,
   refreshRuntimeGcpMetadata,
+  configureDatabaseMonitoring,
   isSubscriptionEntitled,
   normalizeTemplateRecipeForFirestore,
   TUTORIAL_PLACEMENTS,
@@ -120,6 +121,10 @@ import {
   isExplicitCoupleTemplate,
   supportsIterativeChanges
 } from './src/services/validation/templateReadiness.ts';
+import {
+  validateAndSanitizeTemplateCustomOptions,
+  resolveValidatedCustomOptionsForGeneration
+} from './src/services/validation/customOptionsHelper.ts';
 import { getKolkataDateKey } from './src/services/db/database.ts';
 import type {
   Template,
@@ -195,6 +200,30 @@ configureStorageMonitoring((severity, message, context) => {
     });
   } catch {
     // Non-blocking monitoring reporter
+  }
+});
+configureDatabaseMonitoring(({ operation, message, isNoAdcFound, critical }) => {
+  try {
+    emitCloudMonitoringEvent(
+      'FIRESTORE_ERROR',
+      critical ? 'CRITICAL' : 'ERROR',
+      sanitizeMonitoringString(
+        `${isNoAdcFound ? '[NO_ADC_FOUND] ' : ''}Firestore background failure (${operation}): ${message}`
+      ),
+      {
+        source: 'firestore',
+        errorStage: operation,
+        errorCode: isNoAdcFound ? 'NO_ADC_FOUND' : 'FIRESTORE_BACKGROUND_FAILURE',
+        rootCause: isNoAdcFound
+          ? 'Application Default Credentials (ADC) or service account unavailable for background Firestore call.'
+          : 'Background Firestore persistence/sync call rejected.',
+        recommendedAction: isNoAdcFound
+          ? 'Configure valid FIREBASE_SERVICE_ACCOUNT_KEY or Cloud Run service account ADC.'
+          : 'Inspect Firestore IAM permissions, quota, and connectivity.'
+      }
+    );
+  } catch {
+    // Non-blocking database monitoring reporter
   }
 });
 configureFxHooks({
@@ -651,10 +680,12 @@ const STARTUP_WAIT_EXEMPT_PATHS = new Set(['/version', '/health', '/generation-g
 let startupSyncSettled = isIsolatedTestEnv;
 if (!startupSyncSettled && prodDb?.readyPromise) {
   prodDb.readyPromise
+    .catch((err: any) => {
+      console.warn('[Server Startup Sync Error]:', err?.message || err);
+    })
     .finally(() => {
       startupSyncSettled = true;
-    })
-    .catch(() => {});
+    });
 }
 
 // Wait briefly for initial Firestore hydration on data endpoints while keeping health/version probes instant
@@ -1962,7 +1993,7 @@ app.get('/api/admin/verify', requireAdmin, async (req, res) => {
       action: 'ADMIN_AUTH_VERIFIED',
       targetId: user.id,
       details: 'Administrator access authenticated and session verified.'
-    }).catch(() => {});
+    }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
   }
   res.json({
     authorized: true,
@@ -2703,7 +2734,8 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       isFeatured = true,
       isActive = true,
       routingMode: rawRoutingMode,
-      operation: rawOperation
+      operation: rawOperation,
+      customerCustomizationOptions: rawCustomerCustomizationOptions
     } = body;
 
     const routingMode: TemplateRoutingMode = rawRoutingMode === 'manual' ? 'manual' : 'auto';
@@ -3055,6 +3087,22 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       durationSeconds: resolvedDuration
     };
 
+    if (rawCustomerCustomizationOptions !== undefined) {
+      const customOptsCheck = validateAndSanitizeTemplateCustomOptions(
+        rawCustomerCustomizationOptions,
+        newTemplate
+      );
+      if (!customOptsCheck.ok) {
+        return res.status(400).json({
+          error: customOptsCheck.error,
+          code: customOptsCheck.code
+        });
+      }
+      if (customOptsCheck.options.length > 0) {
+        newTemplate.customerCustomizationOptions = customOptsCheck.options;
+      }
+    }
+
     const readiness = validateTemplateReadiness(newTemplate, { strictPublish: true });
     const savedAsDraft = !readiness.ready;
     if (savedAsDraft) {
@@ -3088,7 +3136,7 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
           details: savedAsDraft
             ? `Incomplete template "${saved.title}" saved as Draft (missing: ${readiness.missingFields.join(', ')}).`
             : `Template "${saved.title}" created in category "${saved.category}".`
-        }).catch(() => {});
+        }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
       }
       return res.json({
         success: true,
@@ -3394,7 +3442,8 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       'sampleResultBase64', 'sampleAfterBase64', 'drivingVideoBase64', 'referenceImageBase64',
       'readinessStatus', 'lastTestResult', 'lastVerifiedAt', 'lastTestError',
       'verifiedConfigFingerprint', 'lastTestInputMode', 'visualAcceptanceStatus',
-      'visualAcceptanceAt', 'visualAcceptanceBy', 'visualAcceptanceNote'
+      'visualAcceptanceAt', 'visualAcceptanceBy', 'visualAcceptanceNote',
+      'customerCustomizationOptions'
     ]);
     const updates: Record<string, any> = {};
     for (const [k, v] of Object.entries(rawBody)) {
@@ -3625,6 +3674,25 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       updates.creditCost = authPricing.creditCost;
     }
 
+    if (updates.customerCustomizationOptions !== undefined) {
+      const customOptsCheck = validateAndSanitizeTemplateCustomOptions(
+        updates.customerCustomizationOptions,
+        {
+          ...existing,
+          ...updates,
+          recipe: updates.recipe || existing.recipe
+        }
+      );
+      if (!customOptsCheck.ok) {
+        return res.status(400).json({
+          error: customOptsCheck.error,
+          code: customOptsCheck.code,
+          correlationId: corrId
+        });
+      }
+      updates.customerCustomizationOptions = customOptsCheck.options;
+    }
+
     // Evaluate readiness before modifying an Active published template (Safety Condition #2)
     const mergedCandidate: Template = {
       ...existing,
@@ -3666,7 +3734,7 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
           action: 'TEMPLATE_SEPARATE_DRAFT_SAVED',
           targetId: savedDraft.id,
           details: `Preserved Active template "${existing.id}" untouched; saved incomplete edit as Draft "${savedDraft.id}" (missing: ${readiness.missingFields.join(', ')}).`
-        }).catch(() => {});
+        }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
       }
       return res.json({
         success: true,
@@ -3750,7 +3818,7 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
         action: 'TEMPLATE_UPDATED',
         targetId: id,
         details: `Template "${updated.title}" updated (${updated.readinessStatus || 'TEST_REQUIRED'}).`
-      }).catch(() => {});
+      }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
     }
 
     res.json({
@@ -3799,7 +3867,7 @@ app.put('/api/admin/generation-gate', requireAdmin, async (req, res) => {
         action: 'SYSTEM_CONFIG_UPDATED',
         targetId: 'generation_gate',
         details: `Customer generation gate set to ${gate.customerGenerationPaused ? 'PAUSED' : 'ACTIVE'} (${gate.reason}).`
-      }).catch(() => {});
+      }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
     }
     return res.json({ success: true, gate });
   } catch (err: any) {
@@ -4377,7 +4445,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         action: 'TEMPLATE_UPDATED',
         targetId: id,
         details: `Admin ${verificationInputMode} test completed (${nextTestResult}) for "${template.title}" (${deliverable.fileId}, ${deliverable.sizeBytes} bytes, MIME=${deliverable.mimeType}).`
-      }).catch(() => {});
+      }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
     }
 
     return res.json({
@@ -4441,7 +4509,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         action: 'TEMPLATE_UPDATED',
         targetId: id,
         details: `Admin verification test FAILED for "${template.title}": ${cleanErr}`
-      }).catch(() => {});
+      }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
     }
     return res.status(422).json({
       success: false,
@@ -4497,7 +4565,7 @@ app.post('/api/admin/templates/:id/visual-acceptance', requireAdmin, async (req,
           action: 'TEMPLATE_UPDATED',
           targetId: id,
           details: `Visual acceptance REJECTED for "${template.title}"${cleanNote ? `: ${cleanNote}` : ''}.`
-        }).catch(() => {});
+        }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
       }
       return res.json({
         success: true,
@@ -4556,7 +4624,7 @@ app.post('/api/admin/templates/:id/visual-acceptance', requireAdmin, async (req,
         action: 'TEMPLATE_UPDATED',
         targetId: id,
         details: `Visual acceptance APPROVED -> READY for "${template.title}" (fingerprint=${configFingerprint}).`
-      }).catch(() => {});
+      }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
     }
 
     return res.json({
@@ -4605,7 +4673,7 @@ app.delete('/api/admin/templates/:id', requireAdmin, async (req, res) => {
           action: 'TEMPLATE_DELETED',
           targetId: req.params.id,
           details: `Template ID "${req.params.id}" deleted.`
-        }).catch(() => {});
+        }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
       }
       return res.json({ success: true, message: 'Template removed successfully' });
     }
@@ -4887,7 +4955,7 @@ app.put('/api/admin/banners', requireAdmin, async (req, res) => {
       action: 'BANNER_UPDATED',
       targetId: 'home_banners',
       details: `Home banners updated (${normalizedBanners.length} banners saved).`
-    }).catch(() => {});
+    }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
   }
   res.json({ success: true, banners: prodDb.getBanners() });
 });
@@ -5810,6 +5878,26 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
       });
     }
 
+    if (req.body.customerCustomizationOptions !== undefined) {
+      const customOptsCheck = validateAndSanitizeTemplateCustomOptions(
+        req.body.customerCustomizationOptions,
+        scene
+      );
+      if (!customOptsCheck.ok) {
+        await prodDb.deleteFaceSwapScene(scene.id);
+        return res.status(400).json({
+          error: customOptsCheck.error,
+          code: customOptsCheck.code
+        });
+      }
+      if (customOptsCheck.options.length > 0) {
+        await prodDb.updateFaceSwapScene(scene.id, {
+          customerCustomizationOptions: customOptsCheck.options
+        });
+        scene.customerCustomizationOptions = customOptsCheck.options;
+      }
+    }
+
     res.json({ success: true, scene });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to create Face Swap scene', code: 'SAVE_FAILED' });
@@ -5907,6 +5995,20 @@ app.put('/api/admin/faceswap/scenes/:id', requireAdmin, async (req, res) => {
         code: 'INVALID_SCENE_PROVIDER_CONFIG',
         errors: configErrors
       });
+    }
+
+    if (req.body.customerCustomizationOptions !== undefined) {
+      const customOptsCheck = validateAndSanitizeTemplateCustomOptions(
+        req.body.customerCustomizationOptions,
+        mergedCandidate
+      );
+      if (!customOptsCheck.ok) {
+        return res.status(400).json({
+          error: customOptsCheck.error,
+          code: customOptsCheck.code
+        });
+      }
+      updates.customerCustomizationOptions = customOptsCheck.options;
     }
 
     const updated = await prodDb.updateFaceSwapScene(id, updates);
@@ -6950,11 +7052,21 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
       expectedAmountRupees: pack.price
     });
 
-    if (!verification.verified) {
-      console.warn(`[TopUp Verification Failed] orderId: ${orderId}: ${verification.error}`);
+    if (!verification.verified || (verification.status && verification.status !== 'captured')) {
+      const isAuthorizedOnly = verification.status === 'authorized';
+      if (isAuthorizedOnly) {
+        payRec.paymentId = paymentId || payRec.paymentId;
+        payRec.status = 'authorized';
+        payRec.verificationStatus = 'unverified';
+        payRec.updatedAt = new Date().toISOString();
+        await prodDb.recordPayment(payRec);
+      }
+      console.warn(`[TopUp Verification Failed] orderId: ${orderId}: ${verification.error || `status=${verification.status}`}`);
       return res.status(400).json({
-        error: verification.error || 'Payment verification failed',
-        code: 'VERIFICATION_FAILED'
+        error: isAuthorizedOnly
+          ? 'Payment is only authorized and awaiting Razorpay capture confirmation. Zero credits were added.'
+          : (verification.error || 'Payment verification failed'),
+        code: isAuthorizedOnly ? 'PAYMENT_PENDING_CAPTURE' : 'VERIFICATION_FAILED'
       });
     }
 
@@ -7975,9 +8087,11 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     endSeconds,
     longVideoPreference,
     confirmedCreditCost,
-    likenessConsentAccepted
+    likenessConsentAccepted,
+    selectedCustomOptionIds: rawSelectedCustomOptionIds
   } = req.body;
   const sanitizedCustomPrompt = customPrompt ? String(customPrompt).trim().slice(0, 300) : undefined;
+  const requestedCustomOptionIds = Array.isArray(rawSelectedCustomOptionIds) ? rawSelectedCustomOptionIds : undefined;
   const normalizedPrevGenId = typeof previousGenerationId === 'string' ? previousGenerationId.trim() : '';
   const isIterativeEditRequested = Boolean(normalizedPrevGenId || editMode === 'iterative_edit');
   const rawIdempotencyKey = req.body?.idempotencyKey || req.headers['x-idempotency-key'];
@@ -8021,7 +8135,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
         stage: 'validation'
       });
     }
-    if (!sanitizedCustomPrompt) {
+    if (!sanitizedCustomPrompt && (!requestedCustomOptionIds || requestedCustomOptionIds.length === 0)) {
       return res.status(400).json({
         error: 'Please enter or select at least one change before generating.',
         code: 'MISSING_EDIT_INSTRUCTIONS',
@@ -8210,6 +8324,19 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
         stage: 'validation'
       });
     }
+  }
+
+  // Server-side authoritative validation & directive lookup for per-template custom options BEFORE any storage or credit debit
+  const resolvedTemplateCustomOptions = resolveValidatedCustomOptionsForGeneration(
+    template,
+    rawSelectedCustomOptionIds
+  );
+  if (!resolvedTemplateCustomOptions.ok) {
+    return res.status(400).json({
+      error: resolvedTemplateCustomOptions.error,
+      code: resolvedTemplateCustomOptions.code,
+      stage: 'validation'
+    });
   }
 
   // Genjutsu Light Customer Safety Gate BEFORE media uploads/storage/credit debit
@@ -8979,7 +9106,10 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     } : {}),
     wardrobeSource: typeof wardrobeSource === 'string' ? wardrobeSource : undefined,
     ...(isIterativeEditRequested && prevGenRecord ? { parentGenerationId: prevGenRecord.id, isIterativeEdit: true } : {}),
-    ...(sanitizedCustomPrompt ? { customPrompt: sanitizedCustomPrompt } : {}),
+    ...(sanitizedCustomPrompt ? { customPrompt: sanitizedCustomPrompt, originalCustomInstruction: sanitizedCustomPrompt } : {}),
+    ...(resolvedTemplateCustomOptions.selectedCustomOptionIds.length > 0
+      ? { selectedCustomOptionIds: resolvedTemplateCustomOptions.selectedCustomOptionIds }
+      : {}),
     pipelineDiagnostics: initialPipelineDiagnostics,
     pricingSnapshot: {
       capturedAt: new Date().toISOString(),
@@ -9072,6 +9202,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     const effectivePrompt = buildUnifiedGenerationPrompt({
       categoryPrompt,
       templateRecipePrompt: recipePrompt,
+      resolvedPresetDirectives: resolvedTemplateCustomOptions.resolvedDirectivesEn,
       userCustomInstructions: sanitizedCustomPrompt,
       templateTitle: template.title,
       templateCategory: template.category,
@@ -9668,6 +9799,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     faceReferenceUrls = [],
     faceReferenceBase64List = [],
     customInstructions,
+    selectedCustomOptionIds: rawFaceSwapOptionIds,
     sceneId
   } = req.body || {};
 
@@ -9785,6 +9917,19 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       error: `FaceSwap routing mismatch: provider='${sceneProvider}', adapter='${sceneAdapter}' cannot run on FaceSwap endpoint.`,
       code: 'PROVIDER_ROUTING_MISMATCH',
       stage: 'readiness_validation'
+    });
+  }
+
+  // Server-side authoritative validation & directive lookup for scene custom options BEFORE FFmpeg trim, R2 writes, or credit debit
+  const resolvedFaceSwapCustomOptions = resolveValidatedCustomOptionsForGeneration(
+    selectedScene,
+    rawFaceSwapOptionIds
+  );
+  if (!resolvedFaceSwapCustomOptions.ok) {
+    return res.status(400).json({
+      error: resolvedFaceSwapCustomOptions.error,
+      code: resolvedFaceSwapCustomOptions.code,
+      stage: 'validation'
     });
   }
 
@@ -10177,6 +10322,12 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
         },
         createdAt: nowIso,
         isAiGenerated: true,
+        ...(sanitizedInstructions
+          ? { customPrompt: sanitizedInstructions, originalCustomInstruction: sanitizedInstructions }
+          : {}),
+        ...(resolvedFaceSwapCustomOptions.selectedCustomOptionIds.length > 0
+          ? { selectedCustomOptionIds: resolvedFaceSwapCustomOptions.selectedCustomOptionIds }
+          : {}),
         pricingSnapshot: {
           capturedAt: nowIso,
           provider: sceneProvider,
@@ -10221,6 +10372,20 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
   const responseParts: Generation[] = [];
   let lastSingleSubmitError: any = null;
 
+  const effectiveFaceSwapPrompt =
+    resolvedFaceSwapCustomOptions.resolvedDirectivesEn.length > 0 || sanitizedInstructions
+      ? buildUnifiedGenerationPrompt({
+          templateRecipePrompt: selectedScene?.masterRecipePrompt,
+          resolvedPresetDirectives: resolvedFaceSwapCustomOptions.resolvedDirectivesEn,
+          userCustomInstructions: sanitizedInstructions,
+          templateTitle: selectedScene?.title || 'Face Swap Video',
+          templateCategory: selectedScene?.category,
+          outputType: 'video',
+          workflow: sceneWorkflow,
+          hasDrivingVideo: true
+        })
+      : selectedScene?.masterRecipePrompt;
+
   for (let i = 0; i < persistedParts.length; i++) {
     const { gen: partGen, seg, trimmedUrl, partIdemKey } = persistedParts[i];
     try {
@@ -10228,7 +10393,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
         videoUrl: providerVideoUrl,
         imageUrls: providerReferenceUrls,
-        masterRecipePrompt: selectedScene?.masterRecipePrompt,
+        masterRecipePrompt: effectiveFaceSwapPrompt,
         customInstructions: sanitizedInstructions,
         provider: sceneProvider,
         adapter: sceneAdapter,
@@ -12483,7 +12648,9 @@ async function startServer() {
       startupSyncSettled = true;
     }
   })();
-  startupSyncTask.catch(() => {});
+  startupSyncTask.catch((err: any) => {
+    console.warn('[Server] Startup sync background failure:', err?.message || err);
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const isHmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -12757,7 +12924,7 @@ export async function reconcileAffectedGenerations(
       action: 'SYSTEM_CONFIG_UPDATED',
       targetId: templateFilter || 'all_generations',
       details: `Generation reconciliation (${templateFilter || 'all'}): scanned=${candidates.length}, restored=${restoredValid}, refunded=${refundedMissing}, skipped=${skippedAlreadyRefunded}, errors=${errors}.`
-    }).catch(() => {});
+    }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
   }
 
   return {

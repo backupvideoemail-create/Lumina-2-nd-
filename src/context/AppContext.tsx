@@ -241,6 +241,7 @@ interface AppContextType {
       previousGenerationId?: string;
       editMode?: 'iterative_edit';
       idempotencyKey?: string;
+      selectedCustomOptionIds?: string[];
     }
   ) => Promise<GenerationResult>;
   deleteGeneration: (id: string) => Promise<void>;
@@ -1441,6 +1442,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       previousGenerationId?: string;
       editMode?: 'iterative_edit';
       idempotencyKey?: string;
+      selectedCustomOptionIds?: string[];
     }
   ): Promise<GenerationResult> => {
     if (!user) {
@@ -1482,7 +1484,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           wardrobeSourceB: options?.wardrobeSourceB,
           previousGenerationId: options?.previousGenerationId,
           editMode: options?.editMode,
-          idempotencyKey: options?.idempotencyKey
+          idempotencyKey: options?.idempotencyKey,
+          selectedCustomOptionIds: options?.selectedCustomOptionIds
         })
       });
 
