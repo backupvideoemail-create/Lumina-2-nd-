@@ -2,9 +2,12 @@
   "commitSha": "UNVERIFIED/BLOCKED",
   "commitSource": "UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK",
   "gitBranch": "BLOCKED (no .git metadata in runtime)",
-  "buildTime": "2026-12-06T14:53:10.882Z",
+  "buildTime": "2026-12-06T16:01:07.558Z",
+  "provenanceStage": "pre_android_firebase_verification",
   "androidFirebaseConfigPresent": false,
+  "androidDebugFirebaseConfigPresent": false,
   "androidFirebaseConfigVerified": false,
   "androidFirebaseProjectId": "UNAVAILABLE",
-  "androidFirebaseProjectNumber": "UNAVAILABLE"
+  "androidFirebaseProjectNumber": "UNAVAILABLE",
+  "androidFirebasePackages": []
 }

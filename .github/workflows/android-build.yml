@@ -117,6 +117,23 @@ jobs:
           '
           npx tsx scripts/verify_system_fixes.ts --verify-android-firebase-config
 
+      - name: Refresh Build Provenance After Android Firebase Validation
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_BRANCH: ${{ github.ref_name }}
+        run: |
+          node scripts/write_build_provenance.mjs
+          test -f dist/build-provenance.json
+          node -e '
+            const fs = require("fs");
+            const prov = JSON.parse(fs.readFileSync("dist/build-provenance.json", "utf8"));
+            if (!prov.androidFirebaseConfigVerified || prov.commitSha !== process.env.COMMIT_SHA) {
+              console.error("::error::Post-Firebase build provenance did not confirm androidFirebaseConfigVerified=true and exact commitSha.");
+              process.exit(1);
+            }
+            console.log("Verified post-Firebase provenance:", prov);
+          '
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -217,6 +234,9 @@ jobs:
           fi
 
           echo "=== 5. SUCCESS: Built APK signing certificate 100% matches stable debug.keystore! ==="
+          echo "DEBUG_APK_VERIFIED=true" >> $GITHUB_ENV
+          echo "DEBUG_KEYSTORE_SHA1=$KEYSTORE_SHA1" >> $GITHUB_ENV
+          echo "DEBUG_KEYSTORE_SHA256=$KEYSTORE_SHA256" >> $GITHUB_ENV
 
       - name: Build Release Bundle (AAB) if Signing Secret is Present
         env:
@@ -242,10 +262,112 @@ jobs:
             echo "RELEASE_AAB_BUILT=false" >> $GITHUB_ENV
           fi
 
+      - name: Strict Release AAB SHA-256, Signature & Upload Certificate Verification
+        if: env.RELEASE_AAB_BUILT == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          AAB_FILE="android/app/build/outputs/bundle/release/app-release.aab"
+          RELEASE_KS="android/app/release.keystore"
+          if [ ! -f "$AAB_FILE" ]; then
+            echo "::error::CRITICAL: Built Release AAB $AAB_FILE not found!"
+            exit 1
+          fi
+          if [ ! -f "$RELEASE_KS" ]; then
+            echo "::error::CRITICAL: Release keystore $RELEASE_KS not found!"
+            exit 1
+          fi
+
+          echo "=== 1. Raw Release AAB SHA-256 (actual .aab binary, not ZIP) ==="
+          RAW_AAB_SHA256=$(sha256sum "$AAB_FILE" | awk '{print $1}')
+          echo "Raw app-release.aab SHA-256: $RAW_AAB_SHA256"
+
+          echo "=== 2. Verifying Release AAB JAR Signature via jarsigner ==="
+          JARSIGNER_OUT=$(jarsigner -verify -verbose -certs "$AAB_FILE")
+          echo "$JARSIGNER_OUT" | tail -n 20
+          if echo "$JARSIGNER_OUT" | grep -qi "jar is unsigned"; then
+            echo "::error::CRITICAL: app-release.aab is unsigned!"
+            exit 1
+          fi
+
+          echo "=== 3. Extracting Upload Certificate Fingerprints from Signed Release AAB ==="
+          AAB_CERT_OUT=$(keytool -printcert -jarfile "$AAB_FILE")
+          AAB_SHA1=$(echo "$AAB_CERT_OUT" | grep -i "SHA1:" | head -n 1 | awk '{print $NF}' | tr -d ' \r\n' | tr '[:lower:]' '[:upper:]')
+          AAB_SHA256=$(echo "$AAB_CERT_OUT" | grep -i "SHA256:" | head -n 1 | awk '{print $NF}' | tr -d ' \r\n' | tr '[:lower:]' '[:upper:]')
+          if [ -z "$AAB_SHA1" ] || [ -z "$AAB_SHA256" ]; then
+            echo "::error::CRITICAL: Failed to extract SHA-1/SHA-256 certificate fingerprint from $AAB_FILE!"
+            exit 1
+          fi
+          echo "Release AAB Upload Cert SHA-1:   $AAB_SHA1"
+          echo "Release AAB Upload Cert SHA-256: $AAB_SHA256"
+
+          echo "=== 4. Extracting Keystore Certificate Fingerprints & Comparing ==="
+          KS_OUT=$(keytool -list -v -keystore "$RELEASE_KS" -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD")
+          KS_SHA1=$(echo "$KS_OUT" | grep -i "SHA1:" | head -n 1 | awk '{print $NF}' | tr -d ' \r\n' | tr '[:lower:]' '[:upper:]')
+          KS_SHA256=$(echo "$KS_OUT" | grep -i "SHA256:" | head -n 1 | awk '{print $NF}' | tr -d ' \r\n' | tr '[:lower:]' '[:upper:]')
+          if [ -z "$KS_SHA1" ] || [ -z "$KS_SHA256" ]; then
+            echo "::error::CRITICAL: Failed to extract SHA-1/SHA-256 from release.keystore for alias '$KEY_ALIAS'!"
+            exit 1
+          fi
+          echo "Release Keystore SHA-1:   $KS_SHA1"
+          echo "Release Keystore SHA-256: $KS_SHA256"
+
+          if [ "$(echo "$KS_SHA1" | tr -d ':')" != "$(echo "$AAB_SHA1" | tr -d ':')" ]; then
+            echo "::error::CRITICAL MISMATCH: Release AAB SHA-1 ($AAB_SHA1) does not match Release Keystore SHA-1 ($KS_SHA1)!"
+            exit 1
+          fi
+          if [ "$(echo "$KS_SHA256" | tr -d ':')" != "$(echo "$AAB_SHA256" | tr -d ':')" ]; then
+            echo "::error::CRITICAL MISMATCH: Release AAB SHA-256 ($AAB_SHA256) does not match Release Keystore SHA-256 ($KS_SHA256)!"
+            exit 1
+          fi
+
+          echo "=== 5. SUCCESS: Release AAB signature & Upload Certificate match release.keystore! ==="
+          echo "RELEASE_AAB_SIGNED_VERIFIED=true" >> $GITHUB_ENV
+          echo "RELEASE_KEYSTORE_CERT_MATCH=true" >> $GITHUB_ENV
+          echo "RELEASE_UPLOAD_CERT_SHA1=$AAB_SHA1" >> $GITHUB_ENV
+          echo "RELEASE_UPLOAD_CERT_SHA256=$AAB_SHA256" >> $GITHUB_ENV
+
+      - name: Generate Final Verified Release Manifest & Report Secrets Status
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_BRANCH: ${{ github.ref_name }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          PROD_SERVER_URL: ${{ secrets.PROD_SERVER_URL }}
+        run: |
+          export SECRET_STATUS_GOOGLE_SERVICES_JSON=$([ -n "$GOOGLE_SERVICES_JSON" ] && echo "PRESENT" || echo "MISSING")
+          export SECRET_STATUS_KEYSTORE_BASE64=$([ -n "$KEYSTORE_BASE64" ] && echo "PRESENT" || echo "MISSING")
+          export SECRET_STATUS_KEYSTORE_PASSWORD=$([ -n "$KEYSTORE_PASSWORD" ] && echo "PRESENT" || echo "MISSING")
+          export SECRET_STATUS_KEY_ALIAS=$([ -n "$KEY_ALIAS" ] && echo "PRESENT" || echo "MISSING")
+          export SECRET_STATUS_KEY_PASSWORD=$([ -n "$KEY_PASSWORD" ] && echo "PRESENT" || echo "MISSING")
+          export SECRET_STATUS_PROD_SERVER_URL=$([ -n "$PROD_SERVER_URL" ] && echo "PRESENT" || echo "MISSING")
+          echo "=== GitHub Secrets Presence (Values Never Printed) ==="
+          echo "GOOGLE_SERVICES_JSON=$SECRET_STATUS_GOOGLE_SERVICES_JSON"
+          echo "KEYSTORE_BASE64=$SECRET_STATUS_KEYSTORE_BASE64"
+          echo "KEYSTORE_PASSWORD=$SECRET_STATUS_KEYSTORE_PASSWORD"
+          echo "KEY_ALIAS=$SECRET_STATUS_KEY_ALIAS"
+          echo "KEY_PASSWORD=$SECRET_STATUS_KEY_PASSWORD"
+          echo "PROD_SERVER_URL=$SECRET_STATUS_PROD_SERVER_URL"
+          node scripts/write_build_provenance.mjs --release-manifest
+
       - name: Upload Release AAB Artifact
         if: env.RELEASE_AAB_BUILT == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-aab
           path: android/app/build/outputs/bundle/release/app-release.aab
-          if-no-files-found: warn
+          if-no-files-found: error
+
+      - name: Upload Verified Release Provenance & Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-manifest
+          path: |
+            build-provenance.json
+            release-verification-manifest.json
+          if-no-files-found: error
