@@ -243,6 +243,8 @@ export const FaceSwapFeaturedCard: React.FC = () => {
         transition={{ type: 'spring', stiffness: 350, damping: 25 }}
         className="relative rounded-[22px] overflow-hidden luxury-irid-thin shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.18)] group"
       >
+        {/* Warm golden ambient wash (static, no animation) */}
+        <div className="absolute inset-0 bg-gradient-to-br from-[#d4af37]/22 via-[#8a6a1c]/10 to-[#d4af37]/14 pointer-events-none z-0" aria-hidden="true" />
         {/* Top reflection sweep */}
         <div className="absolute top-0 inset-x-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#f5d77f]/60 to-transparent pointer-events-none z-20" />
 
@@ -500,19 +502,18 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 shrink-0 overflow-x-auto no-scrollbar">
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={handleOpenFaceSwap}
-                className="min-h-[44px] py-2 px-3 sm:px-4 luxury-cta-primary rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[44px] py-2 px-4 sm:px-5 rounded-xl text-[12px] sm:text-[13px] font-black tracking-wide flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap luxury-cta-primary text-[#1a1305]! bg-[linear-gradient(to_bottom,#fbe7a1,#e9c35a,#c9972b)]! border-[1px]! border-[#fff1b8]/70! animate-none! shadow-[0_6px_18px_-4px_rgba(212,175,55,0.55),inset_0_1px_0_rgba(255,255,255,0.55)]! hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f] focus-visible:ring-offset-2 focus-visible:ring-offset-black transition-[filter,transform] duration-200"
               >
-                <span className="luxury-sheen" aria-hidden="true" />
-                <Wand2 className="w-3.5 h-3.5 text-[#f5d77f] relative z-[1]" />
-                <span className="relative z-[1]">Try Face Swap</span>
-                <ArrowRight className="w-3.5 h-3.5 relative z-[1]" />
+                <Wand2 className="w-3.5 h-3.5 text-[#1a1305]" aria-hidden="true" />
+                <span>Try Face Swap</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </motion.button>
-              <HowItWorksControls placement="faceswap_studio" compact nowrap />
+              <HowItWorksControls placement="faceswap_studio" compact tone="gold" />
             </div>
           </div>
 
