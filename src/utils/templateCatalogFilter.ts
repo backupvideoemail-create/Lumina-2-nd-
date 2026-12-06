@@ -63,19 +63,32 @@ export function buildDiscoverableCatalog(
       new Set([...(Array.isArray(scene.tags) ? scene.tags : []), 'FaceSwap', 'Face Swap', 'Video'])
     );
 
+    const resolvedPosterWebp = scene.posterWebpUrl || scene.posterUrl || resultPosterUrl;
+    const resolvedPreview480 = scene.preview480Url || undefined;
+    const resolvedMasterVideo = scene.playbackMasterUrl || undefined;
+    const resolvedHlsManifest = scene.hlsManifestUrl || undefined;
+    const resolvedDrivingSource = scene.drivingSourceVideoUrl || scene.sourceVideoPreview || undefined;
+
     const projected: Template = {
       id: scene.id,
       title: scene.title,
       type: 'video',
       mediaType: 'video',
       category: (scene.category || 'Dance') as any,
-      cover: coverMedia || resultPosterUrl || '',
-      coverImage: resultPosterUrl,
-      coverVideo: videoCoverUrl || (isVideoMedia(coverMedia) ? coverMedia : undefined),
-      preview: previewMedia || resultPosterUrl || '',
+      cover: coverMedia || resolvedPosterWebp || '',
+      coverImage: resolvedPosterWebp,
+      coverVideo: resolvedMasterVideo || resolvedPreview480 || videoCoverUrl || (isVideoMedia(coverMedia) ? coverMedia : undefined),
+      preview: resolvedPreview480 || previewMedia || resolvedPosterWebp || '',
       sampleFaceThumbnail: scene.sampleFace || undefined,
       sampleResult: scene.resultVideoPreview || undefined,
       sampleBefore: scene.sourceVideoPreview || undefined,
+      posterWebpUrl: resolvedPosterWebp,
+      posterUrl: scene.posterUrl || resolvedPosterWebp,
+      preview480Url: resolvedPreview480,
+      playbackMasterUrl: resolvedMasterVideo,
+      hlsManifestUrl: resolvedHlsManifest,
+      drivingSourceVideoUrl: resolvedDrivingSource,
+      drivingVideoUrl: scene.sourceVideoPreview || resolvedDrivingSource,
       description: scene.description || 'AI Face Swap Video Scene',
       aspectRatio: (scene.aspectRatio || '9:16') as AspectRatio,
       requiredInputs: [

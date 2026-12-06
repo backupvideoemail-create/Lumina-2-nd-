@@ -32,11 +32,8 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     openFaceSwapModal
   } = useApp();
 
-  // Mode: 'demo' (Marketing demo video), 'after' (Swapped Face Result), 'before' (Original Driving Video)
-  const [previewMode, setPreviewMode] = useState<'demo' | 'after' | 'before'>('demo');
   const [isMuted, setIsMuted] = useState<boolean>(true);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [soundInteracted, setSoundInteracted] = useState<boolean>(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -86,21 +83,20 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     activeScene.sourceVideoPreview
   ].filter((u): u is string => Boolean(u && !failedMediaUrls.includes(u)));
 
-  const rawCurrentMediaUrl =
-    previewMode === 'demo'
-      ? (demoCandidates[0] || activeScene.resultVideoPreview || activeScene.sourceVideoPreview || '')
-      : previewMode === 'after'
-      ? (activeScene.resultVideoPreview && failedMediaUrls.includes(activeScene.resultVideoPreview)
-          ? (activeScene.sourceVideoPreview || '')
-          : (activeScene.resultVideoPreview || activeScene.sourceVideoPreview || ''))
-      : (activeScene.sourceVideoPreview || '');
+  const rawCurrentMediaUrl = localFeaturedScene
+    ? (localFeaturedScene.preview480Url ||
+        localFeaturedScene.resultVideoPreview ||
+        localFeaturedScene.sourceVideoPreview ||
+        demoCandidates[0] ||
+        '')
+    : (demoCandidates[0] || activeScene.preview480Url || activeScene.resultVideoPreview || activeScene.sourceVideoPreview || '');
 
   const [networkProfile, setNetworkProfile] = useState(() => getNetworkPlaybackProfile());
   useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
 
   const rendition = selectMediaRendition({
-    previewUrl: rawCurrentMediaUrl,
-    hdUrl: (activeScene as any)?.hdVideoUrl || null,
+    previewUrl: activeScene.preview480Url || rawCurrentMediaUrl,
+    hdUrl: activeScene.playbackMasterUrl || (activeScene as any)?.hdVideoUrl || rawCurrentMediaUrl,
     network: networkProfile
   });
   const currentMediaUrl = rendition.selectedUrl || rawCurrentMediaUrl;
@@ -109,6 +105,8 @@ export const FaceSwapFeaturedCard: React.FC = () => {
   const [isFrameReady, setIsFrameReady] = useState<boolean>(false);
 
   const posterImage =
+    activeScene.posterWebpUrl ||
+    activeScene.posterUrl ||
     (!isVideoMedia(activeScene.resultVideoPreview) && activeScene.resultVideoPreview ? activeScene.resultVideoPreview : undefined) ||
     (!isVideoMedia(activeScene.sourceVideoPreview) && activeScene.sourceVideoPreview ? activeScene.sourceVideoPreview : undefined) ||
     capturedPoster ||
@@ -142,7 +140,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     return unregister;
   }, []);
 
-  // Maintain seamless video playback and muted status across mode/scene transitions
+  // Maintain seamless video playback and muted status across scene transitions
   useEffect(() => {
     if (isCurrentVideo && videoRef.current && networkProfile.allowAutoPlay) {
       videoRef.current.muted = isMuted;
@@ -159,7 +157,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
         });
       }
     }
-  }, [previewMode, currentMediaUrl, isCurrentVideo, networkProfile.allowAutoPlay]);
+  }, [currentMediaUrl, isCurrentVideo, networkProfile.allowAutoPlay]);
 
   // Real, functioning audio toggle (respects browser autoplay restrictions)
   const handleToggleMute = (e: React.MouseEvent) => {
@@ -168,7 +166,6 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     const nextMuted = !isMuted;
     videoRef.current.muted = nextMuted;
     setIsMuted(nextMuted);
-    setSoundInteracted(true);
     if (!nextMuted && mediaPlaybackCoordinator.requestPlay('faceswap_featured_card')) {
       videoRef.current.play().catch(() => {});
       setIsPlaying(true);
@@ -236,59 +233,52 @@ export const FaceSwapFeaturedCard: React.FC = () => {
   };
 
   return (
-    <div ref={containerRef} id="face-swap-featured-card" className="relative w-full max-w-5xl mx-auto px-2 sm:px-4 mt-1.5 mb-2">
+    <div ref={containerRef} id="face-swap-featured-card" className="relative w-full max-w-5xl mx-auto px-0.5 sm:px-3 mt-0.5 mb-1">
       {/* Liquid-Glass Outer Frame with Gold Ambient Glow */}
       <motion.div
         whileHover={{ y: -2 }}
         transition={{ type: 'spring', stiffness: 350, damping: 25 }}
-        className="relative rounded-[22px] overflow-hidden luxury-irid-thin shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.18)] group"
+        className="relative rounded-[20px] overflow-hidden luxury-irid-thin shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.18)] group"
       >
         {/* Top reflection sweep */}
         <div className="absolute top-0 inset-x-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#f5d77f]/60 to-transparent pointer-events-none z-20" />
 
         {/* Top Badges & Priority Ribbon */}
-        <div className="relative z-20 px-3 py-1.5 sm:px-4 sm:py-2 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#d4af37] text-stone-950 text-[10px] sm:text-xs font-black tracking-wider uppercase shadow-[0_0_12px_rgba(212,175,55,0.5)]">
-              <Flame className="w-3 h-3 fill-stone-950" />
-              <span>TOP FEATURE · AI VIDEO</span>
+        <div className="relative z-20 px-2.5 py-1.5 sm:px-4 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#d4af37] text-stone-950 text-[10px] font-black tracking-wide uppercase whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(212,175,55,0.45)]">
+              <Flame className="w-3 h-3 fill-stone-950 shrink-0" />
+              <span>TOP AI VIDEO</span>
             </span>
 
             <button
               type="button"
               onClick={handleScrollToGallery}
               title="Browse all Face Swap Trending Scenes below"
-              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 backdrop-blur-md text-stone-200 hover:text-white text-[10.5px] sm:text-[11px] font-semibold border border-white/10 cursor-pointer transition-all"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 backdrop-blur-md text-stone-200 hover:text-white text-[10px] sm:text-[11px] font-semibold border border-white/10 cursor-pointer transition-all truncate"
             >
-              <Video className="w-3 h-3 text-[#d4af37]" />
-              <span>Trending Dance &amp; Character Swap</span>
+              <Video className="w-3 h-3 text-[#d4af37] shrink-0" />
+              <span className="truncate">Trending Dance &amp; Character Swap</span>
             </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] sm:text-[11px] font-bold text-amber-300/90 hidden xs:inline uppercase tracking-wider">
-              {previewMode === 'demo' ? 'Live Demo' : previewMode === 'after' ? 'Swapped Face' : 'Original Video'}
-            </span>
           </div>
         </div>
 
-        {/* Center Visual: Dedicated Video/Image Slot & Interactive Mode Switcher */}
-        <div className="relative px-2.5 sm:px-4">
+        {/* Center Visual: Full-Bleed Aspect-Video / 21:9 Frame (No Black Side Gutters) */}
+        <div className="relative px-2 sm:px-3.5">
           <div
             onClick={isCurrentVideo ? () => handleTogglePlay() : undefined}
-            className={`relative rounded-2xl overflow-hidden aspect-[18/9] sm:aspect-[21/9] max-h-[220px] sm:max-h-[280px] w-full bg-black border border-white/10 shadow-2xl flex items-center justify-center ${
+            className={`relative rounded-2xl overflow-hidden aspect-video sm:aspect-[21/9] max-h-[205px] sm:max-h-[250px] w-full bg-[#16141d] border border-white/10 shadow-2xl flex items-center justify-center ${
               isCurrentVideo ? 'cursor-pointer' : ''
             }`}
           >
             {isCurrentVideo ? (
               <div className="relative w-full h-full flex items-center justify-center bg-[#16141d] overflow-hidden">
-                {/* Lightweight CSS / poster backdrop prevents black screen while buffering */}
                 {posterImage ? (
                   <img
                     src={posterImage}
                     alt={activeScene.title}
                     loading="lazy"
-                    className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none z-[1]"
+                    className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none z-[1]"
                   />
                 ) : (
                   <div
@@ -298,7 +288,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                 )}
                 <video
                   ref={videoRef}
-                  key={`${previewMode}_${currentMediaUrl}`}
+                  key={currentMediaUrl}
                   src={currentMediaUrl}
                   poster={posterImage}
                   autoPlay
@@ -330,9 +320,9 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                   onError={(e) => {
                     if (e.currentTarget.error?.code === 1) return;
                     setIsFrameReady(false);
-                    const hasFallbackRemaining =
-                      previewMode === 'demo' &&
-                      demoCandidates.some((u) => u !== currentMediaUrl && !failedMediaUrls.includes(u));
+                    const hasFallbackRemaining = demoCandidates.some(
+                      (u) => u !== currentMediaUrl && !failedMediaUrls.includes(u)
+                    );
                     if (currentMediaUrl && !failedMediaUrls.includes(currentMediaUrl)) {
                       setFailedMediaUrls((prev) => [...prev, currentMediaUrl]);
                     }
@@ -347,85 +337,30 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                       endpoint: currentMediaUrl
                     });
                   }}
-                  className={`relative z-10 max-h-full max-w-full w-full h-full object-contain select-none transition-opacity duration-300 ${
+                  className={`relative z-10 w-full h-full object-cover object-center select-none transition-opacity duration-300 ${
                     isFrameReady ? 'opacity-100' : 'opacity-0'
                   }`}
                 />
               </div>
             ) : (
-              <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
-                <img
-                  src={currentMediaUrl}
-                  alt={activeScene.title}
-                  aria-hidden="true"
-                  className="absolute inset-0 w-full h-full object-cover filter blur-2xl opacity-30 scale-110 pointer-events-none select-none"
-                />
+              <div className="relative w-full h-full flex items-center justify-center bg-[#16141d] overflow-hidden">
                 <img
                   src={currentMediaUrl}
                   alt={activeScene.title}
                   onContextMenu={(e) => e.preventDefault()}
                   draggable={false}
-                  className="relative z-10 max-h-full max-w-full w-full h-full object-contain select-none"
+                  className="relative z-10 w-full h-full object-cover object-center select-none"
                 />
               </div>
             )}
 
             {/* Subtle Top & Bottom Cinematic Edge Gradients */}
-            <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/60 to-transparent pointer-events-none z-10" />
-            <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/60 to-transparent pointer-events-none z-10" />
+            <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/55 to-transparent pointer-events-none z-10" />
+            <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/60 to-transparent pointer-events-none z-10" />
 
-            {/* Three Dedicated Preview Modes: Demo Video vs Swapped Face vs Original */}
-            <div className="absolute top-2.5 left-2.5 z-20 flex items-center p-0.5 rounded-full bg-black/80 backdrop-blur-xl border border-white/15 shadow-lg">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPreviewMode('demo');
-                }}
-                className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
-                  previewMode === 'demo'
-                    ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-[0_0_10px_rgba(212,175,55,0.4)]'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                <Play className="w-2.5 h-2.5 fill-current" />
-                <span>Demo Video</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPreviewMode('after');
-                }}
-                className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
-                  previewMode === 'after'
-                    ? 'bg-gradient-to-r from-[#d4af37] to-amber-500 text-stone-950 shadow-[0_0_10px_rgba(212,175,55,0.4)]'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                <Sparkles className="w-2.5 h-2.5 fill-current" />
-                <span>Swapped Face</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPreviewMode('before');
-                }}
-                className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-all cursor-pointer ${
-                  previewMode === 'before'
-                    ? 'bg-stone-700 text-white shadow'
-                    : 'text-stone-400 hover:text-white'
-                }`}
-              >
-                Original
-              </button>
-            </div>
-
-            {/* Top Right: Real Audio & Play/Pause Controls for Video */}
+            {/* Top Right: Audio & Pause/Play Controls */}
             {isCurrentVideo && (
-              <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
-                {/* Audio Speaker Mute/Unmute Button */}
+              <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleToggleMute}
@@ -449,7 +384,6 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                   )}
                 </button>
 
-                {/* Play/Pause Button */}
                 <button
                   type="button"
                   onClick={handleTogglePlay}
@@ -467,32 +401,19 @@ export const FaceSwapFeaturedCard: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottom Headline, Subtitle and Action CTA */}
-        <div className="px-3 py-2 sm:px-4 sm:py-2.5 space-y-1.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div>
-              {/* Scene Title Tagline (Cleanly positioned outside the video frame) */}
-              <div className="flex items-center gap-2 mb-0.5 flex-wrap">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#f5d77f] flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-[#d4af37]" />
-                  <span>
-                    {previewMode === 'demo'
-                      ? 'VIRAL INSTAGRAM REELS SEQUENCE'
-                      : (activeScene.title || 'VIRAL INSTAGRAM REELS SEQUENCE').toUpperCase()}
-                  </span>
+        {/* Bottom Headline, Subtitle and Two-Button Action CTA Row */}
+        <div className="px-2.5 py-2 sm:px-3.5 sm:py-2.5 space-y-1.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 mb-0.5">
+                <Sparkles className="w-3 h-3 text-[#d4af37] shrink-0" />
+                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#f5d77f] truncate">
+                  {localFeaturedScene
+                    ? (activeScene.title || 'VIRAL INSTAGRAM REELS SEQUENCE').toUpperCase()
+                    : 'VIRAL INSTAGRAM REELS SEQUENCE'}
                 </span>
-                {previewMode === 'after' && (
-                  <span className="px-1.5 py-0.2 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[9.5px] font-bold">
-                    Swapped Face Active
-                  </span>
-                )}
-                {previewMode === 'before' && (
-                  <span className="px-1.5 py-0.2 rounded-md bg-stone-700 text-stone-300 text-[9.5px] font-bold">
-                    Original Video
-                  </span>
-                )}
               </div>
-              <h2 className="text-base sm:text-lg font-black font-display text-white tracking-tight leading-snug">
+              <h2 className="text-base sm:text-lg font-black font-display text-white tracking-tight leading-tight">
                 FACE SWAP VIDEO
               </h2>
               <p className="text-[10.5px] sm:text-xs text-stone-300 mt-0.5 max-w-md line-clamp-1 sm:line-clamp-none">
@@ -500,19 +421,20 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 shrink-0 overflow-x-auto no-scrollbar">
+            {/* Strictly TWO CTA buttons in 1 horizontal row without Play button */}
+            <div className="flex flex-nowrap items-center gap-2 w-full sm:w-auto shrink-0">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={handleOpenFaceSwap}
-                className="min-h-[44px] py-2 px-3 sm:px-4 luxury-cta-primary rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                className="flex-1 sm:flex-initial min-h-[44px] py-2 px-3 sm:px-4 luxury-cta-primary rounded-xl text-[11.5px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <span className="luxury-sheen" aria-hidden="true" />
-                <Wand2 className="w-3.5 h-3.5 text-[#f5d77f] relative z-[1]" />
+                <Wand2 className="w-3.5 h-3.5 text-[#f5d77f] relative z-[1] shrink-0" />
                 <span className="relative z-[1]">Try Face Swap</span>
-                <ArrowRight className="w-3.5 h-3.5 relative z-[1]" />
+                <ArrowRight className="w-3.5 h-3.5 relative z-[1] shrink-0" />
               </motion.button>
-              <HowItWorksControls placement="faceswap_studio" compact nowrap />
+              <HowItWorksControls placement="faceswap_studio" compact nowrap hidePlayButton />
             </div>
           </div>
 
@@ -530,9 +452,8 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                     key={scene.id}
                     onClick={() => {
                       setLocalFeaturedScene(scene);
-                      setPreviewMode('after');
                     }}
-                    className={`px-2.5 py-0.5 rounded-lg text-[10px] whitespace-nowrap transition-all flex items-center gap-1 cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-lg text-[10px] whitespace-nowrap transition-all flex items-center gap-1 cursor-pointer ${
                       isSelected
                         ? 'bg-gradient-to-r from-amber-400/20 to-[#d4af37]/20 border border-[#d4af37] text-amber-200 font-bold shadow-[0_0_8px_rgba(212,175,55,0.25)]'
                         : 'bg-white/5 hover:bg-white/10 border border-white/5 text-stone-300 hover:text-white'

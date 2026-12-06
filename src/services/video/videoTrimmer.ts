@@ -868,6 +868,305 @@ export class VideoTrimmerService {
       }
     }
   }
+
+  private renditionInFlight = new Map<string, Promise<string>>();
+
+  private getRenditionCacheDir(safeFileId: string): string {
+    const hash = crypto.createHash('sha1').update(safeFileId).digest('hex').slice(0, 16);
+    const baseName = safeFileId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+    const dir = path.resolve(process.cwd(), '.data', 'renditions', `${baseName}_${hash}`);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    return dir;
+  }
+
+  private async resolvePublicSourceFile(safeFileId: string): Promise<{ sourcePath: string; cleanup: () => void } | null> {
+    const localPath = path.join(UPLOADS_DIR, safeFileId);
+    if (fs.existsSync(localPath)) {
+      return { sourcePath: localPath, cleanup: () => {} };
+    }
+    const streamRes = await mediaStorage.getAuthorizedObjectStream(safeFileId, undefined);
+    if (streamRes.error || !streamRes.body) {
+      return null;
+    }
+    if (!fs.existsSync(TEMP_DIR)) {
+      fs.mkdirSync(TEMP_DIR, { recursive: true });
+    }
+    const tmpSource = path.join(
+      TEMP_DIR,
+      `rend_src_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${path.extname(safeFileId) || '.mp4'}`
+    );
+    const writeStream = fs.createWriteStream(tmpSource);
+    await new Promise<void>((resolve, reject) => {
+      if (typeof streamRes.body.pipe === 'function') {
+        streamRes.body.pipe(writeStream);
+        streamRes.body.on('error', reject);
+        writeStream.on('finish', resolve);
+        writeStream.on('error', reject);
+      } else if (typeof streamRes.body.getReader === 'function' && typeof Readable.fromWeb === 'function') {
+        const readable = Readable.fromWeb(streamRes.body as any);
+        readable.pipe(writeStream);
+        readable.on('error', reject);
+        writeStream.on('finish', resolve);
+        writeStream.on('error', reject);
+      } else {
+        reject(new Error('Unsupported stream body for rendition generation'));
+      }
+    });
+    return {
+      sourcePath: tmpSource,
+      cleanup: () => {
+        try {
+          if (fs.existsSync(tmpSource)) fs.unlinkSync(tmpSource);
+        } catch {}
+      }
+    };
+  }
+
+  private async probeCodecAndGeometry(filePath: string): Promise<{
+    codec: string;
+    pixFmt: string;
+    width: number;
+    height: number;
+    bitRate: number;
+    hasAudio: boolean;
+  }> {
+    try {
+      const { stdout } = await execAsync(
+        `ffprobe -v quiet -print_format json -show_format -show_streams "${filePath}"`,
+        { timeout: 15000 }
+      );
+      const parsed = JSON.parse(stdout || '{}');
+      const streams: any[] = Array.isArray(parsed.streams) ? parsed.streams : [];
+      const v = streams.find((s) => s.codec_type === 'video') || {};
+      const a = streams.find((s) => s.codec_type === 'audio');
+      return {
+        codec: String(v.codec_name || '').toLowerCase(),
+        pixFmt: String(v.pix_fmt || '').toLowerCase(),
+        width: Number(v.width || 0),
+        height: Number(v.height || 0),
+        bitRate: Number(v.bit_rate || parsed?.format?.bit_rate || 0),
+        hasAudio: Boolean(a)
+      };
+    } catch {
+      return { codec: '', pixFmt: '', width: 0, height: 0, bitRate: 0, hasAudio: false };
+    }
+  }
+
+  /**
+   * Generates & caches a browser-optimized H.264/yuv420p/+faststart streaming MP4 (480p or 720p)
+   * or lightweight WebP first-frame poster for public gallery/template videos.
+   */
+  async ensurePublicStreamingRendition(
+    fileId: string,
+    variant: '480p' | '720p' | 'poster'
+  ): Promise<{ filePath: string; mimeType: string } | null> {
+    const safeFileId = path.basename(String(fileId || '').trim());
+    if (!safeFileId || !/^[a-zA-Z0-9._-]+$/.test(safeFileId)) {
+      return null;
+    }
+
+    const cacheDir = this.getRenditionCacheDir(safeFileId);
+    const outFileName = variant === 'poster' ? 'poster.webp' : `${variant}.mp4`;
+    const mimeType = variant === 'poster' ? 'image/webp' : 'video/mp4';
+    const outPath = path.join(cacheDir, outFileName);
+
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 256) {
+      return { filePath: outPath, mimeType };
+    }
+
+    const flightKey = `${safeFileId}:${variant}`;
+    let pending = this.renditionInFlight.get(flightKey);
+    if (!pending) {
+      pending = (async () => {
+        if (fs.existsSync(outPath) && fs.statSync(outPath).size > 256) {
+          return outPath;
+        }
+        const resolved = await this.resolvePublicSourceFile(safeFileId);
+        if (!resolved) {
+          throw new Error('SOURCE_MEDIA_NOT_FOUND');
+        }
+        const tmpOut = path.join(cacheDir, `${outFileName}.tmp_${Date.now()}${variant === 'poster' ? '.webp' : '.mp4'}`);
+        try {
+          if (variant === 'poster') {
+            const vfPoster = `scale='min(720,iw)':-2:force_original_aspect_ratio=decrease`;
+            try {
+              await execAsync(
+                `ffmpeg -y -ss 0.15 -i "${resolved.sourcePath}" -vframes 1 -vf "${vfPoster}" -c:v libwebp -q:v 75 "${tmpOut}"`,
+                { timeout: 25000 }
+              );
+            } catch {
+              await execAsync(
+                `ffmpeg -y -i "${resolved.sourcePath}" -vframes 1 -vf "${vfPoster}" -c:v libwebp -q:v 75 "${tmpOut}"`,
+                { timeout: 25000 }
+              );
+            }
+          } else {
+            const info = await this.probeCodecAndGeometry(resolved.sourcePath);
+            const maxDim = Math.max(info.width || 0, info.height || 0);
+            const isAlreadyWebH264 =
+              info.codec === 'h264' &&
+              (info.pixFmt === 'yuv420p' || info.pixFmt === 'yuvj420p') &&
+              info.bitRate > 0;
+
+            if (variant === '720p' && isAlreadyWebH264 && maxDim > 0 && maxDim <= 1280 && info.bitRate <= 2_400_000) {
+              // Fast-path: remux with moov atom moved to front for instant playback without quality loss
+              await execAsync(
+                `ffmpeg -y -i "${resolved.sourcePath}" -c copy -movflags +faststart "${tmpOut}"`,
+                { timeout: 45000 }
+              );
+            } else if (variant === '480p' && isAlreadyWebH264 && maxDim > 0 && maxDim <= 854 && info.bitRate <= 950_000) {
+              await execAsync(
+                `ffmpeg -y -i "${resolved.sourcePath}" -c copy -movflags +faststart "${tmpOut}"`,
+                { timeout: 45000 }
+              );
+            } else {
+              const targetLongEdge = variant === '480p' ? 854 : 1280;
+              const videoBitrate = variant === '480p' ? '650k' : '1500k';
+              const maxRate = variant === '480p' ? '900k' : '2000k';
+              const bufSize = variant === '480p' ? '1300k' : '3000k';
+              const audioBitrate = variant === '480p' ? '96k' : '128k';
+              const scaleFilter =
+                `scale='if(gte(iw,ih),min(${targetLongEdge},iw),-2)':'if(gte(iw,ih),-2,min(${targetLongEdge},ih))',` +
+                `scale=trunc(iw/2)*2:trunc(ih/2)*2`;
+              const audioArgs = info.hasAudio ? `-c:a aac -b:a ${audioBitrate} -ac 2` : '-an';
+
+              await execAsync(
+                `ffmpeg -y -i "${resolved.sourcePath}" -map 0:v:0 -map 0:a:0? ` +
+                  `-c:v libx264 -profile:v main -level 3.1 -pix_fmt yuv420p ` +
+                  `-vf "${scaleFilter}" -b:v ${videoBitrate} -maxrate ${maxRate} -bufsize ${bufSize} ` +
+                  `-g 48 -keyint_min 48 -sc_threshold 0 -preset superfast ` +
+                  `${audioArgs} -movflags +faststart "${tmpOut}"`,
+                { timeout: 120000 }
+              );
+            }
+          }
+
+          if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size === 0) {
+            throw new Error(`FFmpeg produced empty ${variant} rendition`);
+          }
+          fs.renameSync(tmpOut, outPath);
+          return outPath;
+        } finally {
+          try {
+            if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+          } catch {}
+          resolved.cleanup();
+        }
+      })().finally(() => {
+        this.renditionInFlight.delete(flightKey);
+      });
+      this.renditionInFlight.set(flightKey, pending);
+    }
+
+    try {
+      const finalPath = await pending;
+      return { filePath: finalPath, mimeType };
+    } catch (err: any) {
+      if (err?.message === 'SOURCE_MEDIA_NOT_FOUND') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Generates & caches 2-second HLS playlists (master.m3u8, 480p.m3u8, 720p.m3u8) and MPEG-TS segments
+   * from cached H.264 480p/720p renditions for adaptive streaming on iOS Safari & Android Chrome/WebView.
+   */
+  async ensurePublicHlsAsset(
+    fileId: string,
+    assetName: string
+  ): Promise<{ filePath: string; mimeType: string } | null> {
+    const safeFileId = path.basename(String(fileId || '').trim());
+    const safeAsset = path.basename(String(assetName || '').trim());
+    if (!safeFileId || !/^[a-zA-Z0-9._-]+$/.test(safeFileId)) return null;
+    if (!/^(master\.m3u8|480p\.m3u8|720p\.m3u8|v(?:480|720)_\d{3,5}\.ts)$/.test(safeAsset)) {
+      return null;
+    }
+
+    const cacheDir = this.getRenditionCacheDir(safeFileId);
+    const hlsDir = path.join(cacheDir, 'hls');
+    if (!fs.existsSync(hlsDir)) {
+      fs.mkdirSync(hlsDir, { recursive: true });
+    }
+    const masterPath = path.join(hlsDir, 'master.m3u8');
+    const targetAssetPath = path.join(hlsDir, safeAsset);
+
+    if (fs.existsSync(masterPath) && fs.existsSync(targetAssetPath)) {
+      const mimeType = safeAsset.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
+      return { filePath: targetAssetPath, mimeType };
+    }
+
+    const flightKey = `${safeFileId}:hls`;
+    let pending = this.renditionInFlight.get(flightKey);
+    if (!pending) {
+      pending = (async () => {
+        if (fs.existsSync(masterPath)) return masterPath;
+
+        const [r480, r720] = await Promise.all([
+          this.ensurePublicStreamingRendition(safeFileId, '480p'),
+          this.ensurePublicStreamingRendition(safeFileId, '720p')
+        ]);
+        if (!r480 || !r720) {
+          throw new Error('SOURCE_MEDIA_NOT_FOUND');
+        }
+
+        const [info480, info720] = await Promise.all([
+          this.probeCodecAndGeometry(r480.filePath),
+          this.probeCodecAndGeometry(r720.filePath)
+        ]);
+
+        const m480 = path.join(hlsDir, '480p.m3u8');
+        const m720 = path.join(hlsDir, '720p.m3u8');
+
+        await execAsync(
+          `ffmpeg -y -i "${r480.filePath}" -c copy -bsf:v h264_mp4toannexb ` +
+            `-hls_time 2 -hls_list_size 0 -hls_playlist_type vod -hls_flags independent_segments ` +
+            `-hls_segment_filename "${path.join(hlsDir, 'v480_%03d.ts')}" "${m480}"`,
+          { timeout: 60000 }
+        );
+        await execAsync(
+          `ffmpeg -y -i "${r720.filePath}" -c copy -bsf:v h264_mp4toannexb ` +
+            `-hls_time 2 -hls_list_size 0 -hls_playlist_type vod -hls_flags independent_segments ` +
+            `-hls_segment_filename "${path.join(hlsDir, 'v720_%03d.ts')}" "${m720}"`,
+          { timeout: 60000 }
+        );
+
+        const res480 = info480.width > 0 && info480.height > 0 ? `${info480.width}x${info480.height}` : '480x854';
+        const res720 = info720.width > 0 && info720.height > 0 ? `${info720.width}x${info720.height}` : '720x1280';
+
+        const masterPlaylist = [
+          '#EXTM3U',
+          '#EXT-X-VERSION:3',
+          `#EXT-X-STREAM-INF:BANDWIDTH=850000,RESOLUTION=${res480},CODECS="avc1.4d401f,mp4a.40.2"`,
+          '480p.m3u8',
+          `#EXT-X-STREAM-INF:BANDWIDTH=1850000,RESOLUTION=${res720},CODECS="avc1.4d401f,mp4a.40.2"`,
+          '720p.m3u8',
+          ''
+        ].join('\n');
+
+        const tmpMaster = path.join(hlsDir, `master.m3u8.tmp_${Date.now()}`);
+        fs.writeFileSync(tmpMaster, masterPlaylist, 'utf8');
+        fs.renameSync(tmpMaster, masterPath);
+        return masterPath;
+      })().finally(() => {
+        this.renditionInFlight.delete(flightKey);
+      });
+      this.renditionInFlight.set(flightKey, pending);
+    }
+
+    try {
+      await pending;
+      if (!fs.existsSync(targetAssetPath)) return null;
+      const mimeType = safeAsset.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
+      return { filePath: targetAssetPath, mimeType };
+    } catch (err: any) {
+      if (err?.message === 'SOURCE_MEDIA_NOT_FOUND') return null;
+      throw err;
+    }
+  }
 }
 
 export const videoTrimmer = new VideoTrimmerService();

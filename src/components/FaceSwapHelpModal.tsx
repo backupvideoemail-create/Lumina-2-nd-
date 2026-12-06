@@ -461,6 +461,7 @@ export interface HowItWorksControlsProps {
   placement: TutorialPlacementId;
   compact?: boolean;
   nowrap?: boolean;
+  hidePlayButton?: boolean;
   helpLabel?: string;
   playLabel?: string;
   onOpenHelp?: (placement: TutorialPlacementId) => void;
@@ -476,6 +477,7 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
   placement,
   compact = false,
   nowrap = false,
+  hidePlayButton = false,
   helpLabel = 'How It Works?',
   playLabel = 'Play',
   onOpenHelp,
@@ -492,7 +494,7 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
   ).length;
 
   const btnSizing = compact
-    ? 'min-h-[38px] px-2.5 py-1 text-[10.5px]'
+    ? 'min-h-[42px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs'
     : 'min-h-[44px] px-3 py-1.5 text-[11px] sm:text-xs';
 
   return (
@@ -515,27 +517,29 @@ export const HowItWorksControls: React.FC<HowItWorksControlsProps> = ({
           <span>{helpLabel}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (onOpenVideo) {
-              onOpenVideo(placement);
-            } else {
-              setLocalPlayerOpen(true);
-            }
-          }}
-          aria-label={`Play tutorial video: ${placement}`}
-          className={`${btnSizing} luxury-irid-thin rounded-xl font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer shrink-0`}
-        >
-          <Play className="w-3 h-3 fill-[#d4af37] text-[#d4af37] shrink-0" />
-          <span>{playLabel}</span>
-          {count > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-[#d4af37] text-stone-950 text-[9px] font-black leading-tight">
-              {count}
-            </span>
-          )}
-        </button>
+        {!hidePlayButton && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onOpenVideo) {
+                onOpenVideo(placement);
+              } else {
+                setLocalPlayerOpen(true);
+              }
+            }}
+            aria-label={`Play tutorial video: ${placement}`}
+            className={`${btnSizing} luxury-irid-thin rounded-xl font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer shrink-0`}
+          >
+            <Play className="w-3 h-3 fill-[#d4af37] text-[#d4af37] shrink-0" />
+            <span>{playLabel}</span>
+            {count > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-[#d4af37] text-stone-950 text-[9px] font-black leading-tight">
+                {count}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {!onOpenVideo && (

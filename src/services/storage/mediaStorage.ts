@@ -1226,6 +1226,9 @@ export class MediaStorageService {
         ext === '.mp4' ? 'video/mp4' :
         ext === '.webm' ? 'video/webm' :
         ext === '.mov' ? 'video/quicktime' :
+        ext === '.m3u8' ? 'application/vnd.apple.mpegurl' :
+        ext === '.ts' ? 'video/mp2t' :
+        ext === '.m4s' ? 'video/iso.segment' :
         ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' :
         ext === '.png' ? 'image/png' :
         ext === '.webp' ? 'image/webp' :
@@ -1278,6 +1281,9 @@ export class MediaStorageService {
         ext === '.mp4' ? 'video/mp4' :
         ext === '.webm' ? 'video/webm' :
         ext === '.mov' ? 'video/quicktime' :
+        ext === '.m3u8' ? 'application/vnd.apple.mpegurl' :
+        ext === '.ts' ? 'video/mp2t' :
+        ext === '.m4s' ? 'video/iso.segment' :
         ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' :
         ext === '.png' ? 'image/png' :
         ext === '.webp' ? 'image/webp' :

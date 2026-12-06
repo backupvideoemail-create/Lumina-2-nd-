@@ -164,6 +164,158 @@ export function selectMediaRendition(options: {
   };
 }
 
+export type AdaptiveQualityMode = 'auto' | '480p' | '720p';
+export type AdaptiveQualityTier = '480p' | '720p';
+
+export interface ResolvedAdaptiveVideoSources {
+  originalUrl: string;
+  stream480Url: string;
+  stream720Url: string;
+  hlsManifestUrl: string;
+  posterWebpUrl: string;
+  isAdaptiveAvailable: boolean;
+  isPublicStreamingEligible: boolean;
+}
+
+export interface AdaptiveQualityDecision {
+  nextTier: AdaptiveQualityTier;
+  switched: boolean;
+  reason: string;
+}
+
+export function extractPublicMediaFileId(rawUrl?: string | null): string | null {
+  const clean = String(rawUrl || '').trim();
+  if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return null;
+  let pathname = clean;
+  if (/^https?:\/\//i.test(clean)) {
+    try {
+      pathname = new URL(clean).pathname;
+    } catch {
+      return null;
+    }
+  }
+  const cleanPath = pathname.split('?')[0].split('#')[0];
+  if (
+    cleanPath.startsWith('/api/media/signed/') ||
+    cleanPath.startsWith('/api/media/stream/') ||
+    cleanPath.startsWith('/api/media/hls/')
+  ) {
+    return null;
+  }
+  const prefix = '/api/media/';
+  if (!cleanPath.startsWith(prefix)) return null;
+  const fileId = decodeURIComponent(cleanPath.slice(prefix.length)).trim();
+  if (!fileId || fileId.includes('/') || fileId.startsWith('private_') || fileId.includes('customer_')) {
+    return null;
+  }
+  if (!/\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(fileId)) {
+    return null;
+  }
+  return fileId;
+}
+
+export function resolveAdaptiveVideoSources(options: {
+  sourceUrl?: string | null;
+  preview480Url?: string | null;
+  playbackMasterUrl?: string | null;
+  hlsManifestUrl?: string | null;
+  posterWebpUrl?: string | null;
+  posterUrl?: string | null;
+}): ResolvedAdaptiveVideoSources {
+  const originalUrl = String(options.sourceUrl || '').trim();
+  const explicit480 = String(options.preview480Url || '').trim();
+  const explicitMaster = String(options.playbackMasterUrl || '').trim();
+  const explicitHls = String(options.hlsManifestUrl || '').trim();
+  const explicitPoster = String(options.posterWebpUrl || options.posterUrl || '').trim();
+
+  const publicFileId = extractPublicMediaFileId(originalUrl);
+  const derived480 = publicFileId ? `/api/media/stream/480p/${encodeURIComponent(publicFileId)}` : '';
+  const derived720 = publicFileId ? `/api/media/stream/720p/${encodeURIComponent(publicFileId)}` : '';
+  const derivedHls = publicFileId ? `/api/media/hls/${encodeURIComponent(publicFileId)}/master.m3u8` : '';
+  const derivedPoster = publicFileId ? `/api/media/stream/poster/${encodeURIComponent(publicFileId)}` : '';
+
+  const stream480Url = explicit480 || derived480 || originalUrl;
+  const stream720Url = explicitMaster || derived720 || originalUrl;
+  const hlsManifestUrl = explicitHls || derivedHls;
+  const posterWebpUrl = explicitPoster || derivedPoster;
+  const isAdaptiveAvailable = Boolean(
+    stream480Url && stream720Url && (stream480Url !== stream720Url || Boolean(hlsManifestUrl))
+  );
+
+  return {
+    originalUrl,
+    stream480Url,
+    stream720Url,
+    hlsManifestUrl,
+    posterWebpUrl,
+    isAdaptiveAvailable,
+    isPublicStreamingEligible: Boolean(publicFileId)
+  };
+}
+
+export function evaluateAdaptiveQualityDecision(params: {
+  mode: AdaptiveQualityMode;
+  currentTier: AdaptiveQualityTier;
+  bufferedAheadSeconds: number;
+  stallCountInWindow: number;
+  currentStallMs: number;
+  cleanPlaySeconds: number;
+  network?: NetworkPlaybackProfile;
+  lastSwitchAtMs: number;
+  nowMs: number;
+}): AdaptiveQualityDecision {
+  if (params.mode === '480p') {
+    return {
+      nextTier: '480p',
+      switched: params.currentTier !== '480p',
+      reason: 'manual_480p'
+    };
+  }
+  if (params.mode === '720p') {
+    return {
+      nextTier: '720p',
+      switched: params.currentTier !== '720p',
+      reason: 'manual_720p'
+    };
+  }
+
+  const net = params.network || getNetworkPlaybackProfile();
+  const elapsedSinceSwitch = params.lastSwitchAtMs > 0 ? Math.max(0, params.nowMs - params.lastSwitchAtMs) : Number.POSITIVE_INFINITY;
+
+  // Immediate emergency downgrade if buffering/slow network hurts 720p playback (min 2.5s guard against thrash)
+  if (params.currentTier === '720p' && elapsedSinceSwitch >= 2500) {
+    if (net.saveData || net.isSlowNetwork) {
+      return { nextTier: '480p', switched: true, reason: 'network_conserve_downgrade' };
+    }
+    if (params.currentStallMs >= 1800 || params.stallCountInWindow >= 2) {
+      return { nextTier: '480p', switched: true, reason: 'stall_downgrade' };
+    }
+    if (params.bufferedAheadSeconds >= 0 && params.bufferedAheadSeconds < 1.0 && params.cleanPlaySeconds < 2) {
+      return { nextTier: '480p', switched: true, reason: 'low_buffer_downgrade' };
+    }
+  }
+
+  // Conservative upgrade 480p -> 720p with 15-second hysteresis cooldown
+  if (
+    params.currentTier === '480p' &&
+    elapsedSinceSwitch >= 15_000 &&
+    !net.saveData &&
+    !net.isSlowNetwork &&
+    !net.isLowEndDevice &&
+    params.stallCountInWindow === 0 &&
+    params.cleanPlaySeconds >= 6 &&
+    params.bufferedAheadSeconds >= 5
+  ) {
+    return { nextTier: '720p', switched: true, reason: 'healthy_buffer_upgrade' };
+  }
+
+  return {
+    nextTier: params.currentTier,
+    switched: false,
+    reason: 'hold'
+  };
+}
+
 interface RegisteredPlayer {
   id: string;
   screen?: string;

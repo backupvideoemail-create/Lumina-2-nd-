@@ -1043,6 +1043,79 @@ async function pipeStreamBodySafely(req: express.Request, res: express.Response,
   return res.send(body);
 }
 
+// Adaptive 480p / 720p / WebP Poster streaming endpoint (public catalog media only — private media blocked fail-closed)
+app.get('/api/media/stream/:quality/:fileId', async (req, res) => {
+  const qualityRaw = String(req.params.quality || '').trim().toLowerCase();
+  if (qualityRaw !== '480p' && qualityRaw !== '720p' && qualityRaw !== 'poster') {
+    return res.status(400).json({ error: 'Invalid quality variant. Supported: 480p, 720p, poster.' });
+  }
+  const fileId = path.basename(String(req.params.fileId || '').trim());
+  try {
+    const meta = await mediaStorage.getMetadata(fileId);
+    const privateByPrefix = isPrivateMediaFilename(fileId);
+    if ((meta && !meta.isPublic) || (!meta && privateByPrefix) || fileId.includes('customer_')) {
+      return res.status(403).json({ error: 'Unauthorized: Private media cannot be streamed via public renditions.' });
+    }
+
+    const rendered = await videoTrimmer.ensurePublicStreamingRendition(fileId, qualityRaw);
+    if (!rendered || !fs.existsSync(rendered.filePath)) {
+      return res.status(404).json({ error: 'Media file not found' });
+    }
+
+    const stableEtag = `"stream-${qualityRaw}-${fileId}"`;
+    setMediaStreamResponseHeaders(res, {
+      isPublic: true,
+      etag: stableEtag,
+      mimeType: rendered.mimeType
+    });
+    if (!req.headers.range && req.headers['if-none-match'] === stableEtag) {
+      return res.status(304).end();
+    }
+    return res.sendFile(rendered.filePath, { acceptRanges: true, cacheControl: false });
+  } catch (err: any) {
+    console.warn('[MediaStreamRendition] Falling back or failing cleanly:', err?.message || err);
+    if (!res.headersSent) {
+      return res.status(500).json({ error: err?.message || 'Failed to stream media rendition' });
+    }
+    return res.end();
+  }
+});
+
+// Adaptive HLS VOD playlist & segment endpoint (public catalog media only — private media blocked fail-closed)
+app.get('/api/media/hls/:fileId/:asset', async (req, res) => {
+  const fileId = path.basename(String(req.params.fileId || '').trim());
+  const asset = path.basename(String(req.params.asset || '').trim());
+  try {
+    const meta = await mediaStorage.getMetadata(fileId);
+    const privateByPrefix = isPrivateMediaFilename(fileId);
+    if ((meta && !meta.isPublic) || (!meta && privateByPrefix) || fileId.includes('customer_')) {
+      return res.status(403).json({ error: 'Unauthorized: Private media cannot be streamed via HLS.' });
+    }
+
+    const hlsAsset = await videoTrimmer.ensurePublicHlsAsset(fileId, asset);
+    if (!hlsAsset || !fs.existsSync(hlsAsset.filePath)) {
+      return res.status(404).json({ error: 'HLS asset not found' });
+    }
+
+    const stableEtag = `"hls-${fileId}-${asset}"`;
+    setMediaStreamResponseHeaders(res, {
+      isPublic: true,
+      etag: stableEtag,
+      mimeType: hlsAsset.mimeType
+    });
+    if (!req.headers.range && req.headers['if-none-match'] === stableEtag) {
+      return res.status(304).end();
+    }
+    return res.sendFile(hlsAsset.filePath, { acceptRanges: true, cacheControl: false });
+  } catch (err: any) {
+    console.warn('[MediaHls] Error serving HLS asset:', err?.message || err);
+    if (!res.headersSent) {
+      return res.status(500).json({ error: err?.message || 'Failed to stream HLS asset' });
+    }
+    return res.end();
+  }
+});
+
 // Serve media safely with strict user isolation directly from Cloudflare R2 or local cache
 app.get('/api/media/:fileId', async (req, res) => {
   const fileId = path.basename(req.params.fileId);

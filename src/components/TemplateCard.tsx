@@ -48,19 +48,22 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         : (template.preview || template.cover || template.coverVideo));
 
   // Genuine distinct HD asset only: requires explicit hdDisplayUrl, hdVideoUrl or hdMedia; never conflates preview with HD
-  const hdTargetMedia = ((template as any).hdDisplayUrl || (template as any).hdVideoUrl || (template as any).hdMedia || (matchingScene as any)?.hdVideoUrl) || null;
+  const hdTargetMedia = ((template as any).hdDisplayUrl || (template as any).hdVideoUrl || (template as any).hdMedia || (matchingScene as any)?.hdVideoUrl || template.playbackMasterUrl || matchingScene?.playbackMasterUrl) || null;
 
   const candidateMedia = previewMedia;
   const rawVideoCandidate = matchingScene
     ? ([
+        matchingScene.preview480Url,
         matchingScene.resultVideoPreview,
         matchingScene.sourceVideoPreview,
         matchingScene.demoVideoUrl,
+        template.preview480Url,
         template.coverVideo,
         template.preview,
         template.cover
       ].find((u) => isVideoMedia(u)) || '')
     : ([
+        template.preview480Url,
         template.preview,
         template.coverVideo,
         template.cover
@@ -110,6 +113,10 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         ? template.coverImage
         : undefined;
     const list = [
+      template.posterWebpUrl,
+      template.posterUrl,
+      matchingScene?.posterWebpUrl,
+      matchingScene?.posterUrl,
       template.sampleResult,
       template.sampleAfter,
       nonFaceCoverImage,
@@ -121,7 +128,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
       list.push(template.sampleFaceThumbnail);
     }
     return list;
-  }, [template, isCoverVideo, isPreviewVideo, hasPlayableVideo]);
+  }, [template, matchingScene, isCoverVideo, isPreviewVideo, hasPlayableVideo]);
 
   const [posterIndex, setPosterIndex] = React.useState(0);
   const [allPostersFailed, setAllPostersFailed] = React.useState(false);

@@ -50,6 +50,12 @@ export interface TemplateWorkflowConfig {
   sampleBefore?: string;
   sampleResult?: string;
   sampleAfter?: string;
+  posterWebpUrl?: string;
+  posterUrl?: string;
+  preview480Url?: string;
+  playbackMasterUrl?: string;
+  hlsManifestUrl?: string;
+  drivingSourceVideoUrl?: string;
 }
 
 export interface TemplateExecutionRecipe {
@@ -73,6 +79,12 @@ export interface TemplateExecutionRecipe {
   sampleResult?: string;
   sampleAfter?: string;
   drivingVideoUrl?: string;
+  posterWebpUrl?: string;
+  posterUrl?: string;
+  preview480Url?: string;
+  playbackMasterUrl?: string;
+  hlsManifestUrl?: string;
+  drivingSourceVideoUrl?: string;
   inputRules?: {
     minDurationSeconds?: number;
     maxDurationSeconds?: number;
@@ -128,6 +140,12 @@ export interface Template {
   isCouple?: boolean;
   recipe?: TemplateExecutionRecipe;
   drivingVideoUrl?: string;
+  posterWebpUrl?: string;
+  posterUrl?: string;
+  preview480Url?: string;
+  playbackMasterUrl?: string;
+  hlsManifestUrl?: string;
+  drivingSourceVideoUrl?: string;
   requiredInputs: TemplateInputDef[];
   creditCost: number;
   engine: TemplateEngine;
@@ -487,6 +505,12 @@ export interface FaceSwapScene {
   category: string;
   tags: string[];
   demoVideoUrl?: string;
+  posterWebpUrl?: string;
+  posterUrl?: string;
+  preview480Url?: string;
+  playbackMasterUrl?: string;
+  hlsManifestUrl?: string;
+  drivingSourceVideoUrl?: string;
   masterRecipePrompt?: string; // Optional Scene Recipe Prompt (Motion Transfer Recipe)
   coverSource?: 'auto' | 'original' | 'after'; // Gallery Cover Source: auto (after if present, else original), original, or after
   provider?: string; // Strict per-scene Provider selection (e.g. 'higgsfield' | 'gemini')

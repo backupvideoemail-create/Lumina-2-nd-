@@ -5961,6 +5961,229 @@ async function runSystemVerification() {
     await new Promise<void>((resolve) => srv56.close(() => resolve()));
   }
 
+  console.log('\n=== SUITE 57: HOME OPTIMIZATION, ADAPTIVE BUFFERING & STREAMING RENDITIONS ===');
+  const home57 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/views/HomeView.tsx'), 'utf8');
+  const featured57 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/FaceSwapFeaturedCard.tsx'), 'utf8');
+  const gallery57 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/FaceSwapSceneGallery.tsx'), 'utf8');
+  const helpModal57 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/FaceSwapHelpModal.tsx'), 'utf8');
+  const detail57 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
+
+  const featuredVideoTagCount57 = (featured57.match(/<video\b/g) || []).length;
+  assert(
+    home57.includes('grid-cols-4') &&
+      home57.includes('CREATE OWN') &&
+      home57.includes('PHOTO') &&
+      home57.includes('VIDEO') &&
+      home57.includes('TRENDING') &&
+      home57.includes("openFaceSwapModal('upload', null)") &&
+      featuredVideoTagCount57 === 1 &&
+      featured57.includes('TOP AI VIDEO') &&
+      !featured57.includes('>Demo Video<') &&
+      !featured57.includes('>Swapped Face<') &&
+      !featured57.includes('Swapped Face Active') &&
+      featured57.includes('object-cover object-center') &&
+      featured57.includes('hidePlayButton') &&
+      helpModal57.includes('hidePlayButton') &&
+      gallery57.includes('from-black/90 via-black/30 to-transparent') &&
+      !gallery57.includes("Seamless Face Swap Scene") &&
+      gallery57.includes('mediaPlaybackCoordinator.updateVisibility(') &&
+      detail57.includes('preload="metadata"') &&
+      detail57.includes('evaluateAdaptiveQualityDecision') &&
+      detail57.includes('resolveAdaptiveVideoSources'),
+    '57.1 Home 4-button compact row, Featured Card CTA/Play removal, compact Scene cards, preserved gallery autoplay, and Detail adaptive buffering verified'
+  );
+
+  // 57.2 Adaptive sources & hysteresis decision logic + 4-role catalog backward compatibility
+  const {
+    resolveAdaptiveVideoSources: resolveAdaptive57,
+    evaluateAdaptiveQualityDecision: evalAdaptive57
+  } = await import('../src/services/media/mediaPlaybackManager.ts');
+  const { buildDiscoverableCatalog: buildCat57 } = await import('../src/utils/templateCatalogFilter.ts');
+
+  const pubSources57 = resolveAdaptive57({ sourceUrl: '/api/media/admin_upload_1796393512054_demo.mp4' });
+  const explicitSources57 = resolveAdaptive57({
+    sourceUrl: '/api/media/admin_upload_1796393512054_demo.mp4',
+    preview480Url: 'https://cdn.example.com/480.mp4',
+    playbackMasterUrl: 'https://cdn.example.com/720.mp4',
+    hlsManifestUrl: 'https://cdn.example.com/master.m3u8',
+    posterWebpUrl: 'https://cdn.example.com/poster.webp'
+  });
+  const privSources57 = resolveAdaptive57({ sourceUrl: '/api/media/signed/abc123token' });
+
+  const downgradeStall57 = evalAdaptive57({
+    mode: 'auto',
+    currentTier: '720p',
+    bufferedAheadSeconds: 0.4,
+    stallCountInWindow: 2,
+    currentStallMs: 1900,
+    cleanPlaySeconds: 1,
+    lastSwitchAtMs: 1000,
+    nowMs: 5000
+  });
+  const blockedPrematureUpgrade57 = evalAdaptive57({
+    mode: 'auto',
+    currentTier: '480p',
+    bufferedAheadSeconds: 8,
+    stallCountInWindow: 0,
+    currentStallMs: 0,
+    cleanPlaySeconds: 7,
+    network: { saveData: false, effectiveType: '4g', downlinkMbps: 10, isSlowNetwork: false, isLowEndDevice: false, tier: 'high', maxPreload: 'auto', allowAutoPlay: true },
+    lastSwitchAtMs: 5000,
+    nowMs: 12000 // only 7s elapsed < 15s hysteresis cooldown
+  });
+  const allowedUpgrade57 = evalAdaptive57({
+    mode: 'auto',
+    currentTier: '480p',
+    bufferedAheadSeconds: 8,
+    stallCountInWindow: 0,
+    currentStallMs: 0,
+    cleanPlaySeconds: 7,
+    network: { saveData: false, effectiveType: '4g', downlinkMbps: 10, isSlowNetwork: false, isLowEndDevice: false, tier: 'high', maxPreload: 'auto', allowAutoPlay: true },
+    lastSwitchAtMs: 5000,
+    nowMs: 21000 // 16s elapsed >= 15s hysteresis cooldown
+  });
+  const cat57 = buildCat57([], [
+    {
+      id: 'scene_compat_57',
+      title: 'Legacy Scene',
+      description: 'Legacy',
+      sourceVideoPreview: '/api/media/legacy.mp4',
+      creditCost: 25,
+      durationSeconds: 7,
+      aspectRatio: '9:16',
+      category: 'Dance',
+      tags: ['test'],
+      isActive: true,
+      status: 'published'
+    },
+    {
+      id: 'scene_roles_57',
+      title: '4 Role Scene',
+      description: 'New',
+      sourceVideoPreview: '/api/media/src.mp4',
+      resultVideoPreview: '/api/media/res.mp4',
+      posterWebpUrl: '/api/media/poster.webp',
+      preview480Url: '/api/media/480.mp4',
+      playbackMasterUrl: '/api/media/720.mp4',
+      hlsManifestUrl: '/api/media/master.m3u8',
+      creditCost: 25,
+      durationSeconds: 7,
+      aspectRatio: '9:16',
+      category: 'Dance',
+      tags: ['test'],
+      isActive: true,
+      status: 'published'
+    }
+  ]);
+
+  assert(
+    pubSources57.isAdaptiveAvailable === true &&
+      pubSources57.stream480Url === '/api/media/stream/480p/admin_upload_1796393512054_demo.mp4' &&
+      pubSources57.stream720Url === '/api/media/stream/720p/admin_upload_1796393512054_demo.mp4' &&
+      pubSources57.hlsManifestUrl === '/api/media/hls/admin_upload_1796393512054_demo.mp4/master.m3u8' &&
+      pubSources57.posterWebpUrl === '/api/media/stream/poster/admin_upload_1796393512054_demo.mp4' &&
+      explicitSources57.stream720Url === 'https://cdn.example.com/720.mp4' &&
+      explicitSources57.stream480Url === 'https://cdn.example.com/480.mp4' &&
+      explicitSources57.hlsManifestUrl === 'https://cdn.example.com/master.m3u8' &&
+      privSources57.isPublicStreamingEligible === false &&
+      privSources57.hlsManifestUrl === '' &&
+      downgradeStall57.switched === true &&
+      downgradeStall57.nextTier === '480p' &&
+      blockedPrematureUpgrade57.switched === false &&
+      allowedUpgrade57.switched === true &&
+      allowedUpgrade57.nextTier === '720p' &&
+      cat57.length === 2 &&
+      cat57[0].cover === '/api/media/legacy.mp4' &&
+      cat57[1].preview480Url === '/api/media/480.mp4' &&
+      cat57[1].posterWebpUrl === '/api/media/poster.webp',
+    '57.2 Adaptive URL mapping, private signed URL exclusion, 15s hysteresis state machine, and 4-role backward compatibility verified'
+  );
+
+  // 57.3 Live HTTP Byte-Range 206 / H.264 +faststart / WebP poster / HLS / private 403 endpoint test
+  const { exec: exec57 } = await import('child_process');
+  const { promisify: prom57 } = await import('util');
+  const execAsync57 = prom57(exec57);
+  const crypto57 = await import('crypto');
+  const { mediaStorage: mediaStorage57 } = await import('../src/services/storage/mediaStorage.ts');
+  const srv57 = http56.createServer(app56);
+  setDeps56({ db: memDb56 });
+  await new Promise<void>((resolve) => srv57.listen(0, '127.0.0.1', resolve));
+  const tmpRaw57 = path56.join(process.cwd(), '.data', `suite57_hd_${Date.now()}.mp4`);
+  let pubFileId57 = '';
+  let privFileId57 = '';
+  try {
+    await execAsync57(
+      `ffmpeg -y -f lavfi -i testsrc=size=1280x720:rate=24:d=2 -c:v libx264 -pix_fmt yuv420p -b:v 3000k "${tmpRaw57}"`
+    );
+    const rawBuf57 = fs56.readFileSync(tmpRaw57);
+    const savedPub57 = await mediaStorage57.saveMedia(rawBuf57, 'template_video', 'suite57_public_hd.mp4', 'admin_57', true);
+    const savedPriv57 = await mediaStorage57.saveMedia(rawBuf57, 'customer_video', 'suite57_private_drv.mp4', 'cust_57', false);
+    pubFileId57 = savedPub57.fileId;
+    privFileId57 = savedPriv57.fileId;
+
+    const port57 = (srv57.address() as any).port;
+    const range480Res = await fetch(`http://127.0.0.1:${port57}/api/media/stream/480p/${encodeURIComponent(pubFileId57)}`, {
+      headers: { Range: 'bytes=0-1023' }
+    });
+    const range480Buf = Buffer.from(await range480Res.arrayBuffer());
+    const posterRes57 = await fetch(`http://127.0.0.1:${port57}/api/media/stream/poster/${encodeURIComponent(pubFileId57)}`);
+    const posterBuf57 = Buffer.from(await posterRes57.arrayBuffer());
+    const hlsMasterRes57 = await fetch(`http://127.0.0.1:${port57}/api/media/hls/${encodeURIComponent(pubFileId57)}/master.m3u8`);
+    const hlsMasterText57 = await hlsMasterRes57.text();
+    const hlsSegRes57 = await fetch(`http://127.0.0.1:${port57}/api/media/hls/${encodeURIComponent(pubFileId57)}/v480_000.ts`);
+    const privStreamRes57 = await fetch(`http://127.0.0.1:${port57}/api/media/stream/480p/${encodeURIComponent(privFileId57)}`);
+    const privHlsRes57 = await fetch(`http://127.0.0.1:${port57}/api/media/hls/${encodeURIComponent(privFileId57)}/master.m3u8`);
+
+    const hash57 = crypto57.createHash('sha1').update(pubFileId57).digest('hex').slice(0, 16);
+    const baseName57 = pubFileId57.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+    const rend480Path57 = path56.resolve(process.cwd(), '.data', 'renditions', `${baseName57}_${hash57}`, '480p.mp4');
+    const probe480Json57 = JSON.parse(
+      (await execAsync57(`ffprobe -v quiet -print_format json -show_streams "${rend480Path57}"`)).stdout || '{}'
+    );
+    const vStream480 = (probe480Json57.streams || []).find((s: any) => s.codec_type === 'video');
+    const firstMoovOffset57 = range480Buf.indexOf(Buffer.from('moov'));
+
+    assert(
+      range480Res.status === 206 &&
+        range480Res.headers.get('accept-ranges') === 'bytes' &&
+        range480Res.headers.get('access-control-allow-origin') === '*' &&
+        range480Res.headers.get('cross-origin-resource-policy') === 'cross-origin' &&
+        (range480Res.headers.get('content-type') || '').includes('video/mp4') &&
+        firstMoovOffset57 >= 0 &&
+        firstMoovOffset57 < 1024 &&
+        vStream480?.codec_name === 'h264' &&
+        vStream480?.pix_fmt === 'yuv420p' &&
+        Number(vStream480?.width || 0) <= 854 &&
+        posterRes57.status === 200 &&
+        (posterRes57.headers.get('content-type') || '').includes('image/webp') &&
+        posterBuf57.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        hlsMasterRes57.status === 200 &&
+        (hlsMasterRes57.headers.get('content-type') || '').includes('mpegurl') &&
+        hlsMasterText57.includes('#EXTM3U') &&
+        hlsMasterText57.includes('480p.m3u8') &&
+        hlsMasterText57.includes('720p.m3u8') &&
+        hlsSegRes57.status === 200 &&
+        (hlsSegRes57.headers.get('content-type') || '').includes('video/mp2t') &&
+        privStreamRes57.status === 403 &&
+        privHlsRes57.status === 403,
+      '57.3 Live 206 Byte-Range, H.264/yuv420p/+faststart 480p, WebP poster, HLS m3u8+ts segments, and private 403 fail-closed guard verified'
+    );
+  } finally {
+    setDeps56();
+    await new Promise<void>((resolve) => srv57.close(() => resolve()));
+    if (fs56.existsSync(tmpRaw57)) fs56.unlinkSync(tmpRaw57);
+    if (pubFileId57) {
+      const hash57 = crypto57.createHash('sha1').update(pubFileId57).digest('hex').slice(0, 16);
+      const baseName57 = pubFileId57.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+      const rendDir57 = path56.resolve(process.cwd(), '.data', 'renditions', `${baseName57}_${hash57}`);
+      if (fs56.existsSync(rendDir57)) fs56.rmSync(rendDir57, { recursive: true, force: true });
+      await mediaStorage57.deleteMedia(pubFileId57);
+    }
+    if (privFileId57) {
+      await mediaStorage57.deleteMedia(privFileId57);
+    }
+  }
+
   console.log('\n====================================================');
   console.log(`SYSTEM VERIFICATION SUMMARY: ${passed} PASSED, ${failed} FAILED`);
   console.log('====================================================');

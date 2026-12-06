@@ -50,9 +50,14 @@ import {
 import { WatchVideoButton, TutorialPlayerModal, HowItWorksControls } from './FaceSwapHelpModal';
 import { queueHdDownload, protectMediaUrl, unprotectMediaUrl, isCachedBlobUrl } from '../services/media/hdDownloadQueue';
 import {
+  AdaptiveQualityMode,
+  AdaptiveQualityTier,
+  evaluateAdaptiveQualityDecision,
   getNetworkPlaybackProfile,
   mediaPlaybackCoordinator,
-  reportMediaPlaybackIssue
+  reportMediaPlaybackIssue,
+  resolveAdaptiveVideoSources,
+  subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
 
 export const TemplateDetailModal: React.FC = () => {
@@ -113,6 +118,20 @@ export const TemplateDetailModal: React.FC = () => {
   const faceSwapMultiInputRef = useRef<HTMLInputElement>(null);
   const consentSectionRef = useRef<HTMLDivElement>(null);
   const [highlightConsent, setHighlightConsent] = useState<boolean>(false);
+
+  const [networkProfile, setNetworkProfile] = useState(() => getNetworkPlaybackProfile());
+  useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
+
+  const [qualityMode, setQualityMode] = useState<AdaptiveQualityMode>('auto');
+  const [activeQualityTier, setActiveQualityTier] = useState<AdaptiveQualityTier>(() =>
+    !networkProfile.saveData && !networkProfile.isSlowNetwork && networkProfile.tier === 'high' ? '720p' : '480p'
+  );
+  const [useRawFallback, setUseRawFallback] = useState<boolean>(false);
+  const pendingSeekResumeRef = useRef<{ time: number; muted: boolean; wasPlaying: boolean } | null>(null);
+  const stallStartedAtRef = useRef<number | null>(null);
+  const stallTimestampsRef = useRef<number[]>([]);
+  const cleanPlaySecondsRef = useRef<number>(0);
+  const lastQualitySwitchAtRef = useRef<number>(0);
 
   // Fetch live USD/INR FX status when modal opens
   useEffect(() => {
@@ -282,75 +301,206 @@ export const TemplateDetailModal: React.FC = () => {
     setHdStatus('downloading');
     let isMounted = true;
     let activeUpgradedUrl: string | null = null;
+    const deferTimer = setTimeout(() => {
+      if (!isMounted || networkProfile.isSlowNetwork || networkProfile.saveData) {
+        if (isMounted) setHdStatus('unavailable');
+        return;
+      }
 
-    queueHdDownload(configuredHdAsset, 'high')
-      .then((hdUrl) => {
-        if (!isMounted) return;
-        // Strict requirement: Never report HD Cached when original remote URL was returned after failure
-        const isGenuineBlob = isCachedBlobUrl(hdUrl);
+      queueHdDownload(configuredHdAsset, 'high')
+        .then((hdUrl) => {
+          if (!isMounted) return;
+          // Strict requirement: Never report HD Cached when original remote URL was returned after failure
+          const isGenuineBlob = isCachedBlobUrl(hdUrl);
 
-        if (isGenuineBlob && hdUrl && hdUrl !== videoAfterSrc) {
-          activeUpgradedUrl = hdUrl;
-          protectMediaUrl(hdUrl);
+          if (isGenuineBlob && hdUrl && hdUrl !== videoAfterSrc) {
+            activeUpgradedUrl = hdUrl;
+            protectMediaUrl(hdUrl);
 
-          const videoEl = videoPlayerRef.current;
-          if (videoEl) {
-            const prevTime = videoEl.currentTime;
-            const wasPaused = videoEl.paused;
-            const wasMuted = videoEl.muted;
+            const videoEl = videoPlayerRef.current;
+            if (videoEl) {
+              const prevTime = videoEl.currentTime;
+              const wasPaused = videoEl.paused;
+              const wasMuted = videoEl.muted;
 
-            setHdVideoSrc(hdUrl);
-            setHdStatus('upgraded');
+              setHdVideoSrc(hdUrl);
+              setHdStatus('upgraded');
 
-            const restoreState = () => {
-              try {
-                if (videoEl) {
-                  videoEl.currentTime = prevTime;
-                  videoEl.muted = wasMuted;
-                  if (!wasPaused) {
-                    videoEl.play().catch(() => {});
+              const restoreState = () => {
+                try {
+                  if (videoEl) {
+                    videoEl.currentTime = prevTime;
+                    videoEl.muted = wasMuted;
+                    if (!wasPaused) {
+                      videoEl.play().catch(() => {});
+                    }
                   }
-                }
-              } catch {}
-              videoEl.removeEventListener('loadeddata', restoreState);
-            };
-            videoEl.addEventListener('loadeddata', restoreState);
+                } catch {}
+                videoEl.removeEventListener('loadeddata', restoreState);
+              };
+              videoEl.addEventListener('loadeddata', restoreState);
+            } else {
+              setHdVideoSrc(hdUrl);
+              setHdStatus('upgraded');
+            }
           } else {
-            setHdVideoSrc(hdUrl);
-            setHdStatus('upgraded');
+            // Failure or remote fallback: retain preview without faking HD
+            setHdStatus('unavailable');
           }
-        } else {
-          // Failure or remote fallback: retain preview without faking HD
-          setHdStatus('unavailable');
-        }
-      })
-      .catch(() => {
-        if (isMounted) {
-          setHdStatus('unavailable');
-        }
-      });
+        })
+        .catch(() => {
+          if (isMounted) {
+            setHdStatus('unavailable');
+          }
+        });
+    }, 1500);
 
     return () => {
       isMounted = false;
+      clearTimeout(deferTimer);
       if (activeUpgradedUrl) {
         unprotectMediaUrl(activeUpgradedUrl);
       }
     };
-  }, [selectedTemplate?.id, configuredHdAsset, videoAfterSrc, isVideo]);
+  }, [selectedTemplate?.id, configuredHdAsset, videoAfterSrc, isVideo, networkProfile.isSlowNetwork, networkProfile.saveData]);
 
   const effectiveAfterSrc = (activeVideoTab === 'after' && hdVideoSrc) ? hdVideoSrc : videoAfterSrc;
-  const currentVideoSrc = activeVideoTab === 'before' && videoBeforeSrc ? videoBeforeSrc : effectiveAfterSrc;
+  const rawTabVideoSrc = activeVideoTab === 'before' && videoBeforeSrc ? videoBeforeSrc : effectiveAfterSrc;
+
+  const adaptiveSources = resolveAdaptiveVideoSources({
+    sourceUrl: rawTabVideoSrc,
+    preview480Url: activeVideoTab === 'before' ? undefined : (selectedTemplate?.preview480Url || matchingScene?.preview480Url),
+    playbackMasterUrl: activeVideoTab === 'before' ? undefined : (selectedTemplate?.playbackMasterUrl || matchingScene?.playbackMasterUrl),
+    hlsManifestUrl: activeVideoTab === 'before' ? undefined : (selectedTemplate?.hlsManifestUrl || matchingScene?.hlsManifestUrl),
+    posterWebpUrl:
+      selectedTemplate?.posterWebpUrl ||
+      selectedTemplate?.posterUrl ||
+      matchingScene?.posterWebpUrl ||
+      matchingScene?.posterUrl
+  });
+
+  const nativeHlsSupported =
+    typeof document !== 'undefined' &&
+    Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+
+  const currentVideoSrc =
+    useRawFallback || hdVideoSrc
+      ? rawTabVideoSrc
+      : qualityMode === 'auto' && adaptiveSources.hlsManifestUrl && nativeHlsSupported
+      ? adaptiveSources.hlsManifestUrl
+      : activeQualityTier === '480p'
+      ? adaptiveSources.stream480Url || rawTabVideoSrc
+      : adaptiveSources.stream720Url || rawTabVideoSrc;
+
   const isCurrentSrcPlayableVideo = Boolean(
-    currentVideoSrc && (isVideoMedia(currentVideoSrc) || isCachedBlobUrl(currentVideoSrc))
+    currentVideoSrc &&
+      (isVideoMedia(currentVideoSrc) ||
+        isCachedBlobUrl(currentVideoSrc) ||
+        currentVideoSrc.includes('/api/media/stream/') ||
+        currentVideoSrc.includes('/api/media/hls/'))
   );
 
-  const networkProfile = getNetworkPlaybackProfile();
   const detailPoster =
+    (selectedTemplate?.posterWebpUrl && !isVideoMedia(selectedTemplate.posterWebpUrl) ? selectedTemplate.posterWebpUrl : '') ||
+    (selectedTemplate?.posterUrl && !isVideoMedia(selectedTemplate.posterUrl) ? selectedTemplate.posterUrl : '') ||
+    (matchingScene?.posterWebpUrl && !isVideoMedia(matchingScene.posterWebpUrl) ? matchingScene.posterWebpUrl : '') ||
     (selectedTemplate?.sampleResult && !isVideoMedia(selectedTemplate.sampleResult) ? selectedTemplate.sampleResult : '') ||
     (selectedTemplate?.sampleAfter && !isVideoMedia(selectedTemplate.sampleAfter) ? selectedTemplate.sampleAfter : '') ||
     (selectedTemplate?.coverImage && !isVideoMedia(selectedTemplate.coverImage) ? selectedTemplate.coverImage : '') ||
     (selectedTemplate?.cover && !isVideoMedia(selectedTemplate.cover) ? selectedTemplate.cover : '') ||
+    adaptiveSources.posterWebpUrl ||
     undefined;
+
+  const applyQualityChange = (nextMode: AdaptiveQualityMode, nextTier: AdaptiveQualityTier) => {
+    const v = videoPlayerRef.current;
+    if (v && v.readyState >= 1) {
+      pendingSeekResumeRef.current = {
+        time: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+        muted: v.muted,
+        wasPlaying: !v.paused
+      };
+    }
+    lastQualitySwitchAtRef.current = Date.now();
+    cleanPlaySecondsRef.current = 0;
+    setUseRawFallback(false);
+    setQualityMode(nextMode);
+    setActiveQualityTier(nextTier);
+  };
+
+  useEffect(() => {
+    setUseRawFallback(false);
+    setQualityMode('auto');
+    setActiveQualityTier(
+      !networkProfile.saveData && !networkProfile.isSlowNetwork && networkProfile.tier === 'high' ? '720p' : '480p'
+    );
+    pendingSeekResumeRef.current = null;
+    stallStartedAtRef.current = null;
+    stallTimestampsRef.current = [];
+    cleanPlaySecondsRef.current = 0;
+    lastQualitySwitchAtRef.current = 0;
+  }, [selectedTemplate?.id, activeVideoTab]);
+
+  // Adaptive buffer health & stall hysteresis loop (YouTube-style Auto 480p <-> 720p)
+  useEffect(() => {
+    if (!selectedTemplate || !isVideo || !isCurrentSrcPlayableVideo || qualityMode !== 'auto') return;
+    if (useRawFallback || !adaptiveSources.isAdaptiveAvailable || (adaptiveSources.hlsManifestUrl && nativeHlsSupported)) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      const v = videoPlayerRef.current;
+      if (!v || v.readyState < 1) return;
+
+      const nowMs = Date.now();
+      stallTimestampsRef.current = stallTimestampsRef.current.filter((t) => nowMs - t <= 20_000);
+      const currentStallMs = stallStartedAtRef.current ? Math.max(0, nowMs - stallStartedAtRef.current) : 0;
+
+      if (!v.paused && !stallStartedAtRef.current && v.readyState >= 3) {
+        cleanPlaySecondsRef.current += 1;
+      }
+
+      let bufferedAheadSeconds = 0;
+      try {
+        for (let i = 0; i < v.buffered.length; i++) {
+          const bStart = v.buffered.start(i);
+          const bEnd = v.buffered.end(i);
+          if (v.currentTime >= bStart - 0.5 && v.currentTime <= bEnd) {
+            bufferedAheadSeconds = Math.max(0, bEnd - v.currentTime);
+            break;
+          }
+        }
+      } catch {}
+
+      const decision = evaluateAdaptiveQualityDecision({
+        mode: qualityMode,
+        currentTier: activeQualityTier,
+        bufferedAheadSeconds,
+        stallCountInWindow: stallTimestampsRef.current.length,
+        currentStallMs,
+        cleanPlaySeconds: cleanPlaySecondsRef.current,
+        network: networkProfile,
+        lastSwitchAtMs: lastQualitySwitchAtRef.current,
+        nowMs
+      });
+
+      if (decision.switched) {
+        applyQualityChange('auto', decision.nextTier);
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [
+    selectedTemplate?.id,
+    isVideo,
+    isCurrentSrcPlayableVideo,
+    qualityMode,
+    activeQualityTier,
+    useRawFallback,
+    adaptiveSources.isAdaptiveAvailable,
+    adaptiveSources.hlsManifestUrl,
+    nativeHlsSupported,
+    networkProfile
+  ]);
 
   useEffect(() => {
     if (!selectedTemplate) return;
@@ -1198,15 +1348,69 @@ export const TemplateDetailModal: React.FC = () => {
                   loop
                   muted={isVideoMuted}
                   playsInline
-                  preload={networkProfile.saveData ? 'metadata' : 'auto'}
+                  preload="metadata"
                   draggable={false}
-                  onLoadedData={() => {
+                  onLoadedMetadata={(e) => {
+                    const resume = pendingSeekResumeRef.current;
+                    if (resume) {
+                      const v = e.currentTarget;
+                      if (resume.time > 0.15 && Number.isFinite(v.duration) && v.duration > 0) {
+                        v.currentTime = Math.min(resume.time, Math.max(0, v.duration - 0.1));
+                      }
+                      v.muted = resume.muted;
+                      if (resume.wasPlaying) {
+                        v.play().catch(() => {});
+                      }
+                    }
+                  }}
+                  onLoadedData={(e) => {
                     setIsVideoLoading(false);
                     setVideoError(false);
+                    stallStartedAtRef.current = null;
+                    const resume = pendingSeekResumeRef.current;
+                    if (resume) {
+                      const v = e.currentTarget;
+                      v.muted = resume.muted;
+                      if (resume.wasPlaying) {
+                        v.play().catch(() => {});
+                      }
+                      pendingSeekResumeRef.current = null;
+                    }
+                  }}
+                  onCanPlay={() => {
+                    setIsVideoLoading(false);
+                    stallStartedAtRef.current = null;
+                  }}
+                  onWaiting={() => {
+                    setIsVideoLoading(true);
+                    const now = Date.now();
+                    if (!stallStartedAtRef.current) {
+                      stallStartedAtRef.current = now;
+                      stallTimestampsRef.current = [...stallTimestampsRef.current.slice(-5), now];
+                    }
+                  }}
+                  onStalled={() => {
+                    setIsVideoLoading(true);
+                    const now = Date.now();
+                    if (!stallStartedAtRef.current) {
+                      stallStartedAtRef.current = now;
+                      stallTimestampsRef.current = [...stallTimestampsRef.current.slice(-5), now];
+                    }
+                  }}
+                  onPlaying={() => {
+                    setIsVideoLoading(false);
+                    stallStartedAtRef.current = null;
+                    setIsPlayingVideo(true);
+                    mediaPlaybackCoordinator.requestPlay('modal:template_detail');
                   }}
                   onPlay={() => mediaPlaybackCoordinator.requestPlay('modal:template_detail')}
                   onPause={() => mediaPlaybackCoordinator.releasePlay('modal:template_detail')}
-                  onError={() => {
+                  onError={(e) => {
+                    if (e.currentTarget.error?.code === 1) return;
+                    if (!useRawFallback && rawTabVideoSrc && currentVideoSrc !== rawTabVideoSrc) {
+                      setUseRawFallback(true);
+                      return;
+                    }
                     setIsVideoLoading(false);
                     setVideoError(true);
                     reportMediaPlaybackIssue({
@@ -1222,14 +1426,23 @@ export const TemplateDetailModal: React.FC = () => {
                 />
               )}
 
+              {/* Subtle Buffering Indicator Overlay while seeking or waiting on slow connection */}
+              {isVideoLoading && !videoError && isCurrentSrcPlayableVideo && (
+                <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+                  <div className="w-10 h-10 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center shadow-lg">
+                    <div className="w-5 h-5 border-2 border-amber-400/25 border-t-amber-400 rounded-full animate-spin" />
+                  </div>
+                </div>
+              )}
+
               {/* Scrims */}
               <div className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/80 via-black/20 to-transparent pointer-events-none z-10" />
               <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none z-10" />
 
-              {/* Floating Top Badge & HD Quality Status */}
-              <div className="absolute top-4 left-4 z-20 pointer-events-none flex items-center gap-2 flex-wrap">
+              {/* Floating Top Badge & YouTube-Style Auto Quality Selector */}
+              <div className="absolute top-4 left-4 z-20 flex items-center gap-2 flex-wrap">
                 <span
-                  className={`px-2.5 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider backdrop-blur-md shadow-md ${
+                  className={`px-2.5 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider backdrop-blur-md shadow-md pointer-events-none ${
                     activeVideoTab === 'before'
                       ? 'bg-sky-500/30 border-sky-400/60 text-sky-100'
                       : 'bg-amber-500/30 border-amber-400/60 text-amber-200'
@@ -1238,39 +1451,55 @@ export const TemplateDetailModal: React.FC = () => {
                   {activeVideoTab === 'before' ? 'Original Driving Video' : 'AI Rendered Video Result'}
                 </span>
 
-                {activeVideoTab === 'after' && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full border text-[9.5px] font-bold tracking-tight backdrop-blur-md shadow flex items-center gap-1 ${
+                {isCurrentSrcPlayableVideo && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (qualityMode === 'auto') {
+                        applyQualityChange('720p', '720p');
+                      } else if (qualityMode === '720p') {
+                        applyQualityChange('480p', '480p');
+                      } else {
+                        const autoInitial: AdaptiveQualityTier =
+                          !networkProfile.saveData && !networkProfile.isSlowNetwork && networkProfile.tier === 'high'
+                            ? '720p'
+                            : '480p';
+                        applyQualityChange('auto', autoInitial);
+                      }
+                    }}
+                    title="Tap to switch playback quality (Auto, 720p, 480p)"
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold tracking-tight backdrop-blur-md shadow flex items-center gap-1.5 cursor-pointer transition-all ${
                       hdStatus === 'upgraded'
                         ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-300'
-                        : hdStatus === 'downloading'
-                        ? 'bg-amber-500/25 border-amber-400/50 text-amber-300 animate-pulse'
-                        : 'bg-stone-800/80 border-white/10 text-stone-400'
+                        : qualityMode === 'auto'
+                        ? 'bg-black/75 border-[#d4af37]/50 text-[#f5d77f] hover:bg-black/90'
+                        : 'bg-black/75 border-white/25 text-white hover:bg-black/90'
                     }`}
                   >
-                    {hdStatus === 'upgraded' ? (
-                      <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>
-                          {tpl.resolutionLabel === '1080p'
-                            ? 'HD 1080p · Cached'
-                            : tpl.resolutionLabel
-                            ? `HD ${tpl.resolutionLabel} · Cached`
-                            : 'HD Ready · Cached'}
-                        </span>
-                      </>
-                    ) : hdStatus === 'downloading' ? (
-                      <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                        <span>Loading HD…</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-stone-500" />
-                        <span>Preview Mode · HD Unavailable</span>
-                      </>
-                    )}
-                  </span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        hdStatus === 'upgraded'
+                          ? 'bg-emerald-400'
+                          : isVideoLoading
+                          ? 'bg-amber-400 animate-pulse'
+                          : 'bg-emerald-400'
+                      }`}
+                    />
+                    <span>
+                      {hdStatus === 'upgraded'
+                        ? tpl.resolutionLabel === '1080p'
+                          ? 'HD 1080p · Cached'
+                          : tpl.resolutionLabel
+                          ? `HD ${tpl.resolutionLabel} · Cached`
+                          : 'HD Ready · Cached'
+                        : qualityMode === 'auto'
+                        ? `Auto · ${activeQualityTier}`
+                        : qualityMode === '720p'
+                        ? '720p HD'
+                        : '480p Fast'}
+                    </span>
+                  </button>
                 )}
               </div>
 
