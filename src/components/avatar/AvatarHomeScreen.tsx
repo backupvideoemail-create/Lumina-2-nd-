@@ -7,11 +7,15 @@ import {
   Film,
   Lock,
   ChevronRight,
-  Globe,
+  HelpCircle,
   ShieldAlert,
-  UserRound
+  UserRound,
+  PlayCircle
 } from 'lucide-react';
-import { AiAvatarProfile } from '../../types';
+import { AiAvatarProfile, TutorialPlacementId } from '../../types';
+import { TutorialPlayerModal } from '../FaceSwapHelpModal';
+import lipSyncPreviewImg from '../../assets/images/avatar_mode_lipsync_1796661329858.jpg';
+import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
 
 interface AvatarHomeScreenProps {
   previewImageUrl: string;
@@ -23,53 +27,6 @@ interface AvatarHomeScreenProps {
   onSelectSpeakScript: () => void;
 }
 
-const HOW_IT_WORKS_STEPS = {
-  en: [
-    {
-      step: '01',
-      title: 'Create Avatar Profile',
-      desc: 'Upload 1 clear front portrait photo. Optionally add your own voice reference or a video clip for clip-based jobs.'
-    },
-    {
-      step: '02',
-      title: 'Pick Your Avatar Mode',
-      desc: 'Choose "Sing / Lip-Sync with My Audio" for songs/audio tracks, or "Speak My Script" to turn text into speech.'
-    },
-    {
-      step: '03',
-      title: 'Voice & Visual Direction',
-      desc: 'Pick an AI voice or your own voice sample, and optionally add Visual Direction (camera/mood only, never spoken).'
-    },
-    {
-      step: '04',
-      title: 'Private Preview & Safe Share',
-      desc: 'Track Preparing Audio → Creating Video → Saving Result, download privately, share to WhatsApp, or flag any issue.'
-    }
-  ],
-  hi: [
-    {
-      step: '01',
-      title: 'अपना Avatar प्रोफ़ाइल बनाएँ',
-      desc: '1 साफ़ फ्रंट पोर्ट्रेट फोटो अपलोड करें। चाहें तो अपनी आवाज़ का सैंपल या वीडियो क्लिप भी जोड़ें।'
-    },
-    {
-      step: '02',
-      title: 'सही मोड चुनें',
-      desc: 'गाने या अपनी ऑडियो के लिए "Sing / Lip-Sync with My Audio" चुनें, या स्क्रिप्ट बोलने के लिए "Speak My Script" चुनें।'
-    },
-    {
-      step: '03',
-      title: 'आवाज़ और विज़ुअल निर्देश',
-      desc: 'AI Voice या My Voice चुनें। Visual Direction केवल कैमरे और हाव-भाव के लिए है — यह आवाज़ में नहीं बोला जाता।'
-    },
-    {
-      step: '04',
-      title: 'प्राइवेट प्रीव्यू और सुरक्षित शेयर',
-      desc: 'Preparing Audio → Creating Video → Saving Result स्टेप देखें, डाउनलोड करें, WhatsApp पर शेयर करें या Report करें।'
-    }
-  ]
-};
-
 export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
   previewImageUrl,
   savedAvatars,
@@ -79,40 +36,48 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
   onSelectLipSync,
   onSelectSpeakScript
 }) => {
-  const [tutorialLang, setTutorialLang] = useState<'en' | 'hi'>('en');
-  const [imgError, setImgError] = useState(false);
+  const [heroImgError, setHeroImgError] = useState(false);
+  const [lipSyncImgError, setLipSyncImgError] = useState(false);
+  const [speakImgError, setSpeakImgError] = useState(false);
+  const [tutorialPlacement, setTutorialPlacement] = useState<TutorialPlacementId | null>(null);
 
   return (
     <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
-      {/* Top Bar */}
+      {/* Sticky Header */}
       <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={onBackToStudioHub}
               className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-stone-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              aria-label="Back to Studio Hub"
+              aria-label="Back to Creator Studio"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
             <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
+              <h1 className="text-xl sm:text-2xl font-extrabold font-display tracking-tight text-white truncate">
                 AI Avatar Studio
               </h1>
               <p className="text-xs text-stone-400 truncate">
-                {savedAvatars.length} saved local profile{savedAvatars.length === 1 ? '' : 's'} · Batch 1 UI Shell
+                {savedAvatars.length} saved local profile{savedAvatars.length === 1 ? '' : 's'} ·{' '}
+                {isGateOff ? 'Gate OFF (Preview)' : 'Preview Mode'}
               </p>
             </div>
           </div>
 
-          <span className="text-xs font-semibold text-purple-300 shrink-0">
-            {isGateOff ? 'Gate: OFF (Preview)' : 'Preview Mode'}
-          </span>
+          <button
+            type="button"
+            onClick={() => setTutorialPlacement('ai_avatar_studio')}
+            className="min-h-[42px] px-3 py-1.5 rounded-xl luxury-irid-thin text-[#f5d77f] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>How It Works</span>
+          </button>
         </div>
       </header>
 
-      <div className="max-w-4xl mx-auto px-4 pt-5 space-y-6">
+      <div className="max-w-5xl mx-auto px-4 pt-5 space-y-7">
         {/* Batch 1 Honest Readiness Notice */}
         <div className="p-3.5 rounded-2xl bg-[#12151D] border border-purple-500/35 flex items-start gap-3">
           <ShieldAlert className="w-5 h-5 text-pink-300 shrink-0 mt-0.5" />
@@ -124,15 +89,15 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           </div>
         </div>
 
-        {/* 1. Single Sample Preview / Hero */}
-        <section className="rounded-3xl overflow-hidden bg-[#12151D] border border-purple-500/30 shadow-2xl">
-          <div className="relative aspect-video w-full bg-[#181B25] overflow-hidden">
-            {!imgError ? (
+        {/* 1. Hero Sample Preview & Primary CTA */}
+        <section className="rounded-3xl overflow-hidden bg-[#12151D] border border-purple-500/35 shadow-2xl">
+          <div className="relative aspect-video w-full max-h-[380px] bg-[#181B25] overflow-hidden">
+            {!heroImgError ? (
               <img
                 src={previewImageUrl}
                 alt="AI Avatar Studio presenter preview"
                 referrerPolicy="no-referrer"
-                onError={() => setImgError(true)}
+                onError={() => setHeroImgError(true)}
                 className="w-full h-full object-cover object-center"
               />
             ) : (
@@ -141,96 +106,191 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
                 <p className="text-sm font-bold text-white">AI Avatar Studio Sample Preview</p>
               </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-            <div className="absolute bottom-4 inset-x-4 sm:bottom-5 sm:inset-x-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-pink-300">
-                  Sample Preview · Talking &amp; Singing Photo Avatar
-                </p>
-                <h2 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-tight mt-0.5">
-                  Bring Your Photo to Life
-                </h2>
-                <p className="text-xs sm:text-sm text-stone-300 mt-1 max-w-xl">
-                  Make your portrait speak your script in AI or own voice, or lip-sync seamlessly to any song or audio track.
-                </p>
-              </div>
+            <div className="absolute inset-0 bg-gradient-to-t from-[#07080C]/95 via-[#07080C]/35 to-transparent" />
+            <div className="absolute bottom-4 inset-x-4 sm:bottom-6 sm:inset-x-7 space-y-1.5">
+              <p className="text-xs font-semibold text-pink-300 tracking-wide">
+                Talking &amp; Singing Photo Avatar
+              </p>
+              <h2 className="text-2xl sm:text-4xl font-extrabold font-display text-white tracking-tight text-balance leading-[1.15]">
+                Bring Your Photo to Life
+              </h2>
+              <p className="text-xs sm:text-sm text-stone-200 max-w-2xl leading-relaxed">
+                Make your portrait speak Hindi or English scripts in AI or your own voice, or lip-sync seamlessly to any song or audio track.
+              </p>
             </div>
           </div>
 
-          {/* Large Primary "Create My Avatar" Button */}
-          <div className="p-4 sm:p-5 bg-[#12151D] border-t border-white/10">
+          <div className="p-4 sm:p-5 bg-[#12151D] border-t border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
               type="button"
               onClick={onCreateAvatar}
-              className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl gold-button text-sm sm:text-base font-extrabold flex items-center justify-center gap-2.5 cursor-pointer"
+              className="flex-1 min-h-[48px] py-3.5 px-6 rounded-2xl gold-button text-sm sm:text-base font-extrabold flex items-center justify-center gap-2.5 cursor-pointer"
             >
               <UserPlus className="w-5 h-5 shrink-0" />
               <span>Create My Avatar</span>
               <ChevronRight className="w-5 h-5 shrink-0" />
             </button>
+
+            <button
+              type="button"
+              onClick={() => setTutorialPlacement('ai_avatar_studio')}
+              className="min-h-[48px] px-5 py-3 rounded-2xl bg-[#1B1F29] hover:bg-[#232836] border border-[#d4af37]/35 text-xs sm:text-sm font-bold text-[#f5d77f] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <PlayCircle className="w-4 h-4 shrink-0" />
+              <span>How It Works (हिंदी / EN)</span>
+            </button>
           </div>
         </section>
 
-        {/* 2. Mode Cards: 2 Active Modes + 1 Coming Soon */}
-        <section className="space-y-3">
-          <h2 className="text-base sm:text-lg font-extrabold font-display text-white">
-            Choose Avatar Mode
-          </h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {/* Mode A: Sing / Lip-Sync with My Audio */}
+        {/* 2. Avatar Modes Section */}
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-extrabold font-display tracking-tight text-white">
+                Choose Avatar Mode
+              </h2>
+              <p className="text-xs sm:text-sm text-stone-400 mt-0.5">
+                Pick a workflow or tap How It Works for a Hindi video &amp; step guide
+              </p>
+            </div>
             <button
               type="button"
-              onClick={onSelectLipSync}
-              className="text-left p-5 rounded-2xl bg-[#12151D] hover:bg-[#181C27] border border-cyan-500/35 hover:border-cyan-400/70 transition-all flex flex-col justify-between gap-4 min-h-[156px] cursor-pointer group"
+              onClick={() => setTutorialPlacement('ai_avatar_studio')}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <div className="space-y-2">
-                <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center text-cyan-300">
-                  <Music2 className="w-5 h-5" />
+              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>Avatar Guide</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Mode A: Sing / Lip-Sync with My Audio */}
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={onSelectLipSync}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectLipSync();
+                }
+              }}
+              className="text-left rounded-3xl overflow-hidden bg-[#12151D] hover:bg-[#161B26] border border-teal-500/35 hover:border-cyan-400/70 transition-all flex flex-col justify-between cursor-pointer group shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              <div>
+                <div className="relative aspect-video w-full bg-[#0c151a] overflow-hidden">
+                  {!lipSyncImgError ? (
+                    <img
+                      src={lipSyncPreviewImg}
+                      alt="Sing and lip-sync with your audio studio preview"
+                      referrerPolicy="no-referrer"
+                      onError={() => setLipSyncImgError(true)}
+                      className="w-full h-full object-cover object-center group-hover:scale-[1.02] transition-transform duration-300"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-[#0e242a] to-[#12151D] flex items-center justify-center">
+                      <Music2 className="w-10 h-10 text-cyan-300" />
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#12151D] via-black/30 to-transparent" />
+                  <div className="absolute bottom-3 left-4 flex items-center gap-2 text-xs font-bold text-cyan-300">
+                    <Music2 className="w-4 h-4 shrink-0" />
+                    <span>Photo + Audio Track</span>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-base sm:text-lg font-extrabold font-display text-white group-hover:text-cyan-200 transition-colors">
+
+                <div className="p-5 pb-3 space-y-1.5">
+                  <h3 className="text-lg sm:text-xl font-extrabold font-display tracking-tight text-white group-hover:text-cyan-200 transition-colors">
                     Sing / Lip-Sync with My Audio
                   </h3>
-                  <p className="text-xs sm:text-sm text-stone-300 mt-1 leading-relaxed">
+                  <p className="text-xs sm:text-sm text-stone-300 leading-relaxed">
                     Upload your photo + song or audio clip. Direct lip-sync without extra voice cloning or TTS steps.
                   </p>
                 </div>
               </div>
-              <div className="flex items-center justify-between text-xs font-bold text-cyan-300 pt-2 border-t border-white/5">
-                <span>Photo + Audio Track</span>
-                <span className="inline-flex items-center gap-1">
+
+              <div className="px-5 py-3.5 border-t border-white/10 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTutorialPlacement('ai_avatar_lipsync');
+                  }}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>How It Works</span>
+                </button>
+
+                <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-extrabold text-cyan-300 whitespace-nowrap">
                   Open Mode <ChevronRight className="w-4 h-4" />
                 </span>
               </div>
-            </button>
+            </div>
 
             {/* Mode B: Speak My Script */}
-            <button
-              type="button"
+            <div
+              role="button"
+              tabIndex={0}
               onClick={onSelectSpeakScript}
-              className="text-left p-5 rounded-2xl bg-[#12151D] hover:bg-[#181C27] border border-purple-500/40 hover:border-pink-400/75 transition-all flex flex-col justify-between gap-4 min-h-[156px] cursor-pointer group"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectSpeakScript();
+                }
+              }}
+              className="text-left rounded-3xl overflow-hidden bg-[#12151D] hover:bg-[#171B26] border border-purple-500/40 hover:border-pink-400/75 transition-all flex flex-col justify-between cursor-pointer group shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
             >
-              <div className="space-y-2">
-                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-purple-500/20 to-pink-500/20 border border-pink-400/40 flex items-center justify-center text-pink-300">
-                  <MessageSquareText className="w-5 h-5" />
+              <div>
+                <div className="relative aspect-video w-full bg-[#1a1326] overflow-hidden">
+                  {!speakImgError ? (
+                    <img
+                      src={speakScriptPreviewImg}
+                      alt="Speak my script digital presenter studio preview"
+                      referrerPolicy="no-referrer"
+                      onError={() => setSpeakImgError(true)}
+                      className="w-full h-full object-cover object-center group-hover:scale-[1.02] transition-transform duration-300"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-[#231433] to-[#12151D] flex items-center justify-center">
+                      <MessageSquareText className="w-10 h-10 text-pink-300" />
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#12151D] via-black/30 to-transparent" />
+                  <div className="absolute bottom-3 left-4 flex items-center gap-2 text-xs font-bold text-pink-300">
+                    <MessageSquareText className="w-4 h-4 shrink-0" />
+                    <span>Hindi / English Script + AI or My Voice</span>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-base sm:text-lg font-extrabold font-display text-white group-hover:text-pink-200 transition-colors">
+
+                <div className="p-5 pb-3 space-y-1.5">
+                  <h3 className="text-lg sm:text-xl font-extrabold font-display tracking-tight text-white group-hover:text-pink-200 transition-colors">
                     Speak My Script
                   </h3>
-                  <p className="text-xs sm:text-sm text-stone-300 mt-1 leading-relaxed">
-                    Type any script and speak with a preset AI voice or your own reference voice sample.
+                  <p className="text-xs sm:text-sm text-stone-300 leading-relaxed">
+                    Type any script in Hindi or English and speak with a curated AI voice or your own reference voice sample.
                   </p>
                 </div>
               </div>
-              <div className="flex items-center justify-between text-xs font-bold text-pink-300 pt-2 border-t border-white/5">
-                <span>Script + AI Voice / My Voice</span>
-                <span className="inline-flex items-center gap-1">
+
+              <div className="px-5 py-3.5 border-t border-white/10 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTutorialPlacement('ai_avatar_speak_script');
+                  }}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>How It Works</span>
+                </button>
+
+                <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-extrabold text-pink-300 whitespace-nowrap">
                   Open Mode <ChevronRight className="w-4 h-4" />
                 </span>
               </div>
-            </button>
+            </div>
           </div>
 
           {/* Mode C: Cinematic Avatar Reels — COMING SOON (Disabled) */}
@@ -263,62 +323,16 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
             </div>
           </div>
         </section>
-
-        {/* 3. Simple 4-Step How It Works (English + Hindi) */}
-        <section className="p-5 rounded-3xl bg-[#12151D] border border-white/10 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base sm:text-lg font-extrabold font-display text-white">
-                How AI Avatar Works
-              </h2>
-              <p className="text-xs text-stone-400">
-                4 simple steps · English &amp; हिन्दी guide
-              </p>
-            </div>
-
-            <div className="inline-flex items-center p-1 rounded-xl bg-[#07080C] border border-white/10 self-start">
-              <button
-                type="button"
-                onClick={() => setTutorialLang('en')}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  tutorialLang === 'en'
-                    ? 'bg-[#d4af37] text-black'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>English</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTutorialLang('hi')}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                  tutorialLang === 'hi'
-                    ? 'bg-[#d4af37] text-black'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                हिन्दी
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {HOW_IT_WORKS_STEPS[tutorialLang].map((item) => (
-              <div
-                key={item.step}
-                className="p-4 rounded-2xl bg-[#1B1F29] border border-white/10 space-y-1.5"
-              >
-                <div className="text-xs font-mono tabular-nums font-bold text-teal-300">
-                  Step {item.step}
-                </div>
-                <h3 className="text-sm font-bold text-white">{item.title}</h3>
-                <p className="text-xs text-stone-300 leading-relaxed">{item.desc}</p>
-              </div>
-            ))}
-          </div>
-        </section>
       </div>
+
+      {/* Central Multi-Placement Bottom Sheet / Modal (Hindi Default + Admin R2 Video & Text) */}
+      {tutorialPlacement && (
+        <TutorialPlayerModal
+          isOpen={true}
+          onClose={() => setTutorialPlacement(null)}
+          placement={tutorialPlacement}
+        />
+      )}
     </div>
   );
 };

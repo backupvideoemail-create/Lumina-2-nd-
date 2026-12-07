@@ -5,9 +5,11 @@ import {
   UserPlus,
   AlertCircle,
   Sparkles,
-  Lock
+  Lock,
+  HelpCircle
 } from 'lucide-react';
 import { AiAvatarProfile, AiAvatarDemoResult } from '../../types';
+import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 
 interface LipSyncScreenProps {
   avatars: AiAvatarProfile[];
@@ -31,6 +33,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   const [audioPreviewUrl, setAudioPreviewUrl] = useState<string>('');
   const [visualDirection, setVisualDirection] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const audioInputRef = useRef<HTMLInputElement>(null);
 
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
@@ -69,23 +72,34 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   return (
     <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
       <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center gap-3">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-stone-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              aria-label="Back to AI Avatar Studio"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
+                Sing / Lip-Sync with My Audio
+              </h1>
+              <p className="text-xs text-stone-400 truncate">
+                Direct Photo + Audio → InfiniteTalk Fast (no extra TTS or Voice Clone call)
+              </p>
+            </div>
+          </div>
+
           <button
             type="button"
-            onClick={onBack}
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-stone-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-            aria-label="Back to AI Avatar Studio"
+            onClick={() => setTutorialOpen(true)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl luxury-irid-thin text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>How It Works</span>
           </button>
-          <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
-              Sing / Lip-Sync with My Audio
-            </h1>
-            <p className="text-xs text-stone-400 truncate">
-              Direct Photo + Audio → InfiniteTalk Fast (no extra TTS or Voice Clone call)
-            </p>
-          </div>
         </div>
       </header>
 
@@ -212,6 +226,12 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
           </button>
         </section>
       </div>
+
+      <TutorialPlayerModal
+        isOpen={tutorialOpen}
+        onClose={() => setTutorialOpen(false)}
+        placement="ai_avatar_lipsync"
+      />
     </div>
   );
 };

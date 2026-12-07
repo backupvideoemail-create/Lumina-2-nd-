@@ -5,10 +5,10 @@ import {
   Image as ImageIcon,
   Video,
   ArrowRight,
-  Lock,
-  Layers
+  Lock
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { Logo } from '../components/Logo';
 import { AvatarStudioShell } from '../components/avatar/AvatarStudioShell';
 
 export const StudioView: React.FC = () => {
@@ -36,26 +36,24 @@ export const StudioView: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
-      {/* Header */}
-      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3.5">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#d4af37]/15 border border-[#d4af37]/40 flex items-center justify-center text-[#f5d77f]">
-              <Layers className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-lg sm:text-xl font-extrabold font-display text-white">
-                Studio Hub
+      {/* Header with Original AI Prime Studio Logo & "Creator Studio" Title */}
+      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Logo size="sm" showText={false} />
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-extrabold font-display tracking-tight text-white truncate">
+                Creator Studio
               </h1>
-              <p className="text-xs text-stone-400">
-                Choose a creation workspace
+              <p className="text-xs text-stone-400 truncate">
+                AI Prime Studio · Choose a creation workspace
               </p>
             </div>
           </div>
         </div>
       </header>
 
-      <div className="max-w-4xl mx-auto px-4 pt-5 space-y-4">
+      <div className="max-w-5xl mx-auto px-4 pt-6 space-y-5">
         {/* Primary Row: 2 Large Studio Cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* 1. Large Create Own / FaceSwap Card */}

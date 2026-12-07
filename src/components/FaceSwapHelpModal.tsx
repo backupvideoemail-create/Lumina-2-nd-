@@ -138,6 +138,56 @@ const PLACEMENT_GUIDE_COPY: Record<TutorialPlacementId, PlacementGuideCopy> = {
       'If any AI generation fails, 100% of credits are automatically refunded. Track every entry in Profile → Transaction History.',
       'For any billing or technical issue, reach out via Profile → Support & Help Desk.'
     ]
+  },
+  ai_avatar_studio: {
+    titleEn: 'How AI Avatar Studio Works',
+    titleHi: 'AI Avatar Studio कैसे काम करता है',
+    subtitleEn: 'Portrait Avatar setup, modes, privacy rules & credit protection',
+    subtitleHi: 'अवतार बनाने, सही मोड चुनने और सुरक्षित परिणाम पाने की गाइड',
+    stepsHi: [
+      'स्टेप 1: "Create My Avatar" में अपनी 1 साफ फ्रंट पोर्ट्रेट फोटो अपलोड करें। चाहें तो वैकल्पिक रूप से अपनी आवाज़ का सैंपल या वीडियो क्लिप जोड़ें।',
+      'स्टेप 2: गाने या अपनी ऑडियो के लिए "Sing / Lip-Sync with My Audio" चुनें, या टेक्स्ट बोलने के लिए "Speak My Script" चुनें।',
+      'महत्वपूर्ण: फोटो प्रोफ़ाइल केवल ऐप में सेव होती है और वीडियो क्लिप केवल उस जॉब के लिए उपयोग होती है — कोई स्थायी Digital Twin नहीं बनता।',
+      'स्टेप 3: तैयार वीडियो पर "AI-generated" लेबल दिखेगा और आप उसे डाउनलोड, WhatsApp शेयर या Report/Flag कर सकते हैं।'
+    ],
+    stepsEn: [
+      'Step 1: Open "Create My Avatar" and upload 1 clear front-facing portrait photo (voice reference and video clip are optional).',
+      'Step 2: Pick "Sing / Lip-Sync with My Audio" for songs/audio tracks or "Speak My Script" for narrated text.',
+      'Disclosure: Photo profiles are app-saved profiles and video clips are job-only sources — not permanent Digital Twin training.',
+      'Step 3: Completed outputs carry an AI-generated label with private preview, download, WhatsApp share, and Report/Flag controls.'
+    ]
+  },
+  ai_avatar_lipsync: {
+    titleEn: 'How Sing / Lip-Sync with My Audio Works',
+    titleHi: 'Sing / Lip-Sync with My Audio गाइड',
+    subtitleEn: 'Photo + your audio/music track directly to lip-sync',
+    subtitleHi: 'फोटो और आपके गाने/ऑडियो से सीधा लिप-सिंक वीडियो बनाएँ',
+    stepsHi: [
+      'अपने अवतार की साफ पोर्ट्रेट फोटो चुनें (अच्छी रोशनी और सीधा चेहरा)।',
+      'अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक अपलोड करें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।',
+      'लागत लाइव इनपुट Quote के अनुसार दिखेगी और जनरेशन असफल होने पर 100% क्रेडिट स्वतः वापस होंगे।'
+    ],
+    stepsEn: [
+      'Select a clear portrait photo facing the camera with even lighting.',
+      'Upload your song, dialogue, or recorded audio track — no extra TTS or voice cloning call is required.',
+      'Exact credits are determined from live input quotes, with 100% automatic refund if generation fails.'
+    ]
+  },
+  ai_avatar_speak_script: {
+    titleEn: 'How Speak My Script Works',
+    titleHi: 'Speak My Script गाइड',
+    subtitleEn: 'Hindi/English script with AI Preset Voice or My Voice',
+    subtitleHi: 'हिंदी या English स्क्रिप्ट, प्रीसेट आवाज़ या अपनी आवाज़ के साथ बोलने वाला वीडियो',
+    stepsHi: [
+      'अवतार चुनें और Spoken Script में वह टेक्स्ट लिखें जो आप बुलवाना चाहते हैं (हिंदी डिफ़ॉल्ट या English)।',
+      'AI Preset Voice (Gemini प्रीसेट आवाज़ें) या My Voice चुनें। My Voice में हर बार टेक्स्ट + आपका ऑडियो सैंपल भेजा जाता है — कोई स्थायी प्रदाता Voice ID नहीं बनता।',
+      'Visual Direction केवल कैमरे/हाव-भाव के लिए है — यह कभी भी बोलने वाले TTS ऑडियो में शामिल नहीं होता।'
+    ],
+    stepsEn: [
+      'Choose your Avatar and enter your Spoken Script in Hindi or English.',
+      'Select an AI Preset Voice or your own My Voice reference (attached with text on every request — no persistent provider Voice ID).',
+      'Optional Visual Direction guides facial mood and framing only and is never spoken into TTS audio.'
+    ]
   }
 };
 
@@ -223,13 +273,18 @@ export const TutorialPlayerModal: React.FC<TutorialPlayerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-md"
+      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-0 sm:p-5 bg-black/90 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label={resolvedTitle}
     >
-      <div className="relative w-full max-w-3xl bg-[#0e0d13] border border-[#d4af37]/45 rounded-3xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
-        <div className="px-4 py-3.5 sm:px-6 border-b border-white/10 bg-[#14121b] flex items-center justify-between gap-3 shrink-0">
+      <div className="relative w-full max-w-3xl bg-[#0e0d13] border border-[#d4af37]/45 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[92vh] sm:max-h-[90vh] overflow-hidden">
+        {/* Mobile bottom-sheet drag indicator */}
+        <div className="sm:hidden pt-2 pb-0.5 bg-[#14121b] flex justify-center shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-white/20" aria-hidden="true" />
+        </div>
+
+        <div className="px-4 py-3 sm:px-6 border-b border-white/10 bg-[#14121b] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
               {resolvedTitle}
@@ -272,35 +327,40 @@ export const TutorialPlayerModal: React.FC<TutorialPlayerModalProps> = ({
           </div>
         </div>
 
+        {/* Upper 40–50% Video Area (plays only after tap, fullscreen enabled via native controls) */}
+        {activeVideo && (
+          <div className="px-4 pt-3 pb-2 sm:px-5 bg-[#0a090e] border-b border-white/10 shrink-0 space-y-2">
+            <div className="relative rounded-2xl overflow-hidden bg-black border border-[#d4af37]/35 w-full h-[38vh] sm:h-[44vh] max-h-[380px] flex items-center justify-center">
+              <video
+                key={activeVideo.id}
+                src={activeVideo.videoUrl}
+                controls
+                playsInline
+                preload="metadata"
+                className="w-full h-full object-contain"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-bold text-white truncate">{activeVideo.title}</h3>
+                {activeVideo.description && (
+                  <p className="text-[11px] text-stone-300 truncate">{activeVideo.description}</p>
+                )}
+              </div>
+              <span className="text-[10px] font-mono text-stone-400 shrink-0">
+                {isHi ? 'चलाने के लिए Play दबाएँ · फ़ुलस्क्रीन समर्थित' : 'Tap Play to watch · Fullscreen supported'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Scrollable Instruction Area Below Video */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* Case A (1 video) or Case C (>1 videos): Interactive Player + Guide */}
           {activeVideo ? (
             <>
-              <div className="relative rounded-2xl overflow-hidden bg-black border border-[#d4af37]/35 aspect-video w-full flex items-center justify-center">
-                <video
-                  key={activeVideo.id}
-                  src={activeVideo.videoUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full h-full object-contain"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-2 flex-wrap px-1">
-                <div>
-                  <h3 className="text-sm font-bold text-white">{activeVideo.title}</h3>
-                  {activeVideo.description && (
-                    <p className="text-xs text-stone-300 mt-0.5">{activeVideo.description}</p>
-                  )}
-                </div>
-                <span className="text-[10px] font-mono text-stone-400">
-                  {isHi ? 'प्लेबैक कंट्रोल और फ़ुलस्क्रीन समर्थित' : 'Controls & fullscreen supported'}
-                </span>
-              </div>
-
               {placementVideos.length > 1 && (
-                <div className="space-y-2 pt-2 border-t border-white/10">
+                <div className="space-y-2 pb-2 border-b border-white/10">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-stone-400 block">
                     {isHi ? `ट्यूटोरियल क्लिप्स (${placementVideos.length})` : `Tutorial Clips (${placementVideos.length})`}
                   </span>

@@ -659,7 +659,10 @@ export type TutorialPlacementId =
   | 'profile_support'
   | 'photo_generation'
   | 'video_generation'
-  | 'faceswap_studio';
+  | 'faceswap_studio'
+  | 'ai_avatar_studio'
+  | 'ai_avatar_lipsync'
+  | 'ai_avatar_speak_script';
 
 export interface TutorialVideoItem {
   id: string;
@@ -741,6 +744,7 @@ export interface AiAvatarGateState {
 
 export type AiAvatarMode = 'lip_sync' | 'speak_script' | 'cinematic_reels';
 export type AiAvatarVoiceMode = 'preset_ai' | 'my_voice';
+export type AiAvatarVoiceLanguage = 'hi-IN' | 'en-IN';
 export type AiAvatarJobStage =
   | 'preparing_audio'
   | 'creating_video'
@@ -770,6 +774,8 @@ export interface AiAvatarDemoResult {
   spokenScript?: string;
   visualDirection?: string;
   voiceMode?: AiAvatarVoiceMode;
+  voiceLanguage?: AiAvatarVoiceLanguage;
+  presetVoiceId?: string;
   presetVoiceLabel?: string;
   audioName?: string;
   stage: AiAvatarJobStage;

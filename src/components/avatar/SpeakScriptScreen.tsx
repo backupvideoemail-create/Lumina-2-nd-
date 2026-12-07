@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   ArrowLeft,
   Volume2,
@@ -7,13 +7,22 @@ import {
   UserPlus,
   AlertCircle,
   Info,
-  Lock
+  Lock,
+  HelpCircle,
+  Languages,
+  Square
 } from 'lucide-react';
 import {
   AiAvatarProfile,
   AiAvatarVoiceMode,
+  AiAvatarVoiceLanguage,
   AiAvatarDemoResult
 } from '../../types';
+import {
+  CURATED_HINDI_FIRST_PRESET_VOICES,
+  GEMINI_TTS_CANDIDATE_CONFIG
+} from '../../config/avatarVoiceCatalog';
+import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 
 interface SpeakScriptScreenProps {
   avatars: AiAvatarProfile[];
@@ -24,24 +33,6 @@ interface SpeakScriptScreenProps {
   onPreviewResult: (result: AiAvatarDemoResult) => void;
 }
 
-const PRESET_AI_VOICES = [
-  {
-    id: 'preset_warm_narrator',
-    label: 'Warm Studio Host (English)',
-    sampleText: 'Welcome to AI Prime Studio. Your avatar is ready for your script.'
-  },
-  {
-    id: 'preset_bright_creator',
-    label: 'Bright Reels Creator (English)',
-    sampleText: 'Hey everyone, check out this quick update created in AI Prime Studio.'
-  },
-  {
-    id: 'preset_calm_story',
-    label: 'Calm Storyteller (English)',
-    sampleText: 'Tell your story clearly with natural expression and studio lighting.'
-  }
-];
-
 export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   avatars,
   walletBalance,
@@ -51,32 +42,189 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   onPreviewResult
 }) => {
   const [selectedAvatarId, setSelectedAvatarId] = useState<string>(avatars[0]?.id || '');
+  const [voiceLanguage, setVoiceLanguage] = useState<AiAvatarVoiceLanguage>('hi-IN');
   const [spokenScript, setSpokenScript] = useState<string>('');
   const [voiceMode, setVoiceMode] = useState<AiAvatarVoiceMode>('preset_ai');
-  const [selectedPresetVoiceId, setSelectedPresetVoiceId] = useState<string>(PRESET_AI_VOICES[0].id);
+  const [selectedPresetVoiceId, setSelectedPresetVoiceId] = useState<string>(
+    CURATED_HINDI_FIRST_PRESET_VOICES[0].voiceId
+  );
   const [visualDirection, setVisualDirection] = useState<string>('');
   const [voicePreviewStatus, setVoicePreviewStatus] = useState<string | null>(null);
+  const [voicePreviewWarning, setVoicePreviewWarning] = useState<string | null>(null);
+  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+
+  const staticAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
-  const selectedPreset = PRESET_AI_VOICES.find((v) => v.id === selectedPresetVoiceId) || PRESET_AI_VOICES[0];
+  const selectedPresetIndex = Math.max(
+    0,
+    CURATED_HINDI_FIRST_PRESET_VOICES.findIndex((v) => v.voiceId === selectedPresetVoiceId)
+  );
+  const selectedPreset =
+    CURATED_HINDI_FIRST_PRESET_VOICES[selectedPresetIndex] || CURATED_HINDI_FIRST_PRESET_VOICES[0];
 
+  const stopAllPreviews = () => {
+    if (staticAudioRef.current) {
+      staticAudioRef.current.pause();
+      staticAudioRef.current.currentTime = 0;
+      staticAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    setIsPlayingPreview(false);
+  };
+
+  useEffect(() => {
+    return () => stopAllPreviews();
+  }, []);
+
+  /**
+   * Zero-per-preview-cost preview:
+   * 1) Preferred: Play one pre-saved static R2 sample audio URL (₹0 per preview, 0 TTS API calls).
+   * 2) Optional device SpeechSynthesis fallback: Must strictly use a matching hi-IN (or en-*) voice.
+   *    Never silently fall back to English when Hindi is selected.
+   */
   const handlePreviewPresetVoice = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setVoicePreviewStatus('Browser voice preview is not supported on this device.');
+    if (isPlayingPreview) {
+      stopAllPreviews();
+      setVoicePreviewStatus(null);
       return;
     }
+
+    setVoicePreviewWarning(null);
+    setVoicePreviewStatus(null);
+
+    // 1. Preferred zero-cost static pre-saved R2 clip (when uploaded in Batch 2)
+    if (selectedPreset.staticSampleAudioUrl) {
+      try {
+        const audio = new Audio(selectedPreset.staticSampleAudioUrl);
+        staticAudioRef.current = audio;
+        audio.onplay = () => {
+          setIsPlayingPreview(true);
+          setVoicePreviewStatus(
+            `Playing saved studio sample: ${selectedPreset.customerLabel} (Gemini ID: ${selectedPreset.voiceId}) · ₹0 API cost.`
+          );
+        };
+        audio.onended = () => {
+          setIsPlayingPreview(false);
+          setVoicePreviewStatus(null);
+        };
+        audio.onerror = () => {
+          setIsPlayingPreview(false);
+          setVoicePreviewWarning('Saved sample audio could not be loaded.');
+        };
+        audio.play().catch(() => {
+          setIsPlayingPreview(false);
+          setVoicePreviewWarning('Tap again to allow audio playback in your browser.');
+        });
+        return;
+      } catch {
+        setIsPlayingPreview(false);
+      }
+    }
+
+    // 2. Device-local browser SpeechSynthesis preview (strictly ₹0, zero paid TTS calls)
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setVoicePreviewWarning(
+        'Device browser speech preview is unavailable here. Pre-saved static R2 studio clips (₹0/preview) will play once uploaded.'
+      );
+      return;
+    }
+
     try {
       window.speechSynthesis.cancel();
-      const textToSpeak = spokenScript.trim() || selectedPreset.sampleText;
+      const allVoices = window.speechSynthesis.getVoices() || [];
+
+      if (voiceLanguage === 'hi-IN') {
+        const hindiVoices = allVoices.filter((v) => v.lang.toLowerCase().startsWith('hi'));
+        if (hindiVoices.length === 0) {
+          // Strict rule: Do NOT silently fall back to English when Hindi is selected.
+          setVoicePreviewWarning(
+            `No Hindi (hi-IN) device voice is installed on this browser/device. Silent English fallback is blocked. Final AI generation uses Gemini prebuilt voice "${selectedPreset.voiceId}"; static R2 studio samples (₹0/preview) will play here once uploaded.`
+          );
+          return;
+        }
+
+        const assignedDeviceVoice = hindiVoices[selectedPresetIndex % hindiVoices.length];
+        const textToSpeak = spokenScript.trim() || selectedPreset.sampleScriptHi;
+        const utterance = new SpeechSynthesisUtterance(textToSpeak.slice(0, 180));
+        utterance.voice = assignedDeviceVoice;
+        utterance.lang = assignedDeviceVoice.lang || 'hi-IN';
+
+        utterance.onstart = () => {
+          setIsPlayingPreview(true);
+          setVoicePreviewStatus(
+            `Device Hindi preview (${assignedDeviceVoice.name}) for "${selectedPreset.voiceId}".`
+          );
+          if (hindiVoices.length === 1) {
+            setVoicePreviewWarning(
+              'Note: Your device only has 1 Hindi browser voice installed, so browser previews sound identical across presets. Final Gemini AI output uses distinct studio voices.'
+            );
+          } else {
+            setVoicePreviewWarning(
+              'Truthful notice: Device preview voice may differ from final Gemini AI voice. Zero paid TTS APIs called.'
+            );
+          }
+        };
+        utterance.onend = () => {
+          setIsPlayingPreview(false);
+          setVoicePreviewStatus(null);
+        };
+        utterance.onerror = () => {
+          setIsPlayingPreview(false);
+          setVoicePreviewWarning('Hindi device preview failed on this browser.');
+        };
+        window.speechSynthesis.speak(utterance);
+        return;
+      }
+
+      // English option (en-IN preferred, then en-*)
+      const englishVoices = allVoices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+      if (englishVoices.length === 0) {
+        setVoicePreviewWarning(
+          'No English speech voice found on this device. Pre-saved static R2 studio samples will play here once uploaded.'
+        );
+        return;
+      }
+
+      const indianEnglish = englishVoices.filter((v) => v.lang.toLowerCase() === 'en-in');
+      const pool = indianEnglish.length > 0 ? indianEnglish : englishVoices;
+      const assignedVoice = pool[selectedPresetIndex % pool.length];
+      const textToSpeak = spokenScript.trim() || selectedPreset.sampleScriptEn;
       const utterance = new SpeechSynthesisUtterance(textToSpeak.slice(0, 180));
-      utterance.lang = 'en-US';
-      utterance.onstart = () => setVoicePreviewStatus(`Playing preview: ${selectedPreset.label}`);
-      utterance.onend = () => setVoicePreviewStatus(null);
-      utterance.onerror = () => setVoicePreviewStatus('Voice preview unavailable on this browser.');
+      utterance.voice = assignedVoice;
+      utterance.lang = assignedVoice.lang || 'en-IN';
+
+      utterance.onstart = () => {
+        setIsPlayingPreview(true);
+        setVoicePreviewStatus(
+          `Device English preview (${assignedVoice.name}) for "${selectedPreset.voiceId}".`
+        );
+        setVoicePreviewWarning(
+          pool.length <= 1
+            ? 'Your device provides only 1 English browser voice; final Gemini AI output uses distinct prebuilt voices. Zero paid TTS APIs called.'
+            : 'Truthful notice: Device preview may differ from final Gemini AI voice. Zero paid TTS APIs called.'
+        );
+      };
+      utterance.onend = () => {
+        setIsPlayingPreview(false);
+        setVoicePreviewStatus(null);
+      };
+      utterance.onerror = () => {
+        setIsPlayingPreview(false);
+        setVoicePreviewWarning('English device preview failed on this browser.');
+      };
       window.speechSynthesis.speak(utterance);
     } catch {
-      setVoicePreviewStatus('Voice preview unavailable on this browser.');
+      setIsPlayingPreview(false);
+      setVoicePreviewWarning('Browser voice preview unavailable on this device.');
     }
   };
 
@@ -90,7 +238,9 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       return;
     }
     if (voiceMode === 'my_voice' && !selectedAvatar.voiceSamplePreviewUrl) {
-      setFormError('Selected avatar has no My Voice reference yet. Choose AI Preset Voice or add a voice in Create My Avatar.');
+      setFormError(
+        'Selected avatar has no My Voice reference yet. Choose AI Preset Voice or add a voice in Create My Avatar.'
+      );
       return;
     }
     setFormError(null);
@@ -104,7 +254,12 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       spokenScript: spokenScript.trim(),
       visualDirection: visualDirection.trim() || undefined,
       voiceMode,
-      presetVoiceLabel: voiceMode === 'preset_ai' ? selectedPreset.label : selectedAvatar.voiceSampleName || 'My Voice Reference',
+      voiceLanguage,
+      presetVoiceId: voiceMode === 'preset_ai' ? selectedPreset.voiceId : undefined,
+      presetVoiceLabel:
+        voiceMode === 'preset_ai'
+          ? `${selectedPreset.customerLabel} (Gemini ID: ${selectedPreset.voiceId})`
+          : selectedAvatar.voiceSampleName || 'My Voice Reference',
       stage: 'preparing_audio',
       createdAt: new Date().toISOString(),
       isDemoPreview: true
@@ -125,14 +280,23 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
               <ArrowLeft className="w-5 h-5" />
             </button>
             <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
+              <h1 className="text-lg sm:text-xl font-extrabold font-display tracking-tight text-white truncate">
                 Speak My Script
               </h1>
               <p className="text-xs text-stone-400 truncate">
-                Script → Voice Synthesis → InfiniteTalk Fast (Batch 1 UI Shell)
+                Hindi / English Script → AI or My Voice → InfiniteTalk Fast
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setTutorialOpen(true)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl luxury-irid-thin text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>How It Works</span>
+          </button>
         </div>
       </header>
 
@@ -188,15 +352,57 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           </div>
         </section>
 
-        {/* 2. Spoken Script Field (NO hardcoded 500-char limit) */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-purple-500/35 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+        {/* 2. Spoken Voice Language (Hindi Default + English Option) & Script Field */}
+        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-purple-500/35 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="avatar-spoken-script" className="text-sm sm:text-base font-extrabold text-white">
               2. Spoken Script
             </label>
             <span className="text-xs font-mono tabular-nums text-stone-400">
               {spokenScript.length} characters
             </span>
+          </div>
+
+          {/* Voice Language Toggle (Hindi Default for Indian creators) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#07080C] border border-white/10">
+            <span className="text-xs font-semibold text-stone-300 inline-flex items-center gap-1.5">
+              <Languages className="w-4 h-4 text-pink-300 shrink-0" />
+              <span>Avatar Voice Language</span>
+            </span>
+            <div className="inline-flex items-center p-1 rounded-xl bg-[#12151D] border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPreviews();
+                  setVoiceLanguage('hi-IN');
+                  setVoicePreviewStatus(null);
+                  setVoicePreviewWarning(null);
+                }}
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  voiceLanguage === 'hi-IN'
+                    ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                Hindi (Default)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPreviews();
+                  setVoiceLanguage('en-IN');
+                  setVoicePreviewStatus(null);
+                  setVoicePreviewWarning(null);
+                }}
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  voiceLanguage === 'en-IN'
+                    ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                English
+              </button>
+            </div>
           </div>
 
           <textarea
@@ -207,19 +413,23 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
               setSpokenScript(e.target.value);
               setFormError(null);
             }}
-            placeholder="Write exactly what your avatar should say..."
+            placeholder={
+              voiceLanguage === 'hi-IN'
+                ? 'यहाँ हिंदी (Devanagari) या Hinglish में अपनी स्क्रिप्ट लिखें...'
+                : 'Write your spoken script in English...'
+            }
             className="w-full p-3.5 rounded-xl bg-[#07080C] border border-white/15 text-sm text-white placeholder-stone-500 focus:outline-none focus:border-pink-400 resize-y"
           />
 
           <p className="text-[11px] text-stone-400 flex items-start gap-1.5 leading-relaxed">
             <Info className="w-3.5 h-3.5 text-purple-300 shrink-0 mt-0.5" />
             <span>
-              Published OmniVoice pricing: &lt;100 chars $0.005 · 500 chars $0.025 · 1,000 chars $0.05 (exact character caps unhardcoded pending API verification). Hindi / Devanagari output quality: NOT TESTED yet.
+              Published OmniVoice pricing: &lt;100 chars $0.005 · 500 chars $0.025 · 1,000 chars $0.05 (exact character caps unhardcoded pending API verification). Hindi / Devanagari OmniVoice output quality remains NOT TESTED until Owner-approved testing.
             </span>
           </p>
         </section>
 
-        {/* 3. AI Voice / My Voice Selection */}
+        {/* 3. AI Preset Voice (Gemini TTS Catalog) vs My Voice (OmniVoice) */}
         <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/10 space-y-3.5">
           <h2 className="text-sm sm:text-base font-extrabold text-white">
             3. Select Voice Source
@@ -228,7 +438,10 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#07080C] border border-white/10">
             <button
               type="button"
-              onClick={() => setVoiceMode('preset_ai')}
+              onClick={() => {
+                stopAllPreviews();
+                setVoiceMode('preset_ai');
+              }}
               className={`min-h-[44px] py-2 px-3 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 voiceMode === 'preset_ai'
                   ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white'
@@ -240,7 +453,10 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setVoiceMode('my_voice')}
+              onClick={() => {
+                stopAllPreviews();
+                setVoiceMode('my_voice');
+              }}
               className={`min-h-[44px] py-2 px-3 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 voiceMode === 'my_voice'
                   ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white'
@@ -253,36 +469,83 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           </div>
 
           {voiceMode === 'preset_ai' ? (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {PRESET_AI_VOICES.map((voice) => (
-                  <button
-                    key={voice.id}
-                    type="button"
-                    onClick={() => setSelectedPresetVoiceId(voice.id)}
-                    className={`min-h-[44px] p-3 rounded-xl border text-left text-xs font-semibold cursor-pointer transition-colors ${
-                      selectedPresetVoiceId === voice.id
-                        ? 'bg-purple-500/15 border-purple-400 text-white'
-                        : 'bg-[#07080C] border-white/10 text-stone-300 hover:border-white/25'
-                    }`}
-                  >
-                    {voice.label}
-                  </button>
-                ))}
+            <div className="space-y-3">
+              {/* Curated 4 Hindi-First Voices Mapped to Real Official Gemini Prebuilt Voice IDs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {CURATED_HINDI_FIRST_PRESET_VOICES.map((voice) => {
+                  const isSel = selectedPresetVoiceId === voice.voiceId;
+                  return (
+                    <button
+                      key={voice.voiceId}
+                      type="button"
+                      onClick={() => {
+                        stopAllPreviews();
+                        setSelectedPresetVoiceId(voice.voiceId);
+                        setVoicePreviewStatus(null);
+                        setVoicePreviewWarning(null);
+                      }}
+                      className={`min-h-[64px] p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+                        isSel
+                          ? 'bg-purple-500/15 border-purple-400 text-white shadow-sm'
+                          : 'bg-[#07080C] border-white/10 text-stone-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-white truncate">
+                          {voice.customerLabel}
+                        </span>
+                        <span className="text-[10px] font-mono text-pink-300 shrink-0">
+                          ID: {voice.voiceId}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-stone-400 leading-snug">
+                        {voiceLanguage === 'hi-IN' ? voice.descriptionHi : voice.descriptionEn}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handlePreviewPresetVoice}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Volume2 className="w-4 h-4 text-pink-300" />
-                  <span>Preview Voice Sample</span>
-                </button>
-                <span className="text-[11px] text-stone-400">
-                  {voicePreviewStatus || 'Gemini TTS candidate pending model & Hindi verification.'}
-                </span>
+              {/* Zero-Cost Voice Preview Controls */}
+              <div className="p-3 rounded-xl bg-[#07080C] border border-white/10 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePreviewPresetVoice}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {isPlayingPreview ? (
+                      <Square className="w-3.5 h-3.5 text-pink-300 fill-pink-300" />
+                    ) : (
+                      <Volume2 className="w-4 h-4 text-pink-300" />
+                    )}
+                    <span>
+                      {isPlayingPreview
+                        ? 'Stop Preview'
+                        : `Preview ${selectedPreset.voiceId} (${voiceLanguage === 'hi-IN' ? 'Hindi' : 'English'})`}
+                    </span>
+                  </button>
+
+                  <span className="text-[11px] text-emerald-300 font-semibold">
+                    ₹0 Preview · Zero Paid TTS Calls
+                  </span>
+                </div>
+
+                {voicePreviewStatus && (
+                  <p className="text-[11px] text-purple-200 leading-relaxed">
+                    {voicePreviewStatus}
+                  </p>
+                )}
+                {voicePreviewWarning && (
+                  <p className="text-[11px] text-amber-200 leading-relaxed">
+                    {voicePreviewWarning}
+                  </p>
+                )}
+                {!voicePreviewStatus && !voicePreviewWarning && (
+                  <p className="text-[11px] text-stone-400 leading-relaxed">
+                    Zero-cost strategy: Approved static Hindi R2 clips play at ₹0 once uploaded ({GEMINI_TTS_CANDIDATE_CONFIG.candidateModels.join(' / ')} pending entitlement, Hindi QA &amp; privacy confirmation). Device preview strictly uses a real {voiceLanguage} voice without silent English fallback.
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -294,7 +557,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                   </p>
                   <audio controls src={selectedAvatar.voiceSamplePreviewUrl} className="w-full h-10" />
                   <p className="text-[11px] text-stone-400">
-                    OmniVoice attaches this voice reference on every speech-generation request (no permanent provider voice ID).
+                    OmniVoice requires reference audio + text on every speech-generation request (no reusable provider Voice ID or trained Digital Twin).
                   </p>
                 </>
               ) : (
@@ -356,7 +619,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 {walletBalance} Credits
               </span>
               <span className="text-[11px] text-emerald-300">
-                Batch 1 Preview · 0 credits deducted
+                Batch 1.1 Preview · 0 credits deducted
               </span>
             </div>
           </div>
@@ -368,11 +631,17 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           >
             {isGateOff ? <Lock className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
             <span>
-              {isGateOff ? 'Preview Result Screen (Demo · Gate OFF)' : 'Preview Result Screen (Batch 1 Demo)'}
+              {isGateOff ? 'Preview Result Screen (Demo · Gate OFF)' : 'Preview Result Screen (Batch 1.1 Demo)'}
             </span>
           </button>
         </section>
       </div>
+
+      <TutorialPlayerModal
+        isOpen={tutorialOpen}
+        onClose={() => setTutorialOpen(false)}
+        placement="ai_avatar_speak_script"
+      />
     </div>
   );
 };

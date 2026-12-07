@@ -1033,7 +1033,10 @@ export const TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
   'profile_support',
   'photo_generation',
   'video_generation',
-  'faceswap_studio'
+  'faceswap_studio',
+  'ai_avatar_studio',
+  'ai_avatar_lipsync',
+  'ai_avatar_speak_script'
 ];
 
 export const DEFAULT_TUTORIAL_GUIDES: TutorialGuidesByPlacement = {
@@ -1099,6 +1102,33 @@ export const DEFAULT_TUTORIAL_GUIDES: TutorialGuidesByPlacement = {
       '1) तैयार Viral Preset चुनें या Upload Video (Create Own) से अपना वीडियो लगाएँ।\n2) अपनी 1–5 साफ चेहरे की फोटो जोड़ें।\n3) Start/End ट्रिमर से अपना पसंदीदा हिस्सा चुनें और केवल चुने हुए सेकंड के लिए क्रेडिट दें।',
     guideTextEn:
       '1) Pick a Viral Preset scene or switch to Create Own to upload your own MP4/MOV video.\n2) Add 1–5 clear face reference photos.\n3) Trim the exact Start and End range in Advanced Settings so you only pay credits for the selected clip.'
+  },
+  ai_avatar_studio: {
+    placement: 'ai_avatar_studio',
+    titleHi: 'AI Avatar Studio कैसे काम करता है',
+    titleEn: 'How AI Avatar Studio Works',
+    guideTextHi:
+      '1) सबसे पहले "Create My Avatar" में जाकर अपनी 1 साफ फ्रंट पोर्ट्रेट फोटो अपलोड करें (चाहें तो अपनी आवाज़ या वीडियो क्लिप भी जोड़ें)।\n2) अपनी जरूरत के अनुसार "Sing / Lip-Sync with My Audio" या "Speak My Script" मोड चुनें।\n3) "Photo Profile" केवल ऐप में सेव प्रोफ़ाइल है और वीडियो क्लिप केवल उस जॉब का सोर्स है — यह कोई स्थायी Digital Twin ट्रेनिंग नहीं है।\n4) तैयार वीडियो पर "AI-generated" लेबल दिखेगा और आप इसे डाउनलोड या WhatsApp पर शेयर कर सकते हैं।',
+    guideTextEn:
+      '1) Tap "Create My Avatar" to upload 1 clear front-facing portrait photo (plus optional voice reference or video clip).\n2) Pick "Sing / Lip-Sync with My Audio" for music/audio tracks or "Speak My Script" for voice narration.\n3) Photo profiles are app-saved profiles and video clips are job-only sources — not permanent Digital Twin training.\n4) Finished clips include an AI-generated label with private preview, download, WhatsApp share, and Report controls.'
+  },
+  ai_avatar_lipsync: {
+    placement: 'ai_avatar_lipsync',
+    titleHi: 'Sing / Lip-Sync with My Audio कैसे उपयोग करें',
+    titleEn: 'How Sing / Lip-Sync with My Audio Works',
+    guideTextHi:
+      '1) अपनी साफ फ्रंट पोर्ट्रेट फोटो चुनें या नया Avatar बनाएँ।\n2) अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक चुनें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।\n3) फोटो और आपका ऑडियो सीधे InfiniteTalk Fast पाइपलाइन पर लिप-सिंक के लिए उपयोग किए जाते हैं।\n4) लागत लाइव इनपुट Quote के आधार पर दिखेगी और विफल होने पर 100% क्रेडिट स्वतः वापस होंगे।',
+    guideTextEn:
+      '1) Select your clear portrait photo or create a new Avatar profile.\n2) Upload your song, speech recording, or audio track — no extra TTS or voice-cloning step is needed.\n3) Your portrait and audio are sent directly for lip-sync animation.\n4) Exact credits come from live input quotes, with 100% automatic credit refund on failure.'
+  },
+  ai_avatar_speak_script: {
+    placement: 'ai_avatar_speak_script',
+    titleHi: 'Speak My Script कैसे उपयोग करें',
+    titleEn: 'How Speak My Script Works',
+    guideTextHi:
+      '1) अपना Avatar चुनें और Spoken Script में वह संवाद लिखें जिसे आप बुलवाना चाहते हैं (हिंदी या English)।\n2) Voice Source में "AI Preset Voice" (Gemini प्रीसेट आवाज़ें) या "My Voice" (आपकी अपनी आवाज़ का सैंपल) चुनें।\n3) "My Voice" में हर बार टेक्स्ट और आपका वॉइस सैंपल दोनों भेजे जाते हैं — कोई स्थायी प्रदाता Voice ID नहीं बनता।\n4) Visual Direction पूरी तरह वैकल्पिक है और केवल चेहरे के हाव-भाव/कैमरे के लिए है — यह कभी भी आवाज़ में नहीं बोला जाता।',
+    guideTextEn:
+      '1) Choose your Avatar and type your Spoken Script in Hindi or English.\n2) Select either "AI Preset Voice" or your own uploaded "My Voice" reference.\n3) With My Voice, your reference audio + text are attached on every speech request (no persistent provider Voice ID is created).\n4) Visual Direction is optional motion guidance only and is strictly never spoken in TTS audio.'
   }
 };
 
@@ -1110,7 +1140,10 @@ export function createEmptyTutorialsByPlacement(): TutorialsByPlacement {
     profile_support: [],
     photo_generation: [],
     video_generation: [],
-    faceswap_studio: []
+    faceswap_studio: [],
+    ai_avatar_studio: [],
+    ai_avatar_lipsync: [],
+    ai_avatar_speak_script: []
   };
 }
 
@@ -1122,7 +1155,10 @@ export function createEmptyTutorialGuidesByPlacement(): TutorialGuidesByPlacemen
     profile_support: { ...DEFAULT_TUTORIAL_GUIDES.profile_support },
     photo_generation: { ...DEFAULT_TUTORIAL_GUIDES.photo_generation },
     video_generation: { ...DEFAULT_TUTORIAL_GUIDES.video_generation },
-    faceswap_studio: { ...DEFAULT_TUTORIAL_GUIDES.faceswap_studio }
+    faceswap_studio: { ...DEFAULT_TUTORIAL_GUIDES.faceswap_studio },
+    ai_avatar_studio: { ...DEFAULT_TUTORIAL_GUIDES.ai_avatar_studio },
+    ai_avatar_lipsync: { ...DEFAULT_TUTORIAL_GUIDES.ai_avatar_lipsync },
+    ai_avatar_speak_script: { ...DEFAULT_TUTORIAL_GUIDES.ai_avatar_speak_script }
   };
 }
 

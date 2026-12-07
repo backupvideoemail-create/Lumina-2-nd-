@@ -9148,7 +9148,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                 { id: 'photo_generation', label: 'Photo Generation / Edit', hint: 'Photo Template Flow' },
                 { id: 'video_generation', label: 'Video Generation', hint: 'Video Template Flow' },
                 { id: 'template_detail_help', label: 'Template Detail Help', hint: 'Template Info & Preview' },
-                { id: 'profile_support', label: 'Profile → Support Desk', hint: 'Support & Help Center' }
+                { id: 'profile_support', label: 'Profile → Support Desk', hint: 'Support & Help Center' },
+                { id: 'ai_avatar_studio', label: 'AI Avatar Studio', hint: 'Main AI Avatar Hub & Profile Guide' },
+                { id: 'ai_avatar_lipsync', label: 'Avatar: Sing / Lip-Sync', hint: 'Photo + My Audio Mode Guide' },
+                { id: 'ai_avatar_speak_script', label: 'Avatar: Speak My Script', hint: 'Script + Preset/My Voice Guide' }
               ];
               const activeItems = [...(tutorialsMap?.[activeTutorialPlacement] || [])].sort(
                 (a, b) => (a.order ?? 0) - (b.order ?? 0)

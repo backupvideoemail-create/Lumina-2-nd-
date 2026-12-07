@@ -28,7 +28,10 @@ const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
   'profile_support',
   'photo_generation',
   'video_generation',
-  'faceswap_studio'
+  'faceswap_studio',
+  'ai_avatar_studio',
+  'ai_avatar_lipsync',
+  'ai_avatar_speak_script'
 ];
 
 const EMPTY_TUTORIALS_BY_PLACEMENT: TutorialsByPlacement = {
@@ -38,7 +41,10 @@ const EMPTY_TUTORIALS_BY_PLACEMENT: TutorialsByPlacement = {
   profile_support: [],
   photo_generation: [],
   video_generation: [],
-  faceswap_studio: []
+  faceswap_studio: [],
+  ai_avatar_studio: [],
+  ai_avatar_lipsync: [],
+  ai_avatar_speak_script: []
 };
 
 const DEFAULT_GUIDES_BY_PLACEMENT: TutorialGuidesByPlacement = {
@@ -90,6 +96,27 @@ const DEFAULT_GUIDES_BY_PLACEMENT: TutorialGuidesByPlacement = {
     titleEn: 'Face & Character Video Studio Guide',
     guideTextHi: '1) तैयार Preset चुनें या Create Own में वीडियो अपलोड करें।\n2) चेहरे की फोटो जोड़कर Start/End ट्रिम करें और Generate दबाएँ।',
     guideTextEn: '1) Pick a Preset or upload your own video in Create Own.\n2) Add face photos, trim Start/End if desired, and tap Generate.'
+  },
+  ai_avatar_studio: {
+    placement: 'ai_avatar_studio',
+    titleHi: 'AI Avatar Studio कैसे काम करता है',
+    titleEn: 'How AI Avatar Studio Works',
+    guideTextHi: '1) सबसे पहले "Create My Avatar" में अपनी 1 साफ फ्रंट पोर्ट्रेट फोटो अपलोड करें (आवाज़ या वीडियो क्लिप वैकल्पिक हैं)।\n2) "Sing / Lip-Sync with My Audio" या "Speak My Script" चुनें।\n3) फोटो प्रोफ़ाइल केवल ऐप में सेव होती है — यह कोई स्थायी Digital Twin ट्रेनिंग नहीं है।',
+    guideTextEn: '1) Upload 1 clear front portrait photo in "Create My Avatar" (voice/video clip optional).\n2) Pick "Sing / Lip-Sync with My Audio" or "Speak My Script".\n3) Photo profiles are app-saved only — not permanent Digital Twin training.'
+  },
+  ai_avatar_lipsync: {
+    placement: 'ai_avatar_lipsync',
+    titleHi: 'Sing / Lip-Sync with My Audio कैसे उपयोग करें',
+    titleEn: 'How Sing / Lip-Sync with My Audio Works',
+    guideTextHi: '1) अपनी साफ पोर्ट्रेट फोटो चुनें।\n2) अपना गाना या रिकॉर्ड ऑडियो अपलोड करें — अलग TTS या Voice Clone की जरूरत नहीं।\n3) फोटो + ऑडियो सीधे लिप-सिंक के लिए उपयोग किए जाते हैं।',
+    guideTextEn: '1) Choose your clear portrait photo.\n2) Upload your song or audio clip — no extra TTS or voice clone needed.\n3) Photo + audio go directly to lip-sync generation.'
+  },
+  ai_avatar_speak_script: {
+    placement: 'ai_avatar_speak_script',
+    titleHi: 'Speak My Script कैसे उपयोग करें',
+    titleEn: 'How Speak My Script Works',
+    guideTextHi: '1) अपना Avatar चुनें और हिंदी या English में Spoken Script लिखें।\n2) AI Preset Voice या अपनी खुद की My Voice चुनें (My Voice में हर अनुरोध पर रेफ़रेंस ऑडियो + टेक्स्ट जाता है)।\n3) Visual Direction केवल कैमरे व हाव-भाव के लिए है — यह कभी बोला नहीं जाता।',
+    guideTextEn: '1) Select an Avatar and type your Spoken Script in Hindi or English.\n2) Pick AI Preset Voice or your own My Voice reference (attached per request).\n3) Visual Direction controls motion only and is never spoken in TTS audio.'
   }
 };
 import { SEED_FACE_SWAP_SCENES } from '../data/faceSwapData';
