@@ -6524,6 +6524,26 @@ export class ProductionDatabase {
     return record;
   }
 
+  public async getReportsAuthoritative(limit = 150): Promise<Array<{ id: string; generationId: string; userId?: string; reason: string; details?: string; timestamp: string }>> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to list content reports.');
+    }
+    const fsDb = this.firestoreDb;
+    let items: any[] = [];
+    if (fsDb) {
+      const snap = await fsDb.collection('reports').limit(500).get();
+      if (snap && !snap.empty) {
+        snap.forEach((doc: any) => items.push(doc.data()));
+      }
+    } else {
+      items = [...(this.db.reports || [])];
+    }
+    return items
+      .filter((r) => r && r.id)
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, limit);
+  }
+
   public async getCustomerFeedbackAuthoritative(limit = 150): Promise<CustomerFeedback[]> {
     if (this.isStrictAuthoritativeUnavailable()) {
       throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to list customer feedback.');

@@ -5497,12 +5497,12 @@ async function runSystemVerification() {
       indexCss53.includes('rgba(212, 175, 55, 0.34)') &&
         indexCss53.includes('.luxury-cta-primary:disabled .luxury-sheen') &&
         indexCss53.includes('animation: none !important') &&
-        tplDetailLatest53.includes('Review Permissions') &&
-        tplDetailLatest53.includes('consentSectionRef') &&
-        tplDetailLatest53.includes('requiresLikenessConsent && !likenessConsentAccepted') &&
+        tplDetailLatest53.includes('LikenessPermissionDialog') &&
+        tplDetailLatest53.includes('likenessPerm.accepted !== true') &&
+        !tplDetailLatest53.includes('Review Permissions') &&
         tplDetailLatest53.includes('safeStart + 4') &&
         tplDetailLatest53.includes('computeMultiPartSegments(safeStart, safeEnd)') &&
-        fsModalLatest53.includes('Review Permissions') &&
+        fsModalLatest53.includes('data-testid="create-own-consent"') &&
         fsModalLatest53.includes('consentSectionRef') &&
         fsModalLatest53.includes('likenessConsentAccepted') &&
         fsModalLatest53.includes('disabled={isGenerating || !isReadyToGenerate}') &&
@@ -6926,6 +6926,49 @@ async function runSystemVerification() {
         !gallerySrc58.includes('backdrop-blur-') &&
         !featuredSrc58.includes('backdrop-blur-'),
       '58.5 Escape close, zero 27-credit fallback, Intro Offer wording, React.lazy splitting & scrolling card backdrop-blur removal verified'
+    );
+
+    // =======================================================================
+    // SUITE 59: DURATION UX, MULTI-PART SPLITS, CONSENT UX & STORED PERMISSION
+    // =======================================================================
+    console.log('\n--- SUITE 59: Duration UX, Multi-Part Splits, Consent UX ---');
+    const pricing59 = await import('../src/services/pricing/pricingService.ts');
+    const splitOf = (a: number, b: number) =>
+      pricing59.computeMultiPartSegments(a, b).map((x: any) => x.durationSeconds).join('+');
+    assert(
+      splitOf(0, 17) === '13+4' && splitOf(0, 20) === '15+5' && splitOf(0, 30) === '15+15' && splitOf(0, 32) === '15+13+4',
+      '59.1 Multi-part splits 17s=13+4, 20s=15+5, 30s=15+15, 32s=15+13+4 verified'
+    );
+
+    const fsModal59 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/FaceSwapModal.tsx'), 'utf8');
+    assert(
+      fsModal59.includes('data-testid="duration-capability-card"') &&
+        fsModal59.includes('4s – 15s+ supported') &&
+        fsModal59.includes('data-testid="selected-duration-panel"') &&
+        fsModal59.includes('Math.floor(dur + 0.05)') &&
+        !fsModal59.includes('Math.ceil(dur)') &&
+        fsModal59.includes('Math.max(4, Math.min(maxSelectableSeconds, Math.round(len)))') &&
+        fsModal59.includes('data-testid="credit-shortfall-options"') &&
+        fsModal59.includes('Trim Video') &&
+        fsModal59.includes('Top Up Credits') &&
+        fsModal59.includes('onTimeUpdate'),
+      '59.2 Capability card, selected duration, floor-based max, preview confined to range, Trim Video + Top Up options verified'
+    );
+
+    const serverSrc59 = fs56.readFileSync(path56.resolve(process.cwd(), 'server.ts'), 'utf8');
+    const tplSrc59 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
+    assert(
+      fsModal59.includes('isCreateOwn ? likenessConsentAccepted === true : undefined') &&
+        !fsModal59.includes('likenessConsentAccepted: true,') &&
+        fsModal59.includes('isCreateOwn && !likenessConsentAccepted') &&
+        serverSrc59.includes("app.post('/api/auth/likeness-permission', requireAuth") &&
+        serverSrc59.includes("req.body?.accepted !== true") &&
+        serverSrc59.includes('const isPresetSceneRequest = Boolean(sceneId) && !sourceVideoBase64;') &&
+        serverSrc59.includes("code: 'LIKENESS_CONSENT_REQUIRED'") &&
+        serverSrc59.includes("source: faceSwapLikenessBasis") &&
+        serverSrc59.includes("source: likenessBasis || 'per_request'") &&
+        tplSrc59.includes('requiresLikenessConsent'),
+      '59.3 Create Own sends real checkbox value; Create Own never uses stored permission; server gates + audit source preserved'
     );
   } finally {
     console.log = origLog58;

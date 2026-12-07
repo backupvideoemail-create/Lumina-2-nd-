@@ -39,6 +39,8 @@ import {
   containsHindiOrHinglish
 } from '../services/validation/customOptionsHelper';
 import { useApp } from '../context/AppContext';
+import { useLikenessPermission } from '../hooks/useLikenessPermission';
+import { LikenessPermissionDialog } from './LikenessPermissionDialog';
 import { isVideoMedia } from '../utils/mediaUtils';
 import {
   calculateAuthoritativeTemplateCost,
@@ -121,8 +123,6 @@ export const TemplateDetailModal: React.FC = () => {
   const videoPlayerRef = useRef<HTMLVideoElement>(null);
   const [faceRefPhotos, setFaceRefPhotos] = useState<string[]>([]);
   const faceSwapMultiInputRef = useRef<HTMLInputElement>(null);
-  const consentSectionRef = useRef<HTMLDivElement>(null);
-  const [highlightConsent, setHighlightConsent] = useState<boolean>(false);
 
   const [networkProfile, setNetworkProfile] = useState(() => getNetworkPlaybackProfile());
   useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
@@ -175,8 +175,7 @@ export const TemplateDetailModal: React.FC = () => {
     setCopiedError(false);
     setFaceRefPhotos([]);
     setShowAdvancedSettings(false);
-    setLikenessConsentAccepted(false);
-    setHighlightConsent(false);
+    setShowPermissionDialog(false);
     setTutorialModalOpen(false);
     setUploadedSlotVideoDuration(null);
     setPriceConfirmation(null);
@@ -557,7 +556,7 @@ export const TemplateDetailModal: React.FC = () => {
   const [uploadedSlotVideoDuration, setUploadedSlotVideoDuration] = useState<number | null>(null);
   const [longVideoPreference, setLongVideoPreference] = useState<'auto_multipart' | 'single_continuous'>('auto_multipart');
   const [showAdvancedSettings, setShowAdvancedSettings] = useState<boolean>(false);
-  const [likenessConsentAccepted, setLikenessConsentAccepted] = useState<boolean>(false);
+  const [showPermissionDialog, setShowPermissionDialog] = useState<boolean>(false);
   const [tutorialModalOpen, setTutorialModalOpen] = useState<boolean>(false);
   const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | null>(null);
   const [priceConfirmation, setPriceConfirmation] = useState<{
@@ -955,18 +954,12 @@ export const TemplateDetailModal: React.FC = () => {
     openFaceSwapModal('upload', null);
   };
 
-  const handleReviewPermissions = () => {
-    setShowAdvancedSettings(true);
-    setHighlightConsent(true);
-    setTimeout(() => {
-      consentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 80);
-    setTimeout(() => setHighlightConsent(false), 2600);
-  };
-
   const requiresLikenessConsent = Boolean(tpl.isFaceSwap || isHiggsfieldMotionTemplate);
+  // Templates never show a per-generation checkbox. Permission is a one-time, server-recorded
+  // acknowledgement (see /api/auth/likeness-permission); the server still validates + audits it.
+  const likenessPerm = useLikenessPermission(requiresLikenessConsent);
 
-  const handleGenerateClick = async (confirmOverride?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string }) => {
+  const handleGenerateClick = async (confirmOverride?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string; skipPermissionCheck?: boolean }) => {
     if (isSinglePersonFaceSwap) {
       if (faceRefPhotos.length < 1 || faceRefPhotos.length > 8) {
         setUploadError('Please upload 1 to 8 clear face photos of the same person (4–5 photos recommended).');
@@ -981,8 +974,8 @@ export const TemplateDetailModal: React.FC = () => {
       return;
     }
 
-    if (requiresLikenessConsent && !likenessConsentAccepted) {
-      setUploadError('कृपया जारी रखने से पहले Likeness Consent चेकबॉक्स की पुष्टि करें (Confirm likeness consent above).');
+    if (requiresLikenessConsent && likenessPerm.accepted !== true && !confirmOverride?.skipPermissionCheck) {
+      setShowPermissionDialog(true);
       return;
     }
 
@@ -1071,7 +1064,8 @@ export const TemplateDetailModal: React.FC = () => {
       endSeconds: isHiggsfieldMotionTemplate ? safeEnd : undefined,
       longVideoPreference: isHiggsfieldMotionTemplate ? effectiveLongPref : undefined,
       confirmedCreditCost: confirmOverride?.confirmedCreditCost ?? (isVerifiedAdminUser ? 0 : liveCreditCost),
-      likenessConsentAccepted: requiresLikenessConsent ? true : undefined,
+      // No hardcoded consent: the server verifies the stored one-time permission for templates.
+      likenessConsentAccepted: undefined,
       idempotencyKey: activeIdemKey,
       model: tpl.model,
       wardrobeSource,
@@ -1116,7 +1110,7 @@ export const TemplateDetailModal: React.FC = () => {
             resolution: selectedResolution === '720p' ? '720p' : '480p',
             longVideoPreference: effectiveLongPref,
             confirmedCreditCost: confirmOverride?.confirmedCreditCost ?? (isVerifiedAdminUser ? 0 : liveCreditCost),
-            likenessConsentAccepted: true,
+            likenessConsentAccepted: undefined,
             idempotencyKey: activeIdemKey,
             faceReferenceBase64List: faceRefPhotos,
             customInstructions: finalPrompt ? finalPrompt.slice(0, 300) : undefined,
@@ -2429,35 +2423,6 @@ export const TemplateDetailModal: React.FC = () => {
                   );
                 })()}
 
-                {/* Required Consent Checkbox inside Advanced Settings */}
-                {requiresLikenessConsent && (
-                  <div
-                    ref={consentSectionRef}
-                    className={`p-3 rounded-xl bg-[#12151D] border transition-all ${
-                      highlightConsent
-                        ? 'border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
-                        : 'border-[#282C37]'
-                    }`}
-                  >
-                    <label className="flex items-start gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={likenessConsentAccepted}
-                        onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
-                      />
-                      <div className="space-y-0.5 text-xs">
-                        <span className="font-bold text-white flex items-center gap-1.5">
-                          <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
-                          <span>Required Consent *</span>
-                        </span>
-                        <p className="text-[11px] text-stone-300 leading-relaxed">
-                          I confirm I own or have explicit permission for all uploaded photos and likenesses.
-                        </p>
-                      </div>
-                    </label>
-                  </div>
-                )}
               </div>
             )}
 
@@ -2624,7 +2589,6 @@ export const TemplateDetailModal: React.FC = () => {
               !isCustomerPaused &&
               !isTemplateBlockedForCustomer &&
               isReadyForSubmit &&
-              (!requiresLikenessConsent || likenessConsentAccepted) &&
               !isQuotePending &&
               liveCreditCost > 0;
             return (
@@ -2636,7 +2600,6 @@ export const TemplateDetailModal: React.FC = () => {
                     isCustomerPaused ||
                     isTemplateBlockedForCustomer ||
                     !isReadyForSubmit ||
-                    (requiresLikenessConsent && !likenessConsentAccepted) ||
                     isQuotePending ||
                     liveCreditCost <= 0
                   }
@@ -2664,14 +2627,10 @@ export const TemplateDetailModal: React.FC = () => {
                             : isSinglePersonFaceSwap
                             ? (!isReadyForSubmit
                                 ? 'Add Face Photos (4–5 Recommended)'
-                                : requiresLikenessConsent && !likenessConsentAccepted
-                                ? 'Confirm Consent to Generate'
                                 : 'Swap Face Now')
                             : tpl.isFaceSwap
                             ? (!isAllInputsReady
                                 ? 'Upload Couple Photos to Continue'
-                                : requiresLikenessConsent && !likenessConsentAccepted
-                                ? 'Confirm Consent to Generate'
                                 : 'Swap Face Now')
                             : isAllInputsReady
                             ? (isVideo ? 'Create Video Now' : 'Create Photo Now')
@@ -2705,24 +2664,27 @@ export const TemplateDetailModal: React.FC = () => {
                 ? 'Evaluation model reserved for Studio testing.'
                 : isQuotePending || liveCreditCost <= 0
                 ? 'This template is temporarily unavailable right now.'
-                : requiresLikenessConsent && !likenessConsentAccepted
-                ? 'Consent required in Advanced Settings before generating.'
                 : !hasCredits
                 ? `Requires ${liveCreditCost} credits (Balance: ${userBalance})`
                 : '100% credit refund if generation fails'}
             </span>
-            {requiresLikenessConsent && !likenessConsentAccepted && (
-              <button
-                type="button"
-                onClick={handleReviewPermissions}
-                className="text-[11px] font-bold text-[#f5d77f] hover:text-amber-200 underline underline-offset-2 cursor-pointer"
-              >
-                Review Permissions
-              </button>
-            )}
           </div>
         </div>
       </footer>
+
+      <LikenessPermissionDialog
+        open={showPermissionDialog}
+        saving={likenessPerm.saving}
+        error={likenessPerm.error}
+        onCancel={() => setShowPermissionDialog(false)}
+        onConfirm={async () => {
+          const ok = await likenessPerm.accept();
+          if (ok) {
+            setShowPermissionDialog(false);
+            handleGenerateClick({ skipPermissionCheck: true });
+          }
+        }}
+      />
 
       {/* 409 Price Increase Confirmation Modal */}
       {priceConfirmation && (

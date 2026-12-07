@@ -28,6 +28,8 @@ import {
 } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { computeMultiPartSegments } from '../services/pricing/pricingService';
+import { useLikenessPermission } from '../hooks/useLikenessPermission';
+import { LikenessPermissionDialog } from './LikenessPermissionDialog';
 import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 import { FaceSwapHelpModal, TutorialPlayerModal, HowItWorksControls } from './FaceSwapHelpModal';
 import {
@@ -137,10 +139,17 @@ export const FaceSwapModal: React.FC = () => {
   const videoInputRef = useRef<HTMLInputElement>(null);
   const imagesInputRef = useRef<HTMLInputElement>(null);
   const consentSectionRef = useRef<HTMLDivElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [highlightConsent, setHighlightConsent] = useState<boolean>(false);
+  const [showPermissionDialog, setShowPermissionDialog] = useState<boolean>(false);
+  const [pendingSubmitOpts, setPendingSubmitOpts] = useState<{ confirmedCreditCost?: number; reuseIdempotencyKey?: string }>({});
+
+  // Create Own (customer-uploaded video) = explicit checkbox next to Generate.
+  // Template / preset scene = one-time server-recorded permission (no per-generation checkbox).
+  const isCreateOwn = videoSourceMode === 'upload';
+  const likenessPerm = useLikenessPermission(Boolean(faceSwapModalOpen) && !isCreateOwn);
 
   const handleReviewPermissions = () => {
-    setShowAdvancedSettings(true);
     setHighlightConsent(true);
     setTimeout(() => {
       consentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -212,6 +221,27 @@ export const FaceSwapModal: React.FC = () => {
   const isLongRange = selectedDuration > 15;
   const canUseSingleContinuous = selectedDuration <= 30;
   const multiPartSegments = isLongRange ? computeMultiPartSegments(safeStart, safeEnd) : [];
+
+  // Move the uploaded-video preview to the start of the selected part whenever the range changes.
+  useEffect(() => {
+    const v = previewVideoRef.current;
+    if (!v) return;
+    try {
+      if (v.currentTime < safeStart || v.currentTime > safeEnd) v.currentTime = safeStart;
+    } catch {
+      /* metadata not ready yet */
+    }
+  }, [safeStart, safeEnd]);
+
+  const hasSourceForRange = Boolean(videoSourceMode === 'upload' ? sourceVideoBase64 : activeScene || selectedPresetVideo);
+  const maxSelectableSeconds = clipTotalDuration;
+  const formatClock = (t: number) => `${Math.floor(t / 60)}:${String(Math.round(t) % 60).padStart(2, '0')}`;
+  const setSelectedLength = (len: number) => {
+    const nextLen = Math.max(4, Math.min(maxSelectableSeconds, Math.round(len)));
+    const nextStart = Math.min(safeStart, Math.max(0, maxSelectableSeconds - nextLen));
+    setStartSeconds(nextStart);
+    setEndSeconds(nextStart + nextLen);
+  };
 
   // Dynamic server cost calculation whenever selection or resolution changes
   useEffect(() => {
@@ -329,7 +359,8 @@ export const FaceSwapModal: React.FC = () => {
         setDetectedVideoDuration(null);
         return;
       }
-      const roundedTotal = Math.max(4, Math.ceil(dur));
+      // Floor (never round UP) so the selectable range can never exceed the real video length.
+      const roundedTotal = Math.max(4, Math.floor(dur + 0.05));
       setDetectedVideoDuration(roundedTotal);
       // Keep default selection strictly at 7s (or full clip if 4-6s); NEVER silently expand to full clip!
       setStartSeconds(0);
@@ -436,7 +467,7 @@ export const FaceSwapModal: React.FC = () => {
     setSelectedTemplate(targetTemplate);
   };
 
-  const submitGenerationRequest = async (opts?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string }) => {
+  const submitGenerationRequest = async (opts?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string; skipPermissionCheck?: boolean }) => {
     setErrorMessage(null);
     const videoUrl = videoSourceMode === 'upload' ? sourceVideoBase64 : selectedPresetVideo;
     if (!videoUrl) {
@@ -447,8 +478,15 @@ export const FaceSwapModal: React.FC = () => {
       setErrorMessage('Please upload at least 1 face reference image (4–5 photos recommended).');
       return;
     }
-    if (!likenessConsentAccepted) {
-      setErrorMessage('कृपया जारी रखने से पहले Likeness Consent की पुष्टि करें (Confirm rights/consent above).');
+    if (isCreateOwn && !likenessConsentAccepted) {
+      setErrorMessage('Please tick the permission box above the Generate button before continuing.');
+      handleReviewPermissions();
+      return;
+    }
+    if (!isCreateOwn && likenessPerm.accepted !== true && !opts?.skipPermissionCheck) {
+      // One-time permission is recorded server-side; ask once, then continue automatically.
+      setPendingSubmitOpts(opts || {});
+      setShowPermissionDialog(true);
       return;
     }
     if (!hasCredits && !opts?.confirmedCreditCost) {
@@ -482,7 +520,8 @@ export const FaceSwapModal: React.FC = () => {
           ? 'single_continuous'
           : 'auto_multipart',
       confirmedCreditCost: opts?.confirmedCreditCost ?? calculatedCredits,
-      likenessConsentAccepted: true,
+      // Create Own sends the customer's real checkbox value. Preset scenes rely on the server-recorded one-time permission.
+      likenessConsentAccepted: isCreateOwn ? likenessConsentAccepted === true : undefined,
       idempotencyKey: activeIdemKey,
       faceReferenceBase64List: referenceImages,
       selectedCustomOptionIds:
@@ -530,8 +569,8 @@ export const FaceSwapModal: React.FC = () => {
     ? 'Upload source MP4/MOV video (max 25MB) or pick a preset'
     : referenceImages.length === 0
     ? 'Upload at least 1 face reference photo (4–5 recommended)'
-    : !likenessConsentAccepted
-    ? 'Confirm likeness & media usage consent checkbox above'
+    : isCreateOwn && !likenessConsentAccepted
+    ? 'Tick the permission box above to continue'
     : !hasCredits
     ? `Need ${calculatedCredits} credits (Balance: ${userBalance})`
     : null;
@@ -539,7 +578,7 @@ export const FaceSwapModal: React.FC = () => {
   const isReadyToGenerate =
     hasSourceVideo &&
     referenceImages.length >= 1 &&
-    likenessConsentAccepted &&
+    (!isCreateOwn || likenessConsentAccepted) &&
     hasCredits &&
     !isCalculating &&
     !fxUnavailableMessage &&
@@ -583,7 +622,7 @@ export const FaceSwapModal: React.FC = () => {
                 : 'Face & Character Swap'}
             </span>
             <span className="text-[10px] text-amber-200/90 font-mono font-bold">
-              {selectedResolution} · {selectedDuration}s ({safeStart}s→{safeEnd}s)
+              {hasSourceForRange ? `${selectedResolution} · ${selectedDuration}s selected` : `${selectedResolution} · 4s–15s+`}
               {quotePartCount > 1 ? ` · ${quotePartCount} Parts` : ''}
             </span>
           </div>
@@ -650,12 +689,28 @@ export const FaceSwapModal: React.FC = () => {
                   <VideoIcon className="w-8 h-8 text-stone-400 mx-auto mb-2" />
                   <p className="text-xs font-bold text-white">Tap to upload your video (MP4 / MOV)</p>
                   <p className="text-[10px] text-stone-400 mt-1">
-                    Max 25MB · MP4 or MOV only · Default 7s trim (Start/End editable in Advanced Settings)
+                    Max 25MB · MP4 or MOV only
                   </p>
                 </div>
               ) : (
                 <div className="relative rounded-2xl overflow-hidden bg-black aspect-video max-h-56 flex items-center justify-center border border-amber-500/40">
-                  <video src={sourceVideoBase64} controls playsInline className="w-full h-full object-contain" />
+                  <video
+                    ref={previewVideoRef}
+                    src={sourceVideoBase64}
+                    controls
+                    playsInline
+                    onLoadedMetadata={(e) => {
+                      try { e.currentTarget.currentTime = safeStart; } catch { /* ignore */ }
+                    }}
+                    onTimeUpdate={(e) => {
+                      const v = e.currentTarget;
+                      // Keep preview inside the exact selected part.
+                      if (v.currentTime >= safeEnd || v.currentTime < safeStart - 0.25) {
+                        try { v.currentTime = safeStart; } catch { /* ignore */ }
+                      }
+                    }}
+                    className="w-full h-full object-contain"
+                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -721,15 +776,65 @@ export const FaceSwapModal: React.FC = () => {
 
           {/* Selected Range Summary + Collapsible Advanced Settings */}
           <div className="p-3.5 rounded-2xl bg-black/40 border border-white/10 space-y-2.5 mt-3">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-stone-300 font-semibold flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-amber-400" />
-                <span>Selected Clip Range:</span>
-              </span>
-              <span className="font-mono font-bold text-amber-300 text-xs sm:text-sm">
-                {selectedDuration}s ({safeStart}s → {safeEnd}s) · {selectedResolution}
-              </span>
-            </div>
+            {!hasSourceForRange ? (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1" data-testid="duration-capability-card">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
+                  <Clock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Video length: 4s – 15s+ supported</span>
+                </div>
+                <p className="text-[10px] text-stone-300 leading-relaxed">
+                  Minimum 4s, default 7s. Longer videos are automatically split into parts of up to 15s and joined in order.
+                  Upload your video to pick the exact part — you can choose any length up to your video's real duration.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2" data-testid="selected-duration-panel">
+                <div className="flex items-end justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-stone-400 block">Selected Duration</span>
+                    <span className="text-2xl font-black text-amber-300 font-mono tabular-nums leading-none">{selectedDuration}s</span>
+                  </div>
+                  <div className="text-right text-[10px] text-stone-400 leading-snug">
+                    <span className="block font-mono text-stone-200">{formatClock(safeStart)} → {formatClock(safeEnd)}</span>
+                    <span className="block">of {formatClock(maxSelectableSeconds)} · {selectedResolution}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease duration"
+                    disabled={selectedDuration <= 4}
+                    onClick={() => setSelectedLength(selectedDuration - 1)}
+                    className="w-9 h-9 rounded-xl bg-white/5 border border-white/10 text-stone-100 font-black disabled:opacity-35 cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Selected duration"
+                    min={4}
+                    max={Math.max(4, maxSelectableSeconds)}
+                    step={1}
+                    value={selectedDuration}
+                    onChange={(e) => setSelectedLength(Number(e.target.value))}
+                    className="flex-1 accent-[#d4af37] cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase duration"
+                    disabled={selectedDuration >= maxSelectableSeconds}
+                    onClick={() => setSelectedLength(selectedDuration + 1)}
+                    className="w-9 h-9 rounded-xl bg-white/5 border border-white/10 text-stone-100 font-black disabled:opacity-35 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+                <p className="text-[10px] text-stone-400">
+                  {videoSourceMode === 'upload' ? 'Your video' : 'This scene'} is {maxSelectableSeconds}s — choose 4s to {maxSelectableSeconds}s.
+                  {videoSourceMode === 'upload' ? ' Preview plays only the selected part.' : ''}
+                </p>
+              </div>
+            )}
 
             {isLongRange && (
               <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-1">
@@ -951,12 +1056,9 @@ export const FaceSwapModal: React.FC = () => {
           >
             <span className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
-              <span>Options &amp; Permissions</span>
+              <span>Options</span>
             </span>
             <span className="flex items-center gap-2">
-              <span className={`text-[10px] font-bold ${likenessConsentAccepted ? 'text-emerald-400' : 'text-amber-300'}`}>
-                {likenessConsentAccepted ? 'Consent Confirmed' : 'Consent Required'}
-              </span>
               {showAdvancedSettings ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
             </span>
           </button>
@@ -1041,32 +1143,6 @@ export const FaceSwapModal: React.FC = () => {
                 )}
               </div>
 
-              <div
-                ref={consentSectionRef}
-                className={`p-3.5 rounded-2xl bg-[#12151D] border transition-all ${
-                  highlightConsent
-                    ? 'border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
-                    : 'border-[#282C37]'
-                }`}
-              >
-                <label className="flex items-start gap-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={likenessConsentAccepted}
-                    onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
-                  />
-                  <div className="space-y-0.5 text-xs">
-                    <span className="font-bold text-white flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#d4af37]" />
-                      <span>Required Consent *</span>
-                    </span>
-                    <p className="text-[11px] text-stone-300 leading-relaxed">
-                      I confirm I own or have explicit permission for all uploaded face photos and video.
-                    </p>
-                  </div>
-                </label>
-              </div>
             </div>
           )}
         </section>
@@ -1127,30 +1203,48 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           </div>
 
-          {!hasCredits && (
-            <div className="pt-2 flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (hasActivePlan) {
-                    setTopUpModalOpen(true);
-                  } else {
-                    setPlansModalOpen(true);
-                  }
-                }}
-                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-black text-xs font-black flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
-              >
-                <span>
-                  {hasActivePlan
-                    ? 'Buy More Credits (Top-Up)'
-                    : introOfferState === 'pending_reconciliation'
+          {!hasCredits && calculatedCredits > 0 && (
+            <div className="pt-2 space-y-2" data-testid="credit-shortfall-options">
+              <p className="text-[11px] text-amber-200 leading-relaxed">
+                {selectedDuration}s needs {calculatedCredits} credits; you have {userBalance}. Shorten the video or add credits.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={selectedDuration <= 4}
+                  onClick={() => {
+                    setShowAdvancedSettings(true);
+                    // Shorter selection is the quickest fix; quote and billable parts update automatically.
+                    if (selectedDuration > 4) setSelectedLength(Math.max(4, Math.min(selectedDuration - 1, 15)));
+                  }}
+                  className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-stone-100 text-xs font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Trim Video
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasActivePlan) {
+                      setTopUpModalOpen(true);
+                    } else {
+                      setPlansModalOpen(true);
+                    }
+                  }}
+                  className="py-2 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-black text-xs font-black flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <span>Top Up Credits</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {!hasActivePlan && (
+                <p className="text-[10px] text-stone-400">
+                  {introOfferState === 'pending_reconciliation'
                     ? 'Verify Pending ₹1 Payment'
                     : isIntroEligible
                     ? 'Unlock Credits · ₹1 Intro Offer'
                     : 'Unlock Credits · View Plans'}
-                </span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+                </p>
+              )}
             </div>
           )}
         </section>
@@ -1214,6 +1308,29 @@ export const FaceSwapModal: React.FC = () => {
       {/* Sticky Bottom Generate Button (Static subtle gold border when disabled) */}
       <footer className="sticky bottom-0 inset-x-0 z-40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
         <div className="max-w-md mx-auto space-y-2">
+          {isCreateOwn && (
+            <div
+              ref={consentSectionRef}
+              className={`rounded-xl px-3 py-2 bg-[#12151D] border transition-all ${
+                highlightConsent
+                  ? 'border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
+                  : 'border-[#282C37]'
+              }`}
+            >
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="create-own-consent"
+                  checked={likenessConsentAccepted}
+                  onChange={(e) => setLikenessConsentAccepted(e.target.checked)}
+                  className="w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
+                />
+                <span className="text-[11px] text-stone-200 leading-snug">
+                  I have permission to use these photos and video.
+                </span>
+              </label>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => submitGenerationRequest()}
@@ -1257,15 +1374,6 @@ export const FaceSwapModal: React.FC = () => {
                 ? missingInputsHint
                 : '100% automatic credit refund if generation fails.'}
             </span>
-            {!likenessConsentAccepted && (
-              <button
-                type="button"
-                onClick={handleReviewPermissions}
-                className="text-[11px] font-bold text-[#f5d77f] hover:text-amber-200 underline underline-offset-2 cursor-pointer"
-              >
-                Review Permissions
-              </button>
-            )}
           </div>
         </div>
       </footer>
@@ -1312,6 +1420,21 @@ export const FaceSwapModal: React.FC = () => {
           </div>
         </div>
       )}
+
+      <LikenessPermissionDialog
+        open={showPermissionDialog}
+        saving={likenessPerm.saving}
+        error={likenessPerm.error}
+        onCancel={() => setShowPermissionDialog(false)}
+        onConfirm={async () => {
+          const ok = await likenessPerm.accept();
+          if (ok) {
+            setShowPermissionDialog(false);
+            // Server now holds the permission record; continue the original request.
+            submitGenerationRequest({ ...pendingSubmitOpts, skipPermissionCheck: true });
+          }
+        }}
+      />
 
       <FaceSwapHelpModal
         isOpen={faceSwapHelpOpen}
