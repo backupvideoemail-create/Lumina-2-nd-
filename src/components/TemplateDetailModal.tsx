@@ -634,6 +634,10 @@ export const TemplateDetailModal: React.FC = () => {
     }
   }, [selectedTemplate?.id]);
 
+  // Hook MUST stay above the early return (rules of hooks). Looks up the one-time server-recorded
+  // likeness permission whenever a template is open; fail-closed if the lookup fails.
+  const likenessPerm = useLikenessPermission(Boolean(selectedTemplate));
+
   // ALL HOOKS FINISHED: Early return if modal is closed
   if (!selectedTemplate) return null;
 
@@ -955,9 +959,7 @@ export const TemplateDetailModal: React.FC = () => {
   };
 
   const requiresLikenessConsent = Boolean(tpl.isFaceSwap || isHiggsfieldMotionTemplate);
-  // Templates never show a per-generation checkbox. Permission is a one-time, server-recorded
-  // acknowledgement (see /api/auth/likeness-permission); the server still validates + audits it.
-  const likenessPerm = useLikenessPermission(requiresLikenessConsent);
+  // Templates never show a per-generation checkbox; permission is the one-time server-recorded acknowledgement.
 
   const handleGenerateClick = async (confirmOverride?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string; skipPermissionCheck?: boolean }) => {
     if (isSinglePersonFaceSwap) {
