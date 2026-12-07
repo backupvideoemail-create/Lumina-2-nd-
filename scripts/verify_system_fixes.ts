@@ -6955,6 +6955,15 @@ async function runSystemVerification() {
       '59.2 Capability card, selected duration, floor-based max, preview confined to range, Trim Video + Top Up options verified'
     );
 
+    const tplHookSrc59 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
+    const hookIdx59 = tplHookSrc59.indexOf('useLikenessPermission(');
+    const earlyReturnIdx59 = tplHookSrc59.indexOf('if (!selectedTemplate) return null;');
+    assert(
+      hookIdx59 > 0 && earlyReturnIdx59 > 0 && hookIdx59 < earlyReturnIdx59 &&
+        tplHookSrc59.split('useLikenessPermission(').length === 2,
+      '59.0 useLikenessPermission hook is called before the early return in TemplateDetailModal (rules of hooks)'
+    );
+
     const serverSrc59 = fs56.readFileSync(path56.resolve(process.cwd(), 'server.ts'), 'utf8');
     const tplSrc59 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
     assert(
