@@ -1117,9 +1117,9 @@ export const DEFAULT_TUTORIAL_GUIDES: TutorialGuidesByPlacement = {
     titleHi: 'Sing / Lip-Sync with My Audio कैसे उपयोग करें',
     titleEn: 'How Sing / Lip-Sync with My Audio Works',
     guideTextHi:
-      '1) अपनी साफ फ्रंट पोर्ट्रेट फोटो चुनें या नया Avatar बनाएँ।\n2) अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक चुनें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।\n3) फोटो और आपका ऑडियो सीधे InfiniteTalk Fast पाइपलाइन पर लिप-सिंक के लिए उपयोग किए जाते हैं।\n4) लागत लाइव इनपुट Quote के आधार पर दिखेगी और विफल होने पर 100% क्रेडिट स्वतः वापस होंगे।',
+      '1) अपनी साफ फ्रंट पोर्ट्रेट फोटो चुनें या नया Avatar बनाएँ।\n2) अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक चुनें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।\n3) फोटो और आपका ऑडियो सीधे InfiniteTalk Fast पाइपलाइन पर लिप-सिंक के लिए उपयोग किए जाते हैं।\n4) लाइव मोड में लागत इनपुट Quote के आधार पर दिखेगी (अभी Avatar जनरेशन और क्रेडिट/रिफंड बैकएंड सक्रिय नहीं है — यह केवल UI प्रीव्यू है)।',
     guideTextEn:
-      '1) Select your clear portrait photo or create a new Avatar profile.\n2) Upload your song, speech recording, or audio track — no extra TTS or voice-cloning step is needed.\n3) Your portrait and audio are sent directly for lip-sync animation.\n4) Exact credits come from live input quotes, with 100% automatic credit refund on failure.'
+      '1) Select your clear portrait photo or create a new Avatar profile.\n2) Upload your song, speech recording, or audio track — no extra TTS or voice-cloning step is needed.\n3) Your portrait and audio are sent directly for lip-sync animation.\n4) When live generation is enabled, credits will come from live input quotes (live Avatar billing and refund handling are not connected in this preview shell).'
   },
   ai_avatar_speak_script: {
     placement: 'ai_avatar_speak_script',

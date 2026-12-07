@@ -1,10 +1,75 @@
-import React, { Suspense, lazy, useState, useEffect } from 'react';
+import React, { Component, ErrorInfo, ReactNode, Suspense, lazy, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, RotateCw } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { HomeView } from './views/HomeView';
 import { BottomNav } from './components/BottomNav';
 import { FaceSwapHelpModal } from './components/FaceSwapHelpModal';
+
+interface LazyBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class LazyViewErrorBoundary extends Component<{ children: ReactNode }, LazyBoundaryState> {
+  state: LazyBoundaryState = { hasError: false, errorMessage: '' };
+
+  static getDerivedStateFromError(error: Error): LazyBoundaryState {
+    return { hasError: true, errorMessage: error?.message || 'View failed to render' };
+  }
+
+  componentDidCatch(error: Error, _info: ErrorInfo) {
+    const msg = error?.message || '';
+    const isStaleBundleError =
+      msg.includes("reading 'useState'") ||
+      msg.includes("reading 'useEffect'") ||
+      msg.includes('Invalid hook call') ||
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed');
+
+    if (isStaleBundleError && typeof window !== 'undefined') {
+      try {
+        const key = 'ai_prime_chunk_reload_at';
+        const lastReload = Number(window.sessionStorage.getItem(key) || '0');
+        if (!lastReload || Date.now() - lastReload > 15000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // Fallback to manual reload button below
+      }
+    }
+    console.error('[App] View render error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center">
+            <ShieldAlert className="w-7 h-7 text-amber-300" />
+          </div>
+          <div className="space-y-1 max-w-sm">
+            <h3 className="text-base font-bold text-white">App Updated — Refresh Needed</h3>
+            <p className="text-xs text-stone-400">
+              A newer studio bundle is active. Tap reload to refresh cleanly.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2.5 rounded-xl gold-button text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <RotateCw className="w-4 h-4" />
+            <span>Reload Studio</span>
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const TemplatesView = lazy(() =>
   import('./views/TemplatesView').then((m) => ({ default: m.TemplatesView }))
@@ -162,106 +227,110 @@ const AppContent: React.FC = () => {
       </AnimatePresence>
       {/* Active Tab Screen with Smooth Transition */}
       <main className="flex-1 w-full">
-        <Suspense fallback={null}>
-          <AnimatePresence mode="wait">
-            {activeTab === 'home' && (
-              <motion.div
-                key="home"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <HomeView />
-              </motion.div>
-            )}
+        <LazyViewErrorBoundary>
+          <Suspense fallback={null}>
+            <AnimatePresence mode="wait">
+              {activeTab === 'home' && (
+                <motion.div
+                  key="home"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <HomeView />
+                </motion.div>
+              )}
 
-            {activeTab === 'templates' && (
-              <motion.div
-                key="templates"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <TemplatesView />
-              </motion.div>
-            )}
+              {activeTab === 'templates' && (
+                <motion.div
+                  key="templates"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <TemplatesView />
+                </motion.div>
+              )}
 
-            {activeTab === 'studio' && (
-              <motion.div
-                key="studio"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <StudioView />
-              </motion.div>
-            )}
+              {activeTab === 'studio' && (
+                <motion.div
+                  key="studio"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <StudioView />
+                </motion.div>
+              )}
 
-            {activeTab === 'creations' && (
-              <motion.div
-                key="creations"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <CreationsView />
-              </motion.div>
-            )}
+              {activeTab === 'creations' && (
+                <motion.div
+                  key="creations"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <CreationsView />
+                </motion.div>
+              )}
 
-            {activeTab === 'profile' && (
-              <motion.div
-                key="profile"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <ProfileView />
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </Suspense>
+              {activeTab === 'profile' && (
+                <motion.div
+                  key="profile"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <ProfileView />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </Suspense>
+        </LazyViewErrorBoundary>
       </main>
 
       {/* Floating Bottom Navigation Bar */}
       <BottomNav />
 
       {/* Lazy-Loaded Side Drawer, Overlay Modals & Admin Tools */}
-      <Suspense fallback={null}>
-        <Drawer />
-        <TemplateDetailModal />
-        <InsufficientCreditsModal />
-        <GenerationViewerModal />
-        <PlansModal />
-        <TopUpModal />
-        <TransactionLedgerModal />
-        <SupportModal />
-        <FeedbackModal />
-        <LegalModal />
-        <ReportModal />
-        <AuthModal />
-        <FaceSwapModal />
-        {faceSwapHelpOpen && !faceSwapModalOpen && (
-          <FaceSwapHelpModal
-            isOpen={faceSwapHelpOpen && !faceSwapModalOpen}
-            placement={faceSwapHelpPlacement}
-            onClose={() => setFaceSwapHelpOpen(false)}
-          />
-        )}
-        {templateManagerOpen && (
-          <TemplateManagerModal isOpen={templateManagerOpen} onClose={() => setTemplateManagerOpen(false)} />
-        )}
-        {diagnosticsModalOpen && (
-          <DiagnosticsModal isOpen={diagnosticsModalOpen} onClose={() => setDiagnosticsModalOpen(false)} />
-        )}
-        {adminDashboardOpen && (
-          <AdminDashboardModal isOpen={adminDashboardOpen} onClose={() => setAdminDashboardOpen(false)} />
-        )}
-      </Suspense>
+      <LazyViewErrorBoundary>
+        <Suspense fallback={null}>
+          <Drawer />
+          <TemplateDetailModal />
+          <InsufficientCreditsModal />
+          <GenerationViewerModal />
+          <PlansModal />
+          <TopUpModal />
+          <TransactionLedgerModal />
+          <SupportModal />
+          <FeedbackModal />
+          <LegalModal />
+          <ReportModal />
+          <AuthModal />
+          <FaceSwapModal />
+          {faceSwapHelpOpen && !faceSwapModalOpen && (
+            <FaceSwapHelpModal
+              isOpen={faceSwapHelpOpen && !faceSwapModalOpen}
+              placement={faceSwapHelpPlacement}
+              onClose={() => setFaceSwapHelpOpen(false)}
+            />
+          )}
+          {templateManagerOpen && (
+            <TemplateManagerModal isOpen={templateManagerOpen} onClose={() => setTemplateManagerOpen(false)} />
+          )}
+          {diagnosticsModalOpen && (
+            <DiagnosticsModal isOpen={diagnosticsModalOpen} onClose={() => setDiagnosticsModalOpen(false)} />
+          )}
+          {adminDashboardOpen && (
+            <AdminDashboardModal isOpen={adminDashboardOpen} onClose={() => setAdminDashboardOpen(false)} />
+          )}
+        </Suspense>
+      </LazyViewErrorBoundary>
     </div>
   );
 };

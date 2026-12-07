@@ -165,12 +165,12 @@ const PLACEMENT_GUIDE_COPY: Record<TutorialPlacementId, PlacementGuideCopy> = {
     stepsHi: [
       'अपने अवतार की साफ पोर्ट्रेट फोटो चुनें (अच्छी रोशनी और सीधा चेहरा)।',
       'अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक अपलोड करें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।',
-      'लागत लाइव इनपुट Quote के अनुसार दिखेगी और जनरेशन असफल होने पर 100% क्रेडिट स्वतः वापस होंगे।'
+      'लाइव मोड में लागत इनपुट Quote के आधार पर तय होगी (अभी Avatar जनरेशन और क्रेडिट/रिफंड बैकएंड सक्रिय नहीं है — यह केवल UI प्रीव्यू है)।'
     ],
     stepsEn: [
       'Select a clear portrait photo facing the camera with even lighting.',
       'Upload your song, dialogue, or recorded audio track — no extra TTS or voice cloning call is required.',
-      'Exact credits are determined from live input quotes, with 100% automatic refund if generation fails.'
+      'When live generation is enabled, credits will come from live input quotes (this preview shell does not deduct or auto-refund credits yet).'
     ]
   },
   ai_avatar_speak_script: {

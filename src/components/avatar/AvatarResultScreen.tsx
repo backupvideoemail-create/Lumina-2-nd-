@@ -198,11 +198,11 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                 </div>
                 <h2 className="text-lg font-extrabold text-white">Generation Failed</h2>
                 <p className="text-xs text-stone-300">
-                  {result.errorMessage || 'Simulated failure preview. In live mode, 100% of deducted credits are automatically refunded.'}
+                  {result.errorMessage || 'Simulated failure preview (Batch 1 UI shell only; live generation and credit billing/refund logic are not connected yet).'}
                 </p>
                 <div className="p-3 rounded-xl bg-black/70 border border-emerald-500/40 text-xs text-emerald-300 inline-flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>0 credits lost · Automatic refund protected</span>
+                  <span>UI preview mode · No credits charged</span>
                 </div>
               </div>
             )}
