@@ -237,6 +237,8 @@ export interface UserProfile {
   role: 'user' | 'creator' | 'vip' | 'admin';
   createdAt: string;
   generationCount: number;
+  /** One-time, server-recorded likeness permission acknowledgement (used by Template/preset FaceSwap). */
+  likenessPermission?: { version: string; acceptedAt: string };
 }
 
 export interface CreditGrant {
@@ -394,6 +396,7 @@ export interface Generation {
     acceptedAt: string;
     version: string;
     userId?: string;
+    source?: 'per_request' | 'stored_permission';
   };
   isIterativeEdit?: boolean;
   customPrompt?: string;

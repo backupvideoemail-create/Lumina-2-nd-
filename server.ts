@@ -1785,6 +1785,52 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 // Real Account Deletion & Mandate Cancellation
+// ---- Likeness permission (one-time, server-recorded) ----------------------------------------
+// Template / preset-scene FaceSwap no longer shows a per-generation checkbox. Instead the customer
+// gives a one-time, authenticated permission acknowledgement that is stored on their own user
+// record (version + timestamp). The generation gates below still REQUIRE either an explicit
+// per-request confirmation or this stored acknowledgement. Create Own (customer-uploaded video)
+// always requires the explicit per-request confirmation.
+const LIKENESS_PERMISSION_VERSION = 'v1';
+
+async function getStoredLikenessPermission(userId: string): Promise<{ version: string; acceptedAt: string } | null> {
+  try {
+    const record = await prodDb.getUserAuthoritative(userId);
+    const perm = (record as any)?.likenessPermission;
+    if (perm && perm.version === LIKENESS_PERMISSION_VERSION && typeof perm.acceptedAt === 'string' && perm.acceptedAt) {
+      return { version: perm.version, acceptedAt: perm.acceptedAt };
+    }
+  } catch {
+    // fail closed: no stored permission when it cannot be verified
+  }
+  return null;
+}
+
+app.get('/api/auth/likeness-permission', requireAuth, async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const stored = await getStoredLikenessPermission(user.id);
+  return res.json({ accepted: Boolean(stored), version: LIKENESS_PERMISSION_VERSION, acceptedAt: stored?.acceptedAt || null });
+});
+
+app.post('/api/auth/likeness-permission', requireAuth, rateLimit(60000, 10), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  if (req.body?.accepted !== true) {
+    return res.status(400).json({ error: 'Explicit permission confirmation is required.', code: 'LIKENESS_PERMISSION_NOT_ACCEPTED' });
+  }
+  const existing = await getStoredLikenessPermission(user.id);
+  if (existing) {
+    return res.json({ accepted: true, version: existing.version, acceptedAt: existing.acceptedAt });
+  }
+  try {
+    const record = (await prodDb.getUserAuthoritative(user.id)) || user;
+    const acceptedAt = new Date().toISOString();
+    await prodDb.saveUser({ ...(record as UserProfile), likenessPermission: { version: LIKENESS_PERMISSION_VERSION, acceptedAt } } as UserProfile);
+    return res.json({ accepted: true, version: LIKENESS_PERMISSION_VERSION, acceptedAt });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Could not record permission. Please try again.', code: 'LIKENESS_PERMISSION_SAVE_FAILED' });
+  }
+});
+
 app.delete('/api/auth/account', requireAuth, async (req, res) => {
   const user = (req as any).user as UserProfile;
 
@@ -7954,6 +8000,20 @@ app.post('/api/feedback', requireAuth, rateLimit(60000, 5), async (req, res) => 
   }
 });
 
+// Read-only admin view of AI-generated content reports submitted via POST /api/reports (Google Play AI-content policy).
+app.get('/api/admin/reports', requireAdmin, async (_req, res) => {
+  try {
+    const items = await prodDb.getReportsAuthoritative(150);
+    return res.json({ success: true, reports: items });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    console.error('[Admin Reports Fetch Error]:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to load content reports.' });
+  }
+});
+
 app.get('/api/admin/feedback', requireAdmin, async (_req, res) => {
   try {
     const items = await prodDb.getCustomerFeedbackAuthoritative(150);
@@ -8364,7 +8424,11 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     (templateConfiguredProvider === 'higgsfield' || templateConfiguredAdapter === 'faceSwapAdapter' || template.isFaceSwap)
   );
 
-  if (isHiggsfieldVideoRequest && likenessConsentAccepted !== true) {
+  let likenessBasis: 'per_request' | 'stored_permission' | null = likenessConsentAccepted === true ? 'per_request' : null;
+  if (isHiggsfieldVideoRequest && !likenessBasis && (await getStoredLikenessPermission(user.id))) {
+    likenessBasis = 'stored_permission';
+  }
+  if (isHiggsfieldVideoRequest && !likenessBasis) {
     return res.status(400).json({
       error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
       code: 'LIKENESS_CONSENT_REQUIRED',
@@ -9097,10 +9161,11 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     endSeconds: activeMultiPartQuote ? activeMultiPartQuote.endSeconds : undefined,
     ...(isHiggsfieldVideoRequest ? {
       likenessConsent: {
-        accepted: likenessConsentAccepted === true,
+        accepted: Boolean(likenessBasis),
         acceptedAt: new Date().toISOString(),
         version: 'v1',
-        userId: user.id
+        userId: user.id,
+        source: likenessBasis || 'per_request'
       },
       submissionState: 'DISPATCHING' as const
     } : {}),
@@ -9809,7 +9874,14 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       ? rawIdempotencyKey.trim().slice(0, 128)
       : undefined;
 
-  if (likenessConsentAccepted !== true) {
+  // Create Own (customer-uploaded video) always needs the explicit per-request confirmation.
+  // Preset scenes may rely on the one-time stored permission recorded for this user.
+  const isPresetSceneRequest = Boolean(sceneId) && !sourceVideoBase64;
+  let faceSwapLikenessBasis: 'per_request' | 'stored_permission' | null = likenessConsentAccepted === true ? 'per_request' : null;
+  if (!faceSwapLikenessBasis && isPresetSceneRequest && (await getStoredLikenessPermission(user.id))) {
+    faceSwapLikenessBasis = 'stored_permission';
+  }
+  if (!faceSwapLikenessBasis) {
     return res.status(400).json({
       error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
       code: 'LIKENESS_CONSENT_REQUIRED',
@@ -10318,7 +10390,8 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
           accepted: true,
           acceptedAt: nowIso,
           version: 'v1',
-          userId: user.id
+          userId: user.id,
+          source: faceSwapLikenessBasis
         },
         createdAt: nowIso,
         isAiGenerated: true,

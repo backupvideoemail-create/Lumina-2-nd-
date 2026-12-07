@@ -358,6 +358,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const [customerFeedback, setCustomerFeedback] = useState<CustomerFeedback[]>([]);
   const [customerFeedbackLoading, setCustomerFeedbackLoading] = useState(false);
   const [customerFeedbackError, setCustomerFeedbackError] = useState<string | null>(null);
+  const [contentReports, setContentReports] = useState<Array<{ id: string; generationId: string; userId?: string; reason: string; timestamp: string }>>([]);
   const [markingFeedbackId, setMarkingFeedbackId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
@@ -626,6 +627,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const fetchCustomerFeedback = useCallback(async () => {
     setCustomerFeedbackLoading(true);
     try {
+      fetch('/api/admin/reports', { headers: getHeaders() })
+        .then((r) => r.json().catch(() => ({})))
+        .then((d) => { if (d?.success && Array.isArray(d.reports)) setContentReports(d.reports); })
+        .catch(() => {});
       const res = await fetch('/api/admin/feedback', { headers: getHeaders() });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.success) {
@@ -2651,6 +2656,26 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
                     <span>Refresh</span>
                   </button>
                 </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2" data-testid="admin-content-reports">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-white">AI Content Reports</span>
+                  <span className="font-mono text-amber-300">{contentReports.length} total</span>
+                </div>
+                {contentReports.length === 0 ? (
+                  <p className="text-[11px] text-stone-500">No content reports submitted.</p>
+                ) : (
+                  <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {contentReports.slice(0, 25).map((r) => (
+                      <li key={r.id} className="text-[11px] text-stone-300 border-t border-white/5 pt-1.5">
+                        <span className="font-mono text-stone-400">{new Date(r.timestamp).toLocaleString()}</span>
+                        <span className="block break-words">{r.reason}</span>
+                        <span className="block font-mono text-[10px] text-stone-500">gen: {r.generationId} · user: {r.userId || 'n/a'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
 
               {customerFeedbackError && (
