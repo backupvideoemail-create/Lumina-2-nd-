@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, Grid, Clapperboard, User } from 'lucide-react';
+import { Sparkles, Grid, Clapperboard, User, Layers } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const BottomNav: React.FC = () => {
-  const { activeTab, setActiveTab, user, triggerHighIntentAction } = useApp();
+  const { activeTab, setActiveTab, setStudioSubView, user, triggerHighIntentAction } = useApp();
   const [scrollingDown, setScrollingDown] = useState(false);
   const lastScrollY = useRef(0);
 
@@ -45,6 +45,11 @@ export const BottomNav: React.FC = () => {
       icon: Grid
     },
     {
+      id: 'studio' as const,
+      label: 'Studio',
+      icon: Layers
+    },
+    {
       id: 'creations' as const,
       label: 'Creations',
       icon: Clapperboard
@@ -69,7 +74,7 @@ export const BottomNav: React.FC = () => {
             paddingBottom: scrollingDown ? '6px' : '7px'
           }}
           transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-          className="pointer-events-auto relative flex items-center justify-between w-full max-w-[340px] px-2.5 rounded-full bg-[#121217]/75 backdrop-blur-2xl border border-white/15 shadow-[0_16px_36px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.18)]"
+          className="pointer-events-auto relative flex items-center justify-between w-full max-w-[390px] px-2 rounded-full bg-[#121217]/75 backdrop-blur-2xl border border-white/15 shadow-[0_16px_36px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.18)]"
           aria-label="iPhone Liquid Glass Floating Tab Bar"
         >
           {/* Subtle top edge liquid glass reflection highlight */}
@@ -90,9 +95,12 @@ export const BottomNav: React.FC = () => {
                     });
                     return;
                   }
+                  if (item.id === 'studio') {
+                    setStudioSubView('hub');
+                  }
                   setActiveTab(item.id);
                 }}
-                className="relative flex flex-col items-center justify-center flex-1 py-1 px-1 rounded-full transition-all focus:outline-none cursor-pointer"
+                className="relative flex flex-col items-center justify-center flex-1 min-h-[44px] py-1 px-0.5 rounded-full transition-all focus:outline-none cursor-pointer whitespace-nowrap"
               >
                 {/* Active Soft Gold Background Capsule */}
                 {isActive && (

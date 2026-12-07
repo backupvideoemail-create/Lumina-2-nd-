@@ -17,7 +17,8 @@ import {
   PendingIntroPaymentSummary,
   TutorialPlacementId,
   TutorialsByPlacement,
-  TutorialGuidesByPlacement
+  TutorialGuidesByPlacement,
+  AiAvatarGateState
 } from '../types';
 
 const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
@@ -155,8 +156,13 @@ export type PendingAction =
 
 interface AppContextType {
   // Navigation & Screens
-  activeTab: 'home' | 'templates' | 'creations' | 'profile';
-  setActiveTab: (tab: 'home' | 'templates' | 'creations' | 'profile') => void;
+  activeTab: 'home' | 'templates' | 'studio' | 'creations' | 'profile';
+  setActiveTab: (tab: 'home' | 'templates' | 'studio' | 'creations' | 'profile') => void;
+  studioSubView: 'hub' | 'avatar';
+  setStudioSubView: (view: 'hub' | 'avatar') => void;
+  avatarPreviewDemoMode: boolean;
+  setAvatarPreviewDemoMode: (demo: boolean) => void;
+  openAvatarStudio: (previewDemo?: boolean) => void;
 
   // Face Swap Video
   faceSwapScenes: FaceSwapScene[];
@@ -296,6 +302,8 @@ interface AppContextType {
   setAdminDashboardOpen: (open: boolean) => void;
   generationGate: { customerGenerationPaused: boolean; reason: string; updatedAt?: string };
   refreshGenerationGate: () => Promise<void>;
+  aiAvatarGate: AiAvatarGateState;
+  refreshAiAvatarGate: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -455,7 +463,14 @@ export async function safeParseJsonResponse<T = any>(
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeTab, setActiveTab] = useState<'home' | 'templates' | 'creations' | 'profile'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'templates' | 'studio' | 'creations' | 'profile'>('home');
+  const [studioSubView, setStudioSubView] = useState<'hub' | 'avatar'>('hub');
+  const [avatarPreviewDemoMode, setAvatarPreviewDemoMode] = useState<boolean>(false);
+  const openAvatarStudio = useCallback((previewDemo: boolean = false) => {
+    setAvatarPreviewDemoMode(previewDemo);
+    setStudioSubView('avatar');
+    setActiveTab('studio');
+  }, []);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [catalogueStatus, setCatalogueStatus] = useState<'loading' | 'ready' | 'empty' | 'offline_error'>('loading');
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
@@ -584,6 +599,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reason: string;
     updatedAt?: string;
   }>({ customerGenerationPaused: false, reason: '' });
+  const [aiAvatarGate, setAiAvatarGate] = useState<AiAvatarGateState>({
+    enabled: false,
+    providerReady: false,
+    source: 'env_default_off',
+    reason: 'AI Avatar Studio is currently unavailable (AI_AVATAR_ENABLED=false).'
+  });
 
   const refreshGenerationGate = useCallback(async () => {
     try {
@@ -598,6 +619,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } catch {
       // Keep current gate state if temporarily offline
+    }
+  }, []);
+
+  const refreshAiAvatarGate = useCallback(async () => {
+    try {
+      const res = await fetch('/api/features/ai-avatar');
+      const parsed = await safeParseJsonResponse<AiAvatarGateState>(res);
+      if (parsed.ok && parsed.data) {
+        setAiAvatarGate({
+          enabled: Boolean(parsed.data.enabled),
+          providerReady: Boolean(parsed.data.providerReady),
+          source: parsed.data.source || 'env_default_off',
+          reason: parsed.data.reason || ''
+        });
+      }
+    } catch {
+      // Fail closed: keep AI Avatar OFF if check fails
     }
   }, []);
 
@@ -717,13 +755,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     fetchTemplates();
     refreshGenerationGate();
-  }, [fetchTemplates, refreshGenerationGate]);
+    refreshAiAvatarGate();
+  }, [fetchTemplates, refreshGenerationGate, refreshAiAvatarGate]);
 
   // Auto-refresh public catalogue on window focus and every 60s to reflect new admin publishes immediately
   useEffect(() => {
     const onFocus = () => {
       fetchTemplates();
       refreshGenerationGate();
+      refreshAiAvatarGate();
     };
     window.addEventListener('focus', onFocus);
     const interval = setInterval(onFocus, 60000);
@@ -731,7 +771,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('focus', onFocus);
       clearInterval(interval);
     };
-  }, [fetchTemplates, refreshGenerationGate]);
+  }, [fetchTemplates, refreshGenerationGate, refreshAiAvatarGate]);
 
   // Fetch Face Swap Scenes (Dynamic from server)
   const fetchFaceSwapScenes = useCallback(async () => {
@@ -1969,6 +2009,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         activeTab,
         setActiveTab,
+        studioSubView,
+        setStudioSubView,
+        avatarPreviewDemoMode,
+        setAvatarPreviewDemoMode,
+        openAvatarStudio,
         faceSwapScenes,
         setFaceSwapScenes,
         refreshFaceSwapScenes: fetchFaceSwapScenes,
@@ -2065,7 +2110,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminDashboardOpen,
         setAdminDashboardOpen,
         generationGate,
-        refreshGenerationGate
+        refreshGenerationGate,
+        aiAvatarGate,
+        refreshAiAvatarGate
       }}
     >
       {children}

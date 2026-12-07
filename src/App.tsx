@@ -9,6 +9,9 @@ import { FaceSwapHelpModal } from './components/FaceSwapHelpModal';
 const TemplatesView = lazy(() =>
   import('./views/TemplatesView').then((m) => ({ default: m.TemplatesView }))
 );
+const StudioView = lazy(() =>
+  import('./views/StudioView').then((m) => ({ default: m.StudioView }))
+);
 const CreationsView = lazy(() =>
   import('./views/CreationsView').then((m) => ({ default: m.CreationsView }))
 );
@@ -182,6 +185,18 @@ const AppContent: React.FC = () => {
                 transition={{ duration: 0.2 }}
               >
                 <TemplatesView />
+              </motion.div>
+            )}
+
+            {activeTab === 'studio' && (
+              <motion.div
+                key="studio"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                <StudioView />
               </motion.div>
             )}
 

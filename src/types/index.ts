@@ -727,3 +727,54 @@ export interface GenerationResult {
     quote?: any;
   };
 }
+
+/* ============================================================================
+   AI AVATAR STUDIO — ISOLATED BATCH 1 UI SHELL TYPES
+   ============================================================================ */
+
+export interface AiAvatarGateState {
+  enabled: boolean;
+  providerReady: boolean;
+  source: 'env_default_off' | 'runtime_config';
+  reason: string;
+}
+
+export type AiAvatarMode = 'lip_sync' | 'speak_script' | 'cinematic_reels';
+export type AiAvatarVoiceMode = 'preset_ai' | 'my_voice';
+export type AiAvatarJobStage =
+  | 'preparing_audio'
+  | 'creating_video'
+  | 'saving_result'
+  | 'completed'
+  | 'failed';
+
+export interface AiAvatarProfile {
+  id: string;
+  name: string;
+  photoPreviewUrl: string;
+  voiceSampleName?: string;
+  voiceSamplePreviewUrl?: string;
+  videoClipName?: string;
+  videoClipPreviewUrl?: string;
+  photoConsentAccepted: boolean;
+  voiceConsentAccepted: boolean;
+  createdAt: string;
+  isLocalDemo?: boolean;
+}
+
+export interface AiAvatarDemoResult {
+  id: string;
+  mode: 'lip_sync' | 'speak_script';
+  avatarName: string;
+  avatarPhotoUrl: string;
+  spokenScript?: string;
+  visualDirection?: string;
+  voiceMode?: AiAvatarVoiceMode;
+  presetVoiceLabel?: string;
+  audioName?: string;
+  stage: AiAvatarJobStage;
+  createdAt: string;
+  isDemoPreview: true;
+  errorMessage?: string;
+}
+

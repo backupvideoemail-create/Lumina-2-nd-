@@ -17,7 +17,8 @@ import {
   ExternalLink,
   Cpu,
   UploadCloud,
-  MessageSquareHeart
+  MessageSquareHeart,
+  Layers
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useApp } from '../context/AppContext';
@@ -44,7 +45,8 @@ export const Drawer: React.FC = () => {
     setAdminDashboardOpen,
     isAdmin: serverVerifiedAdmin,
     serverAdminVerified,
-    refreshUserData
+    refreshUserData,
+    setStudioSubView
   } = useApp();
 
   // Authoritative dual-admin accounts: backupvideoemail@gmail.com and ai.prime.studio.pro@gmail.com
@@ -58,7 +60,8 @@ export const Drawer: React.FC = () => {
     }
   }, [drawerOpen, user, serverAdminVerified, refreshUserData]);
 
-  const handleNav = (tab: 'home' | 'templates' | 'creations' | 'profile') => {
+  const handleNav = (tab: 'home' | 'templates' | 'studio' | 'creations' | 'profile') => {
+    if (tab === 'studio') setStudioSubView('hub');
     setActiveTab(tab);
     setDrawerOpen(false);
   };
@@ -193,6 +196,21 @@ export const Drawer: React.FC = () => {
                   <div className="flex items-center gap-3">
                     <Grid className={`w-4 h-4 ${activeTab === 'templates' ? 'text-[#d4af37]' : 'text-stone-400'}`} />
                     <span>Explore Templates</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-stone-600" />
+                </button>
+
+                <button
+                  onClick={() => handleNav('studio')}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                    activeTab === 'studio'
+                      ? 'bg-white/10 text-white'
+                      : 'text-stone-300 hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Layers className={`w-4 h-4 ${activeTab === 'studio' ? 'text-[#d4af37]' : 'text-stone-400'}`} />
+                    <span>Studio Hub</span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-stone-600" />
                 </button>

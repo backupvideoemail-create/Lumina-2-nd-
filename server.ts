@@ -676,7 +676,7 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-const STARTUP_WAIT_EXEMPT_PATHS = new Set(['/version', '/health', '/generation-gate']);
+const STARTUP_WAIT_EXEMPT_PATHS = new Set(['/version', '/health', '/generation-gate', '/features/ai-avatar']);
 let startupSyncSettled = isIsolatedTestEnv;
 if (!startupSyncSettled && prodDb?.readyPromise) {
   prodDb.readyPromise
@@ -3919,6 +3919,43 @@ app.put('/api/admin/generation-gate', requireAdmin, async (req, res) => {
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to update customer generation gate' });
   }
+});
+
+// Isolated AI Avatar Studio Feature Kill Switch (Separate from global generationGate; strictly OFF by default)
+// Note: Does NOT write to Firestore in Batch 1. Reads process.env.AI_AVATAR_ENABLED === 'true'.
+function getAiAvatarGateState() {
+  const enabled = String(process.env.AI_AVATAR_ENABLED || 'false').trim().toLowerCase() === 'true';
+  return {
+    enabled,
+    providerReady: false,
+    source: 'env_default_off' as const,
+    reason: enabled
+      ? 'AI Avatar UI enabled via environment config; provider adapter pending Batch 2.'
+      : 'AI Avatar Studio is currently unavailable (AI_AVATAR_ENABLED=false).'
+  };
+}
+
+app.get('/api/features/ai-avatar', (_req, res) => {
+  const gate = getAiAvatarGateState();
+  res.json(gate);
+});
+
+app.post('/api/ai-avatar/generate', requireAuth, async (_req, res) => {
+  const gate = getAiAvatarGateState();
+  if (!gate.enabled) {
+    return res.status(503).json({
+      error: gate.reason,
+      code: 'AI_AVATAR_DISABLED',
+      zeroCreditsDeducted: true,
+      waveSpeedCallsMade: 0
+    });
+  }
+  return res.status(501).json({
+    error: 'AI Avatar provider generation is not active in Batch 1 UI Shell.',
+    code: 'AI_AVATAR_PROVIDER_NOT_READY',
+    zeroCreditsDeducted: true,
+    waveSpeedCallsMade: 0
+  });
 });
 
 // Helper: Generate a small valid PNG portrait buffer via Resvg if Admin did not provide a custom test photo
