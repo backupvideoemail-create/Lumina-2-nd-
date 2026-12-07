@@ -83,6 +83,9 @@ export const FaceSwapModal: React.FC = () => {
 
   // Duration & Trim State (7s default, Start/End trimmers inside Advanced Settings)
   const [detectedVideoDuration, setDetectedVideoDuration] = useState<number | null>(null);
+  // Real length (floored) of the preset scene's source video, read from the file (server re-probes before generation).
+  const [presetProbedDuration, setPresetProbedDuration] = useState<number | null>(null);
+  const [ctaNotice, setCtaNotice] = useState<string | null>(null);
   const [startSeconds, setStartSeconds] = useState<number>(0);
   const [endSeconds, setEndSeconds] = useState<number>(DEFAULT_FACESWAP_DURATION_SECONDS);
   const [selectedResolution, setSelectedResolution] = useState<'480p' | '720p'>('480p');
@@ -210,10 +213,31 @@ export const FaceSwapModal: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [faceSwapModalOpen, tutorialModalPlacement, faceSwapHelpOpen, priceConfirmation, setFaceSwapHelpOpen, setFaceSwapModalOpen]);
 
+  useEffect(() => {
+    setPresetProbedDuration(null);
+    const src = activeScene?.sourceVideoPreview;
+    if (!faceSwapModalOpen || videoSourceMode !== 'preset' || !src) return;
+    let cancelled = false;
+    const vid = document.createElement('video');
+    vid.preload = 'metadata';
+    vid.muted = true;
+    vid.onloadedmetadata = () => {
+      if (!cancelled && Number.isFinite(vid.duration) && vid.duration >= 3.8) {
+        setPresetProbedDuration(Math.max(4, Math.floor(vid.duration + 0.05)));
+      }
+    };
+    vid.src = src;
+    return () => {
+      cancelled = true;
+      vid.removeAttribute('src');
+      vid.load();
+    };
+  }, [faceSwapModalOpen, videoSourceMode, activeScene?.id, activeScene?.sourceVideoPreview]);
+
   const clipTotalDuration =
     videoSourceMode === 'upload'
       ? Math.max(4, detectedVideoDuration || DEFAULT_FACESWAP_DURATION_SECONDS)
-      : Math.max(4, Math.round(activeScene?.durationSeconds || 15));
+      : Math.max(4, Math.round(presetProbedDuration || activeScene?.durationSeconds || 15));
 
   const safeStart = Math.max(0, Math.min(startSeconds, Math.max(0, clipTotalDuration - 4)));
   const safeEnd = Math.max(safeStart + 4, Math.min(endSeconds, clipTotalDuration));
@@ -1331,15 +1355,29 @@ export const FaceSwapModal: React.FC = () => {
               </label>
             </div>
           )}
+          {ctaNotice && (
+            <div role="alert" data-testid="cta-problem-notice" className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-100 text-[11px] flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="leading-snug">{ctaNotice}</span>
+            </div>
+          )}
           <button
             type="button"
-            onClick={() => submitGenerationRequest()}
-            disabled={isGenerating || !isReadyToGenerate}
-            className={`w-full min-h-[44px] py-3.5 sm:py-4 px-5 sm:px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl ${
-              isReadyToGenerate
-                ? 'luxury-cta-primary cursor-pointer'
-                : 'luxury-cta-disabled cursor-not-allowed'
-            }`}
+            onClick={() => {
+              if (isGenerating) return;
+              const problem = fxUnavailableMessage || (isCalculating ? 'Calculating your price — please wait a moment.' : null) || missingInputsHint || (calculatedCredits <= 0 ? 'Price is not available yet. Please try again in a moment.' : null);
+              if (!isReadyToGenerate && problem) {
+                setCtaNotice(problem);
+                if (isCreateOwn && !likenessConsentAccepted && hasSourceVideo && referenceImages.length > 0) handleReviewPermissions();
+                return;
+              }
+              setCtaNotice(null);
+              submitGenerationRequest();
+            }}
+            aria-disabled={isGenerating || !isReadyToGenerate}
+            disabled={isGenerating}
+            className="w-full min-h-[44px] py-3.5 sm:py-4 px-5 sm:px-6 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl luxury-cta-primary cursor-pointer"
+
           >
             <span className="luxury-sheen" aria-hidden="true" />
             <div className="relative z-[1] flex items-center gap-2 min-w-0">
@@ -1374,6 +1412,11 @@ export const FaceSwapModal: React.FC = () => {
                 ? missingInputsHint
                 : '100% automatic credit refund if generation fails.'}
             </span>
+            {hasSourceForRange && calculatedCredits > 0 && !fxUnavailableMessage && (
+              <span className="text-stone-300" data-testid="result-length-line">
+                · Result: {selectedDuration}s video{quotePartCount > 1 ? ` (${quotePartCount} parts)` : ''} · {calculatedCredits} credits
+              </span>
+            )}
           </div>
         </div>
       </footer>

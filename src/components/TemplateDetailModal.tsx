@@ -178,6 +178,8 @@ export const TemplateDetailModal: React.FC = () => {
     setShowPermissionDialog(false);
     setTutorialModalOpen(false);
     setUploadedSlotVideoDuration(null);
+    setProbedSourceDuration(null);
+    setCtaNotice(null);
     setPriceConfirmation(null);
     setPendingIdempotencyKey(null);
   }, [selectedTemplate?.id]);
@@ -554,6 +556,9 @@ export const TemplateDetailModal: React.FC = () => {
   const [startSeconds, setStartSeconds] = useState<number>(0);
   const [endSeconds, setEndSeconds] = useState<number>(7);
   const [uploadedSlotVideoDuration, setUploadedSlotVideoDuration] = useState<number | null>(null);
+  // Real length (seconds, floored) of the template/scene driving video, read from the video file itself.
+  const [probedSourceDuration, setProbedSourceDuration] = useState<number | null>(null);
+  const [ctaNotice, setCtaNotice] = useState<string | null>(null);
   const [longVideoPreference, setLongVideoPreference] = useState<'auto_multipart' | 'single_continuous'>('auto_multipart');
   const [showAdvancedSettings, setShowAdvancedSettings] = useState<boolean>(false);
   const [showPermissionDialog, setShowPermissionDialog] = useState<boolean>(false);
@@ -634,6 +639,32 @@ export const TemplateDetailModal: React.FC = () => {
     }
   }, [selectedTemplate?.id]);
 
+  // Read the REAL length of the template/scene source video so the trim slider is not capped by a
+  // stale/default `durationSeconds` value stored on the record. Server re-probes before generation.
+  useEffect(() => {
+    setProbedSourceDuration(null);
+    const isMotion = Boolean(selectedTemplate?.isFaceSwap || selectedTemplate?.faceSwapSceneId);
+    const src = drivingVideoCandidate;
+    if (!selectedTemplate || !isMotion || !src || !isVideoMedia(src)) return;
+    let cancelled = false;
+    const vid = document.createElement('video');
+    vid.preload = 'metadata';
+    vid.muted = true;
+    vid.onloadedmetadata = () => {
+      if (cancelled) return;
+      if (Number.isFinite(vid.duration) && vid.duration >= 3.8) {
+        setProbedSourceDuration(Math.max(4, Math.floor(vid.duration + 0.05)));
+      }
+    };
+    vid.src = src;
+    return () => {
+      cancelled = true;
+      vid.removeAttribute('src');
+      vid.load();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTemplate?.id, drivingVideoCandidate]);
+
   // Hook MUST stay above the early return (rules of hooks). Looks up the one-time server-recorded
   // likeness permission whenever a template is open; fail-closed if the lookup fails.
   const likenessPerm = useLikenessPermission(Boolean(selectedTemplate));
@@ -673,7 +704,7 @@ export const TemplateDetailModal: React.FC = () => {
     : tplCapability.supportedResolutions;
 
   const clipTotalDuration = isHiggsfieldMotionTemplate
-    ? Math.max(4, Math.round(uploadedSlotVideoDuration || tpl.durationSeconds || matchingScene?.durationSeconds || 15))
+    ? Math.max(4, Math.round(uploadedSlotVideoDuration || probedSourceDuration || tpl.durationSeconds || matchingScene?.durationSeconds || 15))
     : Math.max(4, Math.round(tpl.durationSeconds || 7));
   const safeStart = Math.max(0, Math.min(startSeconds, Math.max(0, clipTotalDuration - 4)));
   const safeEnd = Math.max(safeStart + 4, Math.min(endSeconds, clipTotalDuration));
@@ -918,7 +949,7 @@ export const TemplateDetailModal: React.FC = () => {
         vidEl.onloadedmetadata = () => {
           URL.revokeObjectURL(objUrl);
           if (Number.isFinite(vidEl.duration) && vidEl.duration >= 3.8) {
-            const total = Math.max(4, Math.ceil(vidEl.duration));
+            const total = Math.max(4, Math.floor(vidEl.duration + 0.05));
             setUploadedSlotVideoDuration(total);
             setStartSeconds(0);
             setEndSeconds(Math.min(7, total));
@@ -1959,12 +1990,18 @@ export const TemplateDetailModal: React.FC = () => {
                 </span>
                 <span className="font-mono font-bold text-amber-300">
                   {isHiggsfieldMotionTemplate
-                    ? `${trimmedDuration}s (${safeStart}s→${safeEnd}s) · ${selectedResolution}${
-                        hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` · ${hfMultiPartQuote.partCount} Parts` : ''
-                      }`
+                    ? `${clipTotalDuration > 15 ? '4s–15s+' : `4s–${clipTotalDuration}s`} · ${selectedResolution}`
                     : `${selectedDuration || tpl.durationSeconds || 7}s · ${selectedResolution || tpl.resolutionLabel || '480p'}`}
                 </span>
               </div>
+            )}
+
+            {isHiggsfieldMotionTemplate && (
+              <p className="text-[10.5px] text-stone-300 leading-snug" data-testid="template-selected-duration">
+                Selected: <span className="font-bold text-amber-300">{trimmedDuration}s</span>
+                {hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` in ${hfMultiPartQuote.partCount} parts` : ''}
+                {' '}· this video is {clipTotalDuration}s — open Advanced Settings to choose up to {clipTotalDuration}s
+              </p>
             )}
 
             {isHiggsfieldMotionTemplate && isLongRange && hfMultiPartQuote && (
@@ -2585,6 +2622,13 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           )}
 
+          {ctaNotice && !(isCustomerPaused || isTemplateBlockedForCustomer) && (
+            <div role="alert" className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-100 text-[11px] flex items-center gap-2" data-testid="cta-problem-notice">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="leading-snug">{ctaNotice}</span>
+            </div>
+          )}
+
           {(() => {
             const isCtaReady =
               !isGenerating &&
@@ -2593,23 +2637,33 @@ export const TemplateDetailModal: React.FC = () => {
               isReadyForSubmit &&
               !isQuotePending &&
               liveCreditCost > 0;
+            // The button always looks premium/active. If something is missing, tapping it explains exactly what.
+            const ctaProblem: string | null = isCustomerPaused
+              ? (generationGate.reason || 'Generation is paused for maintenance. No credits were deducted.')
+              : (isTemplateBlockedForCustomer || isQuotePending || liveCreditCost <= 0)
+              ? (isVerifiedAdminUser ? 'Price verification is pending for this template.' : 'This template is temporarily unavailable. No credits were deducted.')
+              : !isReadyForSubmit
+              ? (isSinglePersonFaceSwap
+                  ? 'Please add at least 1 clear face photo (4–5 recommended) to continue.'
+                  : tpl.isFaceSwap
+                  ? 'Please upload the required photos to continue.'
+                  : `Please add the required ${hasVideoSlots ? 'video' : 'photo'} inputs to continue.`)
+              : null;
             return (
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => handleGenerateClick()}
-                  disabled={
-                    isGenerating ||
-                    isCustomerPaused ||
-                    isTemplateBlockedForCustomer ||
-                    !isReadyForSubmit ||
-                    isQuotePending ||
-                    liveCreditCost <= 0
-                  }
-                  className={`flex-1 min-h-[44px] py-3.5 sm:py-4 px-4 sm:px-5 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl ${
-                    isCtaReady
-                      ? 'luxury-cta-primary cursor-pointer'
-                      : 'luxury-cta-disabled cursor-not-allowed'
-                  }`}
+                  onClick={() => {
+                    if (isGenerating) return;
+                    if (ctaProblem) {
+                      setCtaNotice(ctaProblem);
+                      return;
+                    }
+                    setCtaNotice(null);
+                    handleGenerateClick();
+                  }}
+                  aria-disabled={Boolean(ctaProblem) || isGenerating}
+                  disabled={isGenerating}
+                  className="flex-1 min-h-[44px] py-3.5 sm:py-4 px-4 sm:px-5 rounded-2xl text-base font-black flex items-center justify-between shadow-2xl luxury-cta-primary cursor-pointer"
                 >
                   <span className="luxury-sheen" aria-hidden="true" />
                   <div className="relative z-[1] flex items-center gap-2 min-w-0">
@@ -2670,6 +2724,11 @@ export const TemplateDetailModal: React.FC = () => {
                 ? `Requires ${liveCreditCost} credits (Balance: ${userBalance})`
                 : '100% credit refund if generation fails'}
             </span>
+            {isHiggsfieldMotionTemplate && liveCreditCost > 0 && (
+              <span className="text-stone-300" data-testid="result-length-line">
+                · Result: {trimmedDuration}s video{hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` (${hfMultiPartQuote.partCount} parts)` : ''} · {liveCreditCost} credits
+              </span>
+            )}
           </div>
         </div>
       </footer>

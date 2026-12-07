@@ -5224,10 +5224,10 @@ async function runSystemVerification() {
   // 51.2 Customer UI Components Level 1/2/3 & 44px Touch Targets
   assert(
     tplDetail51.includes('luxury-cta-primary') &&
-      tplDetail51.includes('luxury-cta-disabled') &&
+      tplDetail51.includes('cta-problem-notice') &&
       tplDetail51.includes('luxury-sheen') &&
       fsModal51.includes('luxury-cta-primary') &&
-      fsModal51.includes('luxury-cta-disabled') &&
+      fsModal51.includes('cta-problem-notice') &&
       fsModal51.includes('luxury-sheen') &&
       featured51.includes('luxury-irid-thin') &&
       featured51.includes('luxury-cta-primary') &&
@@ -6953,6 +6953,19 @@ async function runSystemVerification() {
         fsModal59.includes('Top Up Credits') &&
         fsModal59.includes('onTimeUpdate'),
       '59.2 Capability card, selected duration, floor-based max, preview confined to range, Trim Video + Top Up options verified'
+    );
+
+    const tplDurSrc60 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
+    const fsDurSrc60 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/FaceSwapModal.tsx'), 'utf8');
+    assert(
+      tplDurSrc60.includes('probedSourceDuration') &&
+        tplDurSrc60.includes("`${clipTotalDuration > 15 ? '4s–15s+' : `4s–${clipTotalDuration}s`} · ${selectedResolution}`") &&
+        tplDurSrc60.includes('data-testid="result-length-line"') &&
+        !tplDurSrc60.includes('Math.ceil(vidEl.duration)') &&
+        fsDurSrc60.includes('presetProbedDuration') &&
+        fsDurSrc60.includes('data-testid="result-length-line"') &&
+        !tplDurSrc60.includes('${trimmedDuration}s (${safeStart}s→${safeEnd}s)'),
+      '59.4 Template/scene slider uses real probed video length; header shows 4s–15s+ capability; Result length+credits line present'
     );
 
     const tplHookSrc59 = fs56.readFileSync(path56.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
