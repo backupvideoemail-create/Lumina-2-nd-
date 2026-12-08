@@ -4956,6 +4956,17 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
   }
 
   const idempotencyKey = typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim().slice(0, 128) : undefined;
+  // HARDENING: every Mode A generation MUST pass through the atomic idempotency coordinator.
+  // A missing / blank / non-string key is rejected here, BEFORE any media upload, pricing call,
+  // wallet reservation or provider submission.
+  if (!idempotencyKey) {
+    return res.status(400).json({
+      error: 'An idempotency key is required for AI Avatar generation. Please retry from the app.',
+      code: 'IDEMPOTENCY_KEY_REQUIRED',
+      zeroCreditsDeducted: true,
+      waveSpeedCallsMade: 0
+    });
+  }
   const effectiveLeaseMs =
     isIsolatedTestEnv && typeof testAvatarIdempotencyLeaseMsOverride === 'number' && testAvatarIdempotencyLeaseMsOverride > 0
       ? testAvatarIdempotencyLeaseMsOverride
@@ -12728,6 +12739,22 @@ async function advanceGenerationIfNeeded(
       !freshGen.providerRequestId &&
       !freshGen.providerStatusUrl
     ) {
+      // HARDENING (AI Avatar only): a job still in DISPATCHING without a provider handle is AMBIGUOUS.
+      // The process may have crashed BEFORE the provider POST (nothing was sent) or AFTER it but before the
+      // prediction id was saved (a paid provider job may exist). We cannot tell the two apart, so we must
+      // NOT refund and NOT allow a same-key resubmit. Hold the credits and mark SUBMISSION_UNKNOWN so the
+      // existing Admin reconcile-unknown flow decides against WaveSpeed history.
+      if (freshGen.workflow === 'AVATAR_LIP_SYNC' && freshGen.submissionState === 'DISPATCHING') {
+        console.warn(`[Avatar Dispatch Ambiguity] ${genId} stuck in DISPATCHING > 5m without provider handle. Marking SUBMISSION_UNKNOWN (no auto-refund, no auto-resubmit).`);
+        await prodDb.updateGenerationAsync(genId, {
+          status: 'submission_unknown',
+          submissionState: 'SUBMISSION_UNKNOWN',
+          providerStatus: 'submission_unknown',
+          error:
+            'The server stopped while sending this job to the provider. The outcome is unknown, so credits stay reserved until the provider history is checked. No automatic retry or refund was made.'
+        });
+        return await prodDb.getGenerationAuthoritative(genId);
+      }
       console.warn(`[Generation Timeout] Orphan generation ${genId} stuck > 5m without provider job handle. Marking failed with Exact-Once Refund.`);
       const timeoutMsg = 'The generation timed out before reaching the provider queue. Credits have been automatically refunded.';
       const timeoutRefund = await attemptDurableGenerationRefund({
