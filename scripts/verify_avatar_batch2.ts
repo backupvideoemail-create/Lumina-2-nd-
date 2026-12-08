@@ -93,6 +93,7 @@ async function runSuite() {
     discount_rate?: number;
     currency?: string;
     onSecondCallPrice?: number;
+    priceDelayMs?: number;
   } = {
     price: 0.12,
     discounted_price: 0.1,
@@ -115,7 +116,7 @@ async function runSuite() {
       videoFetch: 0,
       callLog: []
     };
-    priceBehavior = { price: 0.12, discounted_price: 0.1, discount_rate: 0.1667, currency: 'USD' };
+    priceBehavior = { price: 0.12, discounted_price: 0.1, discount_rate: 0.1667, currency: 'USD', priceDelayMs: 0 };
     submitBehavior = 'ok';
     pollBehavior = 'pending_then_completed';
     pollCounterForGen = 0;
@@ -165,6 +166,11 @@ async function runSuite() {
 
     if (url.endsWith('/api/v3/model/price') && method === 'POST') {
       wsCalls.price++;
+      if (priceBehavior.priceDelayMs && priceBehavior.priceDelayMs > 0) {
+        const delayMs = priceBehavior.priceDelayMs;
+        priceBehavior.priceDelayMs = 0;
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
       if (priceBehavior.httpStatus && priceBehavior.httpStatus !== 200) {
         return new Response(
           JSON.stringify({ code: priceBehavior.code || priceBehavior.httpStatus, message: priceBehavior.message || 'Quote failed' }),
@@ -1006,6 +1012,426 @@ async function runSuite() {
         delP2.deletedMediaCount >= 1 &&
         afterDelCreate.status === 201,
       `13.1 Soft-delete frees slots (create=201), retains generation-referenced media (p1 retained=${delP1.retainedMediaCount}), cleans unreferenced media (p2 deleted=${delP2.deletedMediaCount})`
+    );
+
+    // Create a clean active profile for hardening tests (Tests 14-16)
+    const hardProfRes = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        name: 'Hardening Profile',
+        photoBase64: TINY_PNG_BASE64,
+        photoConsentAccepted: true
+      })
+    }).then((r) => r.json());
+    const hardProfileId = hardProfRes.profile.id;
+
+    // -------------------------------------------------------------------------
+    // 14A. Concurrent 5-Request Atomic Idempotency + SUBMISSION_UNKNOWN Burst
+    // -------------------------------------------------------------------------
+    console.log('\n=== TEST 14A: Concurrent 5-Request Idempotency & SUBMISSION_UNKNOWN Concurrency ===');
+    __setServerTestDeps({ resetRateLimits: true });
+    resetMockWaveSpeedCounters();
+    priceBehavior = { price: 0.1, discounted_price: 0.1, currency: 'USD' }; // 12 credits
+    const balBefore5 = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const conc5Res = await Promise.all(
+      [1, 2, 3, 4, 5].map(() =>
+        fetch(`${baseUrl}/api/ai-avatar/generate`, {
+          method: 'POST',
+          headers: authA,
+          body: JSON.stringify({
+            profileId: hardProfileId,
+            jobSessionId: 'job_conc_5',
+            audioBase64: WAV_AUDIO_1,
+            audioRightsAcknowledged: true,
+            idempotencyKey: 'idem_conc_5_hardened'
+          })
+        }).then(async (r) => ({ status: r.status, body: await r.json() }))
+      )
+    );
+    const balAfter5 = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const conc5UniqueGenIds = new Set(conc5Res.map((r) => r.body?.generation?.id).filter(Boolean));
+    const conc5Leaders = conc5Res.filter((r) => r.status === 200 && r.body?.deduplicated !== true).length;
+    const conc5Followers = conc5Res.filter((r) => r.status === 200 && r.body?.deduplicated === true).length;
+    const conc5AllGens = (await testDb.getGenerations(custA.user.id)).filter(
+      (g: any) => g.idempotencyKey === 'idem_conc_5_hardened'
+    );
+    console.log(
+      `[CONCURRENT_5_TEST] statuses=${conc5Res.map((r) => r.status).join(',')} uniqueGens=${conc5UniqueGenIds.size} leaders=${conc5Leaders} followers=${conc5Followers} creditsDeducted=${balBefore5 - balAfter5} submitPosts=${wsCalls.submit}`
+    );
+    assert(
+      conc5Res.every((r) => r.status === 200) &&
+        conc5UniqueGenIds.size === 1 &&
+        conc5AllGens.length === 1 &&
+        conc5Leaders === 1 &&
+        conc5Followers === 4 &&
+        wsCalls.submit === 1 &&
+        balBefore5 - balAfter5 === 12,
+      `14A.1 5 simultaneous identical requests produce 1 Generation, 1 reservation (12 credits), 1 submit POST, 1 leader + 4 followers`
+    );
+
+    // Concurrent 3-request burst on SUBMISSION_UNKNOWN -> never resubmitted
+    resetMockWaveSpeedCounters();
+    submitBehavior = 'timeout';
+    const balBeforeUnkBurst = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const unkBurst = await Promise.all(
+      [1, 2, 3].map(() =>
+        fetch(`${baseUrl}/api/ai-avatar/generate`, {
+          method: 'POST',
+          headers: authA,
+          body: JSON.stringify({
+            profileId: hardProfileId,
+            jobSessionId: 'job_unk_burst',
+            audioBase64: WAV_AUDIO_1,
+            audioRightsAcknowledged: true,
+            idempotencyKey: 'idem_unk_burst_1'
+          })
+        }).then(async (r) => ({ status: r.status, body: await r.json() }))
+      )
+    );
+    // Sequential retry after SUBMISSION_UNKNOWN must also NEVER resubmit
+    const unkRetry = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_unk_burst',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_unk_burst_1'
+      })
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    const balAfterUnkBurst = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const unkBurstIds = new Set([...unkBurst, unkRetry].map((r) => r.body?.generation?.id).filter(Boolean));
+    assert(
+      unkBurst.every((r) => r.status === 202 && r.body?.submissionUnknown === true) &&
+        unkRetry.status === 202 &&
+        unkRetry.body?.deduplicated === true &&
+        unkBurstIds.size === 1 &&
+        wsCalls.submit === 1 &&
+        balBeforeUnkBurst - balAfterUnkBurst === 12,
+      `14A.2 Concurrent burst + follow-up retry on SUBMISSION_UNKNOWN returns HTTP 202 with 1 submit POST and 0 blind retries`
+    );
+
+    // -------------------------------------------------------------------------
+    // 14B. Pre-Submit Release, Definitive Failure Retry, Stale-Lease Takeover, No-Firestore Fail-Closed
+    // -------------------------------------------------------------------------
+    console.log('\n=== TEST 14B: Pre-Submit Lock Release, Definitive Refund Retry, Stale Lease & No-Firestore ===');
+
+    // Pre-submit 409 failure releases lock cleanly so subsequent retry with confirmedCreditCost=12 succeeds
+    resetMockWaveSpeedCounters();
+    priceBehavior = { price: 0.1, discounted_price: 0.1, currency: 'USD' };
+    const preFailRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_presub_rel',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: 1,
+        idempotencyKey: 'idem_presub_rel_1'
+      })
+    });
+    const retryAfterPreFail = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_presub_rel',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: 12,
+        idempotencyKey: 'idem_presub_rel_1'
+      })
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    assert(
+      preFailRes.status === 409 &&
+        retryAfterPreFail.status === 200 &&
+        Boolean(retryAfterPreFail.body?.generation?.id) &&
+        wsCalls.submit === 1,
+      '14B.1 Pre-submit 409 failure releases lock cleanly so subsequent corrected retry succeeds once'
+    );
+
+    // Definitive failure + verified refund -> retry with same key creates a fresh job cleanly
+    resetMockWaveSpeedCounters();
+    submitBehavior = 'rejected';
+    const balBeforeDefFail = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const defFailRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_deffail_retry',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_deffail_retry_1'
+      })
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+    submitBehavior = 'ok';
+    const defRetryRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_deffail_retry',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_deffail_retry_1'
+      })
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    const balAfterDefRetry = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    assert(
+      defFailRes.status === 502 &&
+        defFailRes.body?.generation?.status === 'failed' &&
+        defFailRes.body?.generation?.refundStatus === 'refunded' &&
+        defRetryRes.status === 200 &&
+        defRetryRes.body?.generation?.id !== defFailRes.body?.generation?.id &&
+        balBeforeDefFail - balAfterDefRetry === 12,
+      '14B.2 Retry with same idempotencyKey succeeds ONLY after definitive terminal failure + verified refund'
+    );
+
+    // Stale-lease takeover before binding
+    resetMockWaveSpeedCounters();
+    priceBehavior = { price: 0.1, discounted_price: 0.1, currency: 'USD', priceDelayMs: 240 };
+    __setServerTestDeps({ avatarIdempotencyLeaseMsOverride: 80 });
+    const balBeforeStale = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const staleLeaderP = fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_stale_1',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_stale_lease_takeover'
+      })
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    await new Promise((r) => setTimeout(r, 35));
+    const staleFollowerRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_stale_1',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_stale_lease_takeover'
+      })
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    const staleLeaderRes = await staleLeaderP;
+    __setServerTestDeps({ avatarIdempotencyLeaseMsOverride: null });
+    const balAfterStale = (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    assert(
+      staleFollowerRes.status === 200 &&
+        (staleLeaderRes.status === 200 || staleLeaderRes.status === 409) &&
+        wsCalls.submit === 1 &&
+        balBeforeStale - balAfterStale === 12,
+      `14B.3 Stale pre-bind lease taken over safely with 1 submit POST & 12 credits deducted (follower=${staleFollowerRes.status}, stalledLeader=${staleLeaderRes.status})`
+    );
+
+    // Fail-closed in production mode when authoritative Firestore is unavailable
+    __setServerTestDeps({ resetRateLimits: true });
+    const noFsDb = new ProductionDatabase(
+      path.resolve(process.cwd(), '.data', `verify_no_fs_${Date.now()}.json`),
+      { firestoreOverride: null, persistToDisk: false }
+    );
+    await noFsDb.readyPromise;
+    let directNoFsErrorCode = '';
+    try {
+      await noFsDb.claimOrJoinAvatarIdempotency({
+        userId: custA.user.id,
+        idempotencyKey: 'idem_no_fs_direct'
+      });
+    } catch (err: any) {
+      directNoFsErrorCode = err?.code || err?.message || '';
+    }
+
+    let noFsHttpStatus = 0;
+    let noFsCode = '';
+    try {
+      const dbWithNoFsCoordinator = Object.create(testDb);
+      dbWithNoFsCoordinator.claimOrJoinAvatarIdempotency = noFsDb.claimOrJoinAvatarIdempotency.bind(noFsDb);
+      __setServerTestDeps({ db: dbWithNoFsCoordinator });
+      const noFsRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify({
+          profileId: hardProfileId,
+          jobSessionId: 'job_no_fs',
+          audioBase64: WAV_AUDIO_1,
+          audioRightsAcknowledged: true,
+          idempotencyKey: 'idem_no_fs_fail_closed'
+        })
+      });
+      noFsHttpStatus = noFsRes.status;
+      const noFsJson = await noFsRes.json();
+      noFsCode = noFsJson.code || '';
+    } finally {
+      __setServerTestDeps({ db: testDb });
+    }
+    assert(
+      directNoFsErrorCode === 'AUTHORITATIVE_DB_UNAVAILABLE' &&
+        noFsHttpStatus === 503 &&
+        noFsCode === 'AUTHORITATIVE_DB_UNAVAILABLE',
+      `14B.4 Missing authoritative Firestore fails closed HTTP ${noFsHttpStatus} (${noFsCode}, direct=${directNoFsErrorCode}) instead of memory bypass`
+    );
+
+    // -------------------------------------------------------------------------
+    // 15. Strict Private R2 Enforcement on ALL 6 Avatar saveMedia Call Sites
+    // -------------------------------------------------------------------------
+    console.log('\n=== TEST 15: Strict Private R2 Enforcement (All 6 Avatar saveMedia Call Sites) ===');
+    __setServerTestDeps({ resetRateLimits: true });
+    resetMockWaveSpeedCounters();
+    await testDb.creditWallet(custA.user.id, 100, 'Test credits R2 phase', 'ref_r2_topup', 'topup');
+    // Pre-create a submitted Mode A job while R2 override is OFF so we can test final avatar_result R2 failure on GET /jobs/:id
+    const jobForR2Test = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        profileId: hardProfileId,
+        jobSessionId: 'job_r2_final_test',
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_r2_final_test'
+      })
+    }).then((r) => r.json());
+    const genIdForR2Test = jobForR2Test.generation?.id;
+    if (!genIdForR2Test) {
+      throw new Error(`Expected jobForR2Test.generation.id, got: ${JSON.stringify(jobForR2Test)}`);
+    }
+
+    // Force requireR2=true on all Avatar paths (R2 s3Client is unconfigured in isolated test)
+    __setServerTestDeps({ avatarRequireR2Override: true });
+    let r2AuditChecks = { photoCreate: false, voiceCreate: false, photoReplace: false, voiceReplace: false, audioTrack: false, resultVideo: false };
+    try {
+      // 1) Profile Photo Create -> 503 PRIVATE_R2_REQUIRED
+      const r2PhotoCreate = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify({ name: 'R2 Fail Photo', photoBase64: TINY_PNG_BASE64, photoConsentAccepted: true })
+      });
+      const r2PhotoCreateJson = await r2PhotoCreate.json();
+      r2AuditChecks.photoCreate = r2PhotoCreate.status === 503 && r2PhotoCreateJson.code === 'PRIVATE_R2_REQUIRED';
+
+      // 2) Optional Voice Sample Create -> allow 1st photo call through temporarily to hit real voice saveMedia requireR2 check!
+      const prevWrappedSave = mediaStorage.saveMedia;
+      let interceptedPhoto = false;
+      (mediaStorage as any).saveMedia = async (buf: Buffer, cat: string, name: string, uid: string, isPub: boolean, opts?: any) => {
+        if (!interceptedPhoto && cat === 'avatar_photo' && opts?.requireR2 === true) {
+          interceptedPhoto = true;
+          return { fileId: `tmp_r2_photo_probe_${Date.now()}`, publicUrl: '/api/media/tmp_probe' };
+        }
+        return await prevWrappedSave(buf, cat, name, uid, isPub, opts);
+      };
+      const r2VoiceCreate = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify({
+          name: 'R2 Fail Voice',
+          photoBase64: TINY_PNG_BASE64,
+          photoConsentAccepted: true,
+          voiceSampleBase64: WAV_AUDIO_1,
+          voiceSampleName: 'v.wav',
+          voiceConsentAccepted: true
+        })
+      });
+      const r2VoiceCreateJson = await r2VoiceCreate.json();
+      (mediaStorage as any).saveMedia = prevWrappedSave;
+      r2AuditChecks.voiceCreate =
+        interceptedPhoto && r2VoiceCreate.status === 503 && r2VoiceCreateJson.code === 'PRIVATE_R2_REQUIRED';
+
+      // 3) Profile Photo Replace -> 503 PRIVATE_R2_REQUIRED
+      const r2PhotoReplace = await fetch(`${baseUrl}/api/ai-avatar/profiles/${hardProfileId}`, {
+        method: 'PATCH',
+        headers: authA,
+        body: JSON.stringify({ photoBase64: TINY_PNG_B_BASE64, photoConsentAccepted: true })
+      });
+      const r2PhotoReplaceJson = await r2PhotoReplace.json();
+      r2AuditChecks.photoReplace = r2PhotoReplace.status === 503 && r2PhotoReplaceJson.code === 'PRIVATE_R2_REQUIRED';
+
+      // 4) Voice Sample Replace -> 503 PRIVATE_R2_REQUIRED
+      const r2VoiceReplace = await fetch(`${baseUrl}/api/ai-avatar/profiles/${hardProfileId}`, {
+        method: 'PATCH',
+        headers: authA,
+        body: JSON.stringify({ voiceSampleBase64: WAV_AUDIO_1, voiceSampleName: 'rep.wav', voiceConsentAccepted: true })
+      });
+      const r2VoiceReplaceJson = await r2VoiceReplace.json();
+      r2AuditChecks.voiceReplace = r2VoiceReplace.status === 503 && r2VoiceReplaceJson.code === 'PRIVATE_R2_REQUIRED';
+
+      // 5) Mode A Audio Track Upload (/quote with audioBase64) -> 503 PRIVATE_R2_REQUIRED
+      const r2AudioQuote = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify({
+          profileId: hardProfileId,
+          jobSessionId: 'job_r2_audio_fail',
+          audioBase64: WAV_AUDIO_1,
+          audioRightsAcknowledged: true
+        })
+      });
+      const r2AudioQuoteJson = await r2AudioQuote.json();
+      r2AuditChecks.audioTrack = r2AudioQuote.status === 503 && r2AudioQuoteJson.code === 'PRIVATE_R2_REQUIRED';
+
+      // 6) Final Avatar Result Video (WaveSpeed returns completed -> saveMedia rejects R2 unavailable -> does NOT fall back to local disk!)
+      pollCounterForGen = 1; // make next WaveSpeed poll return 'completed' directly
+      await new Promise((r) => setTimeout(r, 1600));
+      const r2JobPoll = await fetch(`${baseUrl}/api/ai-avatar/jobs/${genIdForR2Test}`, { headers: authA }).then((r) =>
+        r.json()
+      );
+      r2AuditChecks.resultVideo = r2JobPoll.status === 'processing' && !r2JobPoll.resultMediaUrl;
+    } finally {
+      __setServerTestDeps({ avatarRequireR2Override: false });
+    }
+    assert(
+      r2AuditChecks.photoCreate &&
+        r2AuditChecks.voiceCreate &&
+        r2AuditChecks.photoReplace &&
+        r2AuditChecks.voiceReplace &&
+        r2AuditChecks.audioTrack &&
+        r2AuditChecks.resultVideo,
+      `15.1 Strict Private R2 blocks local fallback on all 6 Avatar paths (${JSON.stringify(r2AuditChecks)})`
+    );
+
+    // -------------------------------------------------------------------------
+    // 16. Truthful Provider Billing Labels & Financial Audit Segregation
+    // -------------------------------------------------------------------------
+    console.log('\n=== TEST 16: Truthful Pre-Quote Receipts & Financial Audit Segregation ===');
+    const { buildCustomerFinancialAuditReport } = await import('../src/services/audit/financialAuditService.ts');
+    const completedAvatarGen = await testDb.getGenerationAuthoritative(liveGenId);
+    const allCustAGens = await testDb.getGenerations(custA.user.id);
+    const custAWallet = await testDb.getWalletAuthoritative(custA.user.id);
+    const custATxs = testDb.getUserTransactions(custA.user.id);
+    const custAUser = (await testDb.getUserAuthoritative(custA.user.id))!;
+    const custAGrants = (testDb.raw.creditGrants || []).filter((g) => g.userId === custA.user.id);
+
+    const auditReport = buildCustomerFinancialAuditReport({
+      users: [custAUser],
+      wallets: { [custA.user.id]: custAWallet },
+      creditGrants: custAGrants,
+      transactions: custATxs,
+      generations: allCustAGens.filter((g) => g.id === liveGenId),
+      payments: [],
+      fxStatus: { rate: 85, source: 'TEST_LIVE_FX', fetchedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600_000).toISOString(), isFresh: true, isFallback: false },
+      dataSourceLabel: 'VERIFY_AVATAR_BATCH2_HARDENING'
+    });
+    const auditedLiveLine = auditReport.generations.find((l) => l.generationId === liveGenId);
+    assert(
+      completedAvatarGen?.actualCostStatus === 'QUOTED_PRE_EXECUTION' &&
+        completedAvatarGen?.reconciliationStatus === 'PENDING_PROVIDER_RECEIPT' &&
+        completedAvatarGen?.pricingSnapshot?.actualCostBasis === 'provider_pre_quote' &&
+        completedAvatarGen?.pricingSnapshot?.estimatedProviderCostUsd === 0.1 &&
+        completedAvatarGen?.actualProviderCostUsd === undefined &&
+        completedAvatarGen?.reconciledCostCredits === undefined &&
+        auditReport.generationCostSummary.measuredReceiptCount === 0 &&
+        auditReport.generationCostSummary.measuredProviderSpendUsd === 0 &&
+        auditReport.generationCostSummary.actualCostNotRecordedCount === 1 &&
+        auditReport.generationCostSummary.estimatedUnmeasuredTariffUsd === 0.1 &&
+        auditedLiveLine?.costRecordStatus === 'ACTUAL COST NOT RECORDED' &&
+        auditedLiveLine?.measuredProviderCostUsd === null &&
+        auditedLiveLine?.estimatedTariffCostUsd === 0.1,
+      `16.1 Mode A record uses QUOTED_PRE_EXECUTION / provider_pre_quote and Financial Audit reports measuredProviderSpendUsd=0, ACTUAL COST NOT RECORDED, estimatedTariffUsd=0.1`
     );
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files

@@ -365,8 +365,8 @@ export interface Generation {
   actualOutputDurationSeconds?: number;
   actualBillableDurationSeconds?: number;
   reconciledCostCredits?: number;
-  actualCostStatus?: 'UNMEASURED' | 'MEASURED_RECEIPT' | 'ESTIMATED_TARIFF';
-  reconciliationStatus?: 'PENDING' | 'RECONCILED' | 'UNMEASURED_NO_POST_DEBIT';
+  actualCostStatus?: 'UNMEASURED' | 'MEASURED_RECEIPT' | 'ESTIMATED_TARIFF' | 'QUOTED_PRE_EXECUTION';
+  reconciliationStatus?: 'PENDING' | 'PENDING_PROVIDER_RECEIPT' | 'RECONCILED' | 'UNMEASURED_NO_POST_DEBIT';
   actualProviderCostUsd?: number;
   providerRequestId?: string;
   providerStatusUrl?: string;
@@ -414,7 +414,7 @@ export interface Generation {
     creditsPerInr: number;
     estimatedProviderCostUsd: number;
     estimatedCredits: number;
-    actualCostBasis?: 'provider_receipt' | 'estimated_tariff' | 'unmeasured';
+    actualCostBasis?: 'provider_receipt' | 'provider_pre_quote' | 'estimated_tariff' | 'unmeasured';
   };
   avatarMode?: 'lip_sync' | 'speak_script';
   avatarProfileId?: string;
@@ -870,6 +870,21 @@ export interface AiAvatarDemoResult {
   completedAt?: string;
   isDemoPreview: boolean;
   errorMessage?: string;
+}
+
+export interface AiAvatarIdempotencyLock {
+  id: string;
+  userId: string;
+  idempotencyKey: string;
+  state: 'IN_PROGRESS' | 'BOUND' | 'FAILED_RELEASED';
+  lockToken: string;
+  generationId?: string;
+  leaseExpiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  lastError?: string;
+  failureHttpStatus?: number;
+  failureCode?: string;
 }
 
 
