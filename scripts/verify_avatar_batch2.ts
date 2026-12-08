@@ -1053,9 +1053,9 @@ async function runSuite() {
     const conc5UniqueGenIds = new Set(conc5Res.map((r) => r.body?.generation?.id).filter(Boolean));
     const conc5Leaders = conc5Res.filter((r) => r.status === 200 && r.body?.deduplicated !== true).length;
     const conc5Followers = conc5Res.filter((r) => r.status === 200 && r.body?.deduplicated === true).length;
-    const conc5AllGens = (await testDb.getGenerations(custA.user.id)).filter(
-      (g: any) => g.idempotencyKey === 'idem_conc_5_hardened'
-    );
+    const conc5AllGens = testDb
+      .getGenerations()
+      .filter((g: any) => g.userId === custA.user.id && g.idempotencyKey === 'idem_conc_5_hardened');
     console.log(
       `[CONCURRENT_5_TEST] statuses=${conc5Res.map((r) => r.status).join(',')} uniqueGens=${conc5UniqueGenIds.size} leaders=${conc5Leaders} followers=${conc5Followers} creditsDeducted=${balBefore5 - balAfter5} submitPosts=${wsCalls.submit}`
     );
@@ -1400,7 +1400,7 @@ async function runSuite() {
     console.log('\n=== TEST 16: Truthful Pre-Quote Receipts & Financial Audit Segregation ===');
     const { buildCustomerFinancialAuditReport } = await import('../src/services/audit/financialAuditService.ts');
     const completedAvatarGen = await testDb.getGenerationAuthoritative(liveGenId);
-    const allCustAGens = await testDb.getGenerations(custA.user.id);
+    const allCustAGens = testDb.getGenerations().filter((g) => g.userId === custA.user.id);
     const custAWallet = await testDb.getWalletAuthoritative(custA.user.id);
     const custATxs = testDb.getUserTransactions(custA.user.id);
     const custAUser = (await testDb.getUserAuthoritative(custA.user.id))!;
@@ -1413,7 +1413,7 @@ async function runSuite() {
       transactions: custATxs,
       generations: allCustAGens.filter((g) => g.id === liveGenId),
       payments: [],
-      fxStatus: { rate: 85, source: 'TEST_LIVE_FX', fetchedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600_000).toISOString(), isFresh: true, isFallback: false },
+      fxStatus: { rate: 85, source: 'TEST_LIVE_FX', fetchedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600_000).toISOString(), status: 'FRESH', isFresh: true, ttlMinutes: 60 },
       dataSourceLabel: 'VERIFY_AVATAR_BATCH2_HARDENING'
     });
     const auditedLiveLine = auditReport.generations.find((l) => l.generationId === liveGenId);
@@ -1432,6 +1432,223 @@ async function runSuite() {
         auditedLiveLine?.measuredProviderCostUsd === null &&
         auditedLiveLine?.estimatedTariffCostUsd === 0.1,
       `16.1 Mode A record uses QUOTED_PRE_EXECUTION / provider_pre_quote and Financial Audit reports measuredProviderSpendUsd=0, ACTUAL COST NOT RECORDED, estimatedTariffUsd=0.1`
+    );
+
+    // -------------------------------------------------------------------------
+    // 17. Hardening: Mandatory Idempotency Key + Crash-Window Recovery
+    // -------------------------------------------------------------------------
+    console.log('\n=== TEST 17: Mandatory Idempotency Key & Crash-Window Recovery ===');
+    const postGenerate = async (body: any) => {
+      const r = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify(body)
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const custABalance = async () => (await testDb.getWalletAuthoritative(custA.user.id)).balance;
+    const custAGenCount = () => testDb.getGenerations().filter((g) => g.userId === custA.user.id).length;
+
+    // 17.1 Missing / blank / empty / non-string key -> rejected BEFORE upload, pricing, reservation, submission
+    __setServerTestDeps({ resetRateLimits: true });
+    resetMockWaveSpeedCounters();
+    const balBeforeNoKey = await custABalance();
+    const gensBeforeNoKey = custAGenCount();
+    const noKeyVariants: Array<[string, any]> = [
+      ['missing', undefined],
+      ['blank', '   '],
+      ['empty', ''],
+      ['non_string', 12345]
+    ];
+    const noKeyResults: Array<{ variant: string; status: number; code?: string }> = [];
+    for (const [variant, keyVal] of noKeyVariants) {
+      const body: any = {
+        profileId: hardProfileId,
+        jobSessionId: `job_nokey_${variant}`,
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true
+      };
+      if (keyVal !== undefined) body.idempotencyKey = keyVal;
+      const r = await postGenerate(body);
+      noKeyResults.push({ variant, status: r.status, code: r.body?.code });
+    }
+    console.log(
+      `[NO_KEY_TEST] results=${JSON.stringify(noKeyResults)} uploadsTicket=${wsCalls.uploadsTicket} uploadPut=${wsCalls.uploadPut} price=${wsCalls.price} submit=${wsCalls.submit}`
+    );
+    assert(
+      noKeyResults.every((r) => r.status === 400 && r.code === 'IDEMPOTENCY_KEY_REQUIRED') &&
+        wsCalls.uploadsTicket === 0 &&
+        wsCalls.uploadPut === 0 &&
+        wsCalls.price === 0 &&
+        wsCalls.submit === 0 &&
+        (await custABalance()) === balBeforeNoKey &&
+        custAGenCount() === gensBeforeNoKey,
+      '17.1 Missing/blank/empty/non-string idempotencyKey -> 400 IDEMPOTENCY_KEY_REQUIRED with 0 uploads, 0 price calls, 0 reservations, 0 submissions, 0 generations'
+    );
+
+    // Helper: simulate a server process that DIED part-way through the leader sequence
+    // reserveCredits -> addGenerationAsync -> bindAvatarIdempotencyGeneration -> provider POST
+    const simulateCrashedLeader = async (
+      key: string,
+      stage: 'RESERVED_ONLY' | 'GEN_PERSISTED' | 'BOUND_DISPATCHING',
+      ageMs: number
+    ) => {
+      const claim = await testDb.claimOrJoinAvatarIdempotency({
+        userId: custA.user.id,
+        idempotencyKey: key,
+        leaseMs: 50
+      });
+      if (claim.outcome !== 'LEADER') throw new Error(`crash simulation expected LEADER, got ${claim.outcome}`);
+      const crashGenId = `gen_av_crash_${stage.toLowerCase()}_${crypto.randomBytes(3).toString('hex')}`;
+      const reserved = await testDb.reserveCredits(custA.user.id, 12, `Crash simulation ${stage}`, crashGenId);
+      if (!reserved) throw new Error('crash simulation could not reserve credits');
+      if (stage !== 'RESERVED_ONLY') {
+        const createdAt = new Date(Date.now() - ageMs).toISOString();
+        await testDb.addGenerationAsync({
+          id: crashGenId,
+          userId: custA.user.id,
+          templateId: 'ai_avatar_lip_sync',
+          templateTitle: 'Crash Simulation · Lip-Sync',
+          templateType: 'video',
+          aspectRatio: '9:16',
+          status: 'processing',
+          refundStatus: 'none',
+          submissionState: 'DISPATCHING',
+          creditCost: 12,
+          chargeStatus: 'reserved',
+          engine: 'AI_GENERATION',
+          model: 'wavespeed-ai/infinitetalk-fast',
+          workflow: 'AVATAR_LIP_SYNC',
+          avatarMode: 'lip_sync',
+          createdAt,
+          isAiGenerated: true,
+          idempotencyKey: key
+        } as any);
+      }
+      if (stage === 'BOUND_DISPATCHING') {
+        const bind = await testDb.bindAvatarIdempotencyGeneration({
+          lockId: claim.lockId,
+          lockToken: claim.lockToken,
+          generationId: crashGenId
+        });
+        if (!bind.bound) throw new Error('crash simulation could not bind lock');
+      }
+      await new Promise((r) => setTimeout(r, 90)); // let the dead leader's lease expire
+      return crashGenId;
+    };
+    const SIX_MIN_MS = 6 * 60 * 1000;
+    const reservationsForRefs = (refs: string[]) =>
+      testDb
+        .getUserTransactions(custA.user.id)
+        .filter((t) => t.type === 'generation' && t.amount < 0 && refs.includes(String(t.referenceId))).length;
+
+    // 17.2 Crash AFTER binding but BEFORE provider POST / BEFORE saving prediction id (windows 3 & 4)
+    __setServerTestDeps({ resetRateLimits: true });
+    resetMockWaveSpeedCounters();
+    const crashBoundId = await simulateCrashedLeader('idem_crash_bound_dispatching', 'BOUND_DISPATCHING', SIX_MIN_MS);
+    const balAfterBoundCrash = await custABalance();
+    const retryAfterBoundCrash = await postGenerate({
+      profileId: hardProfileId,
+      jobSessionId: 'job_crash_bound',
+      audioBase64: WAV_AUDIO_1,
+      audioRightsAcknowledged: true,
+      idempotencyKey: 'idem_crash_bound_dispatching'
+    });
+    const countsAfterBoundRetry = {
+      submit: wsCalls.submit,
+      uploadsTicket: wsCalls.uploadsTicket,
+      price: wsCalls.price
+    };
+    const advanceBoundRes = await fetch(`${baseUrl}/api/ai-avatar/jobs/${crashBoundId}`, { headers: authA }).then(
+      async (r) => ({ status: r.status, body: await r.json() })
+    );
+    const afterAdvanceBoundGen = await testDb.getGenerationAuthoritative(crashBoundId);
+    const retryAfterAdvanceRes = await postGenerate({
+      profileId: hardProfileId,
+      jobSessionId: 'job_crash_bound',
+      audioBase64: WAV_AUDIO_1,
+      audioRightsAcknowledged: true,
+      idempotencyKey: 'idem_crash_bound_dispatching'
+    });
+    console.log(
+      `[CRASH_BOUND_TEST] retry=${retryAfterBoundCrash.status} dedup=${retryAfterBoundCrash.body?.deduplicated} advanceStatus=${afterAdvanceBoundGen?.status} refundStatus=${afterAdvanceBoundGen?.refundStatus} retry2=${retryAfterAdvanceRes.status} submitPosts=${wsCalls.submit} uploads=${wsCalls.uploadsTicket} price=${wsCalls.price}`
+    );
+    assert(
+      retryAfterBoundCrash.status === 200 &&
+        retryAfterBoundCrash.body?.deduplicated === true &&
+        retryAfterBoundCrash.body?.generation?.id === crashBoundId &&
+        countsAfterBoundRetry.submit === 0 &&
+        countsAfterBoundRetry.uploadsTicket === 0 &&
+        countsAfterBoundRetry.price === 0 &&
+        (await custABalance()) === balAfterBoundCrash &&
+        reservationsForRefs([crashBoundId]) === 1,
+      '17.2a Retry after crash (bound, pre-POST/pre-prediction-id) returns the SAME generation: 0 new reservations, 0 uploads, 0 price calls, 0 provider POSTs'
+    );
+    assert(
+      advanceBoundRes.status === 200 &&
+        afterAdvanceBoundGen?.status === 'submission_unknown' &&
+        afterAdvanceBoundGen?.submissionState === 'SUBMISSION_UNKNOWN' &&
+        afterAdvanceBoundGen?.refundStatus !== 'refunded' &&
+        (await custABalance()) === balAfterBoundCrash &&
+        retryAfterAdvanceRes.status === 202 &&
+        retryAfterAdvanceRes.body?.submissionUnknown === true &&
+        wsCalls.submit === 0,
+      `17.2b Aged ambiguous DISPATCHING Avatar job becomes SUBMISSION_UNKNOWN: NO auto-refund, NO auto-resubmit, credits stay held for provider-history reconciliation (status=${afterAdvanceBoundGen?.status})`
+    );
+
+    // 17.3 Crash AFTER generation persisted but BEFORE lock binding (window 2)
+    __setServerTestDeps({ resetRateLimits: true });
+    resetMockWaveSpeedCounters();
+    const crashPersistedId = await simulateCrashedLeader('idem_crash_gen_persisted', 'GEN_PERSISTED', SIX_MIN_MS);
+    const balAfterPersistedCrash = await custABalance();
+    const retryAfterPersistedCrash = await postGenerate({
+      profileId: hardProfileId,
+      jobSessionId: 'job_crash_persisted',
+      audioBase64: WAV_AUDIO_1,
+      audioRightsAcknowledged: true,
+      idempotencyKey: 'idem_crash_gen_persisted'
+    });
+    await fetch(`${baseUrl}/api/ai-avatar/jobs/${crashPersistedId}`, { headers: authA }).then((r) => r.json());
+    const afterAdvancePersistedGen = await testDb.getGenerationAuthoritative(crashPersistedId);
+    const gensForPersistedKey = testDb
+      .getGenerations()
+      .filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === 'idem_crash_gen_persisted');
+    assert(
+      retryAfterPersistedCrash.status === 200 &&
+        retryAfterPersistedCrash.body?.deduplicated === true &&
+        retryAfterPersistedCrash.body?.generation?.id === crashPersistedId &&
+        gensForPersistedKey.length === 1 &&
+        wsCalls.submit === 0 &&
+        (await custABalance()) === balAfterPersistedCrash &&
+        afterAdvancePersistedGen?.status === 'submission_unknown' &&
+        afterAdvancePersistedGen?.refundStatus !== 'refunded',
+      '17.3 Retry after crash (generation persisted, lock unbound) reuses the SAME generation: 1 generation, 1 reservation, 0 provider POSTs, no premature refund'
+    );
+
+    // 17.4 Crash AFTER reservation but BEFORE generation persistence (window 1) -> OBSERVATION ONLY.
+    // This window is NOT modified by this PR: closing it needs a stable attempt-scoped generation id /
+    // reservation reference, i.e. a Wallet reservation-ordering change that requires Owner approval first.
+    __setServerTestDeps({ resetRateLimits: true });
+    resetMockWaveSpeedCounters();
+    const orphanReservationId = await simulateCrashedLeader('idem_crash_reserved_only', 'RESERVED_ONLY', 0);
+    const balBeforeWindow1Retry = await custABalance();
+    const retryAfterReservedCrash = await postGenerate({
+      profileId: hardProfileId,
+      jobSessionId: 'job_crash_reserved',
+      audioBase64: WAV_AUDIO_1,
+      audioRightsAcknowledged: true,
+      idempotencyKey: 'idem_crash_reserved_only'
+    });
+    const window1Gens = testDb
+      .getGenerations()
+      .filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === 'idem_crash_reserved_only');
+    const window1Reservations = reservationsForRefs([orphanReservationId, ...window1Gens.map((g) => g.id)]);
+    console.log(
+      `[CRASH_WINDOW_1_OBSERVATION] retryStatus=${retryAfterReservedCrash.status} generations=${window1Gens.length} reservationTransactions=${window1Reservations} additionalCreditsDeductedOnRetry=${balBeforeWindow1Retry - (await custABalance())} providerPosts=${wsCalls.submit} -> ${window1Reservations > 1 ? 'KNOWN_GAP_OPEN (orphan reservation, needs Owner-approved proposal)' : 'NO_GAP_OBSERVED'}`
+    );
+    assert(
+      wsCalls.submit <= 1,
+      '17.4 Window-1 retry never produces more than ONE provider POST (reservation gap documented separately, see docs/avatar-crash-window-proposal.md)'
     );
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files
