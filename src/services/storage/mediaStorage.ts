@@ -36,7 +36,11 @@ const PRIVATE_MEDIA_PREFIXES = [
   'user_gen_',
   'user_trimmed_video_',
   'faceswap_trimmed_',
-  'diag_media_'
+  'diag_media_',
+  'avatar_photo_',
+  'avatar_voice_',
+  'avatar_audio_',
+  'avatar_result_'
 ];
 
 export function isPrivateMediaFilename(fileName: string): boolean {
@@ -98,7 +102,29 @@ export function detectMediaFormatFromBuffer(buf: Buffer): { mimeType: string; ex
     if (brand === 'qt') {
       return { mimeType: 'video/quicktime', ext: 'mov' };
     }
+    if (brand === 'm4a' || brand === 'm4b') {
+      return { mimeType: 'audio/mp4', ext: 'm4a' };
+    }
     return { mimeType: 'video/mp4', ext: 'mp4' };
+  }
+  if (
+    buf.length >= 12 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WAVE'
+  ) {
+    return { mimeType: 'audio/wav', ext: 'wav' };
+  }
+  if (
+    (buf.length >= 3 && buf.toString('ascii', 0, 3) === 'ID3') ||
+    (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
+  ) {
+    if (buf[0] === 0xff && (buf[1] === 0xf1 || buf[1] === 0xf9)) {
+      return { mimeType: 'audio/aac', ext: 'aac' };
+    }
+    return { mimeType: 'audio/mpeg', ext: 'mp3' };
+  }
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'OggS') {
+    return { mimeType: 'audio/ogg', ext: 'ogg' };
   }
   return null;
 }
@@ -647,6 +673,21 @@ export class MediaStorageService {
       } else if (lowerCustomName.endsWith('.webm')) {
         mimeType = 'video/webm';
         ext = 'webm';
+      } else if (lowerCustomName.endsWith('.mp3')) {
+        mimeType = 'audio/mpeg';
+        ext = 'mp3';
+      } else if (lowerCustomName.endsWith('.wav')) {
+        mimeType = 'audio/wav';
+        ext = 'wav';
+      } else if (lowerCustomName.endsWith('.m4a')) {
+        mimeType = 'audio/mp4';
+        ext = 'm4a';
+      } else if (lowerCustomName.endsWith('.aac')) {
+        mimeType = 'audio/aac';
+        ext = 'aac';
+      } else if (lowerCustomName.endsWith('.ogg')) {
+        mimeType = 'audio/ogg';
+        ext = 'ogg';
       } else if (lowerCustomName.endsWith('.png')) {
         mimeType = 'image/png';
         ext = 'png';
@@ -674,10 +715,25 @@ export class MediaStorageService {
         buffer = Buffer.from(rawBase64, 'base64');
         if (mimeType.includes('webm')) {
           ext = 'webm';
-          mimeType = 'video/webm';
+          mimeType = mimeType.startsWith('audio/') ? 'audio/webm' : 'video/webm';
         } else if (mimeType.includes('quicktime')) {
           ext = 'mov';
           mimeType = 'video/quicktime';
+        } else if (mimeType.includes('mpeg') || mimeType.includes('mp3')) {
+          ext = 'mp3';
+          mimeType = 'audio/mpeg';
+        } else if (mimeType.includes('wav')) {
+          ext = 'wav';
+          mimeType = 'audio/wav';
+        } else if (mimeType.includes('x-m4a') || mimeType.includes('m4a') || mimeType === 'audio/mp4') {
+          ext = 'm4a';
+          mimeType = 'audio/mp4';
+        } else if (mimeType.includes('aac')) {
+          ext = 'aac';
+          mimeType = 'audio/aac';
+        } else if (mimeType.includes('ogg')) {
+          ext = 'ogg';
+          mimeType = 'audio/ogg';
         } else if (mimeType.includes('video') || mimeType.includes('mp4')) {
           ext = 'mp4';
           mimeType = 'video/mp4';
@@ -1229,6 +1285,11 @@ export class MediaStorageService {
         ext === '.mp4' ? 'video/mp4' :
         ext === '.webm' ? 'video/webm' :
         ext === '.mov' ? 'video/quicktime' :
+        ext === '.mp3' ? 'audio/mpeg' :
+        ext === '.wav' ? 'audio/wav' :
+        ext === '.m4a' ? 'audio/mp4' :
+        ext === '.aac' ? 'audio/aac' :
+        ext === '.ogg' ? 'audio/ogg' :
         ext === '.m3u8' ? 'application/vnd.apple.mpegurl' :
         ext === '.ts' ? 'video/mp2t' :
         ext === '.m4s' ? 'video/iso.segment' :
@@ -1284,6 +1345,11 @@ export class MediaStorageService {
         ext === '.mp4' ? 'video/mp4' :
         ext === '.webm' ? 'video/webm' :
         ext === '.mov' ? 'video/quicktime' :
+        ext === '.mp3' ? 'audio/mpeg' :
+        ext === '.wav' ? 'audio/wav' :
+        ext === '.m4a' ? 'audio/mp4' :
+        ext === '.aac' ? 'audio/aac' :
+        ext === '.ogg' ? 'audio/ogg' :
         ext === '.m3u8' ? 'application/vnd.apple.mpegurl' :
         ext === '.ts' ? 'video/mp2t' :
         ext === '.m4s' ? 'video/iso.segment' :
@@ -1367,6 +1433,45 @@ export class MediaStorageService {
     const safeName = path.basename(fileName);
     const fullPath = path.join(UPLOADS_DIR, safeName);
     return fs.existsSync(fullPath) ? fullPath : null;
+  }
+
+  /**
+   * Server-only owner-verified raw buffer reader for Private R2 or local test storage.
+   * Used when forwarding private customer photos/audio cleanly to WaveSpeed media uploads
+   * without opening public bucket access.
+   */
+  public async getAuthorizedMediaBuffer(
+    fileNameOrUrl: string,
+    ownerUserId: string
+  ): Promise<{ buffer: Buffer; mimeType: string; fileId: string } | null> {
+    const safeName = extractMediaFileIdFromRef(fileNameOrUrl);
+    if (!safeName || !ownerUserId) return null;
+    const streamRes = await this.getAuthorizedObjectStream(safeName, ownerUserId);
+    if (streamRes.statusCode !== 200 || !streamRes.body) {
+      return null;
+    }
+
+    const body: any = streamRes.body;
+    let buffer: Buffer;
+    if (Buffer.isBuffer(body)) {
+      buffer = body;
+    } else if (typeof body.transformToByteArray === 'function') {
+      buffer = Buffer.from(await body.transformToByteArray());
+    } else if (typeof body[Symbol.asyncIterator] === 'function') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of body) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      buffer = Buffer.concat(chunks);
+    } else {
+      return null;
+    }
+
+    return {
+      buffer,
+      mimeType: streamRes.mimeType || 'application/octet-stream',
+      fileId: safeName
+    };
   }
 
   public async deleteMedia(fileName: string): Promise<boolean> {

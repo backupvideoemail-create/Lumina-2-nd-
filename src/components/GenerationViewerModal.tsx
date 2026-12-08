@@ -540,7 +540,12 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                 <div>
                   <h4 className="text-base font-bold text-white">{gen.templateTitle}</h4>
                   <p className="text-xs text-stone-400 mt-0.5">
-                    Rendered via {gen.engine === 'AI_GENERATION' ? 'Gemini AI Studio' : 'Smart Motion Engine'}
+                    Rendered via{' '}
+                    {gen.templateId === 'ai_avatar_lip_sync' || gen.model === 'wavespeed-ai/infinitetalk-fast'
+                      ? 'WaveSpeed InfiniteTalk Fast'
+                      : gen.engine === 'AI_GENERATION'
+                      ? 'Gemini AI Studio'
+                      : 'Smart Motion Engine'}
                   </p>
                 </div>
                 <button
@@ -784,15 +789,17 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
               );
             })()}
 
-            <div className="text-center pt-2">
-              <button
-                onClick={handleCreateAgain}
-                className="text-xs text-stone-400 hover:text-[#d4af37] transition-colors inline-flex items-center gap-1.5"
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>Create another version with this template</span>
-              </button>
-            </div>
+            {currentTemplate && (
+              <div className="text-center pt-2">
+                <button
+                  onClick={handleCreateAgain}
+                  className="text-xs text-stone-400 hover:text-[#d4af37] transition-colors inline-flex items-center gap-1.5"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Create another version with this template</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

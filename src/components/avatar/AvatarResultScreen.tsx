@@ -10,9 +10,13 @@ import {
   RefreshCw,
   MessageCircle,
   ShieldCheck,
-  X
+  X,
+  Clock
 } from 'lucide-react';
-import { AiAvatarDemoResult, AiAvatarJobStage } from '../../types';
+import { AiAvatarDemoResult, AiAvatarJobStage, GenerationState } from '../../types';
+import { useApp } from '../../context/AppContext';
+import { downloadAuthorizedMedia } from '../../utils/authorizedMediaResolver';
+import { AuthorizedAvatarImage, AuthorizedAvatarVideo } from './AuthorizedAvatarMedia';
 
 interface AvatarResultScreenProps {
   result: AiAvatarDemoResult;
@@ -30,16 +34,37 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   result,
   onBack
 }) => {
+  const { pollAiAvatarJob, refreshGenerations, refreshUserData, reportAiAvatarGeneration } = useApp();
+
   const [stage, setStage] = useState<AiAvatarJobStage>(result.stage);
+  const [status, setStatus] = useState<GenerationState | undefined>(result.status);
+  const [resultVideoUrl, setResultVideoUrl] = useState<string | undefined>(result.resultVideoUrl);
+  const [errorMessage, setErrorMessage] = useState<string | undefined>(result.errorMessage);
+  const [refundStatus, setRefundStatus] = useState<AiAvatarDemoResult['refundStatus']>(result.refundStatus);
+  const [creditCost, setCreditCost] = useState<number | undefined>(result.creditCost);
+
+  const [isDownloading, setIsDownloading] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState('Likeness or voice consent concern');
   const [reportDetails, setReportDetails] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
 
-  // Automatic demo progression unless user selects a stage manually
   useEffect(() => {
+    setStage(result.stage);
+    setStatus(result.status);
+    setResultVideoUrl(result.resultVideoUrl);
+    setErrorMessage(result.errorMessage);
+    setRefundStatus(result.refundStatus);
+    setCreditCost(result.creditCost);
+  }, [result]);
+
+  // Demo-only progression strictly isolated to isDemoPreview === true
+  useEffect(() => {
+    if (!result.isDemoPreview) return;
     if (stage === 'completed' || stage === 'failed') return;
     const order: AiAvatarJobStage[] = ['preparing_audio', 'creating_video', 'saving_result', 'completed'];
     const idx = order.indexOf(stage);
@@ -48,10 +73,68 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
       setStage(order[idx + 1]);
     }, 1100);
     return () => clearTimeout(timer);
-  }, [stage]);
+  }, [result.isDemoPreview, stage]);
+
+  // Live backend polling for Mode A real jobs
+  useEffect(() => {
+    if (result.isDemoPreview || !result.generationId) return;
+    if (stage === 'completed' || stage === 'failed' || status === 'submission_unknown') return;
+
+    let cancelled = false;
+    const runPoll = async () => {
+      const res = await pollAiAvatarJob(result.generationId!);
+      if (cancelled || !res.ok || !res.generation) return;
+
+      const gen = res.generation;
+      if (res.stage) setStage(res.stage);
+      setStatus(gen.status);
+      if (gen.resultMediaUrl) setResultVideoUrl(gen.resultMediaUrl);
+      if (gen.error) setErrorMessage(gen.error);
+      if (gen.refundStatus) setRefundStatus(gen.refundStatus);
+      if (typeof gen.creditCost === 'number') setCreditCost(gen.creditCost);
+
+      if (gen.status === 'completed' || gen.status === 'failed') {
+        await Promise.all([refreshGenerations(), refreshUserData()]);
+      }
+    };
+
+    const interval = setInterval(runPoll, 2500);
+    runPoll();
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [result.isDemoPreview, result.generationId, stage, status, pollAiAvatarJob, refreshGenerations, refreshUserData]);
+
+  const isSubmissionUnknown = !result.isDemoPreview && status === 'submission_unknown';
+
+  const handleDownload = async () => {
+    if (result.isDemoPreview) {
+      setDownloadNotice('Download is disabled in Demo preview (no real MP4 rendered).');
+      return;
+    }
+    if (!resultVideoUrl || isDownloading) {
+      setDownloadNotice('Final video file is not ready yet.');
+      return;
+    }
+    setIsDownloading(true);
+    setDownloadNotice(null);
+    const dl = await downloadAuthorizedMedia({
+      rawUrl: resultVideoUrl,
+      preferredFilename: `aiprime_avatar_${result.avatarName}_${result.generationId || result.id}`,
+      mediaKind: 'video'
+    });
+    setIsDownloading(false);
+    if (dl.ok) {
+      setDownloadNotice(`Saved cleanly as ${dl.filename || 'video.mp4'}`);
+    } else {
+      setDownloadNotice(dl.error || 'Download failed. Please retry.');
+    }
+  };
 
   const handleShare = async () => {
-    const shareText = `AI-generated Avatar preview from AI Prime Studio (${result.avatarName})`;
+    const shareText = `AI-generated Avatar video from AI Prime Studio (${result.avatarName})`;
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
@@ -74,11 +157,34 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   };
 
   const whatsappHref = `https://wa.me/?text=${encodeURIComponent(
-    `Check out my AI-generated Avatar from AI Prime Studio: ${window.location.href}`
+    `Check out my AI-generated Avatar video from AI Prime Studio: ${window.location.href}`
   )}`;
 
-  const handleSubmitReport = (e: React.FormEvent) => {
+  const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
+    setReportError(null);
+
+    if (result.isDemoPreview) {
+      setReportSubmitted(true);
+      setTimeout(() => {
+        setReportSubmitted(false);
+        setReportOpen(false);
+        setReportDetails('');
+      }, 1500);
+      return;
+    }
+
+    setReportSubmitting(true);
+    const res = await reportAiAvatarGeneration({
+      generationId: result.generationId,
+      reason: reportReason,
+      details: reportDetails.trim()
+    });
+    setReportSubmitting(false);
+    if (!res.ok) {
+      setReportError(res.error || 'Could not submit report.');
+      return;
+    }
     setReportSubmitted(true);
     setTimeout(() => {
       setReportSubmitted(false);
@@ -102,10 +208,12 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
             </button>
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
-                Avatar Result Preview
+                {result.isDemoPreview ? 'Avatar Result Preview' : 'Avatar Lip-Sync Result'}
               </h1>
               <p className="text-xs text-stone-400 truncate">
-                Batch 1 Demo Shell · Private video preview workflow
+                {result.isDemoPreview
+                  ? 'Demo preview mode · Zero credits charged'
+                  : `Saved in My Creations${typeof creditCost === 'number' ? ` · ${creditCost} Credits` : ''}`}
               </p>
             </div>
           </div>
@@ -122,99 +230,135 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
-        {/* Stage Switcher for Batch 1 Inspection */}
-        <div className="p-3.5 rounded-2xl bg-[#12151D] border border-white/10 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-white">Pipeline Status</span>
-            <span className="text-stone-400">Tap any state to inspect UI</span>
+        {/* Stage Switcher strictly ONLY for Demo Preview */}
+        {result.isDemoPreview && (
+          <div className="p-3.5 rounded-2xl bg-[#12151D] border border-white/10 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-white">Pipeline Status (Demo Inspector)</span>
+              <span className="text-stone-400">Tap any state to inspect UI</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                ...STAGE_STEPS,
+                { id: 'failed' as AiAvatarJobStage, label: 'Failed' }
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setStage(item.id)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                    stage === item.id
+                      ? item.id === 'failed'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-[#d4af37] text-black'
+                      : 'bg-[#07080C] text-stone-300 border border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              ...STAGE_STEPS,
-              { id: 'failed' as AiAvatarJobStage, label: 'Failed' }
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setStage(item.id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
-                  stage === item.id
-                    ? item.id === 'failed'
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-[#d4af37] text-black'
-                    : 'bg-[#07080C] text-stone-300 border border-white/10 hover:border-white/25'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
 
-        {/* Private Preview Card */}
+        {/* Private Preview / Live Video Card */}
         <section className="rounded-3xl overflow-hidden bg-[#12151D] border border-purple-500/35 shadow-2xl">
-          <div className="relative aspect-[9/16] max-h-[480px] w-full bg-[#090A0F] flex items-center justify-center overflow-hidden">
-            <img
-              src={result.avatarPhotoUrl}
-              alt={result.avatarName}
-              referrerPolicy="no-referrer"
-              className={`w-full h-full object-cover ${
-                stage !== 'completed' ? 'brightness-50 blur-[2px]' : ''
-              }`}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/40" />
+          <div className="relative aspect-[9/16] max-h-[520px] w-full bg-[#090A0F] flex items-center justify-center overflow-hidden">
+            {stage === 'completed' && !result.isDemoPreview && resultVideoUrl ? (
+              <AuthorizedAvatarVideo src={resultVideoUrl} className="w-full h-full object-contain bg-black" />
+            ) : (
+              <>
+                <AuthorizedAvatarImage
+                  src={result.avatarPhotoUrl}
+                  alt={result.avatarName}
+                  className={`w-full h-full object-cover ${
+                    stage !== 'completed' || isSubmissionUnknown ? 'brightness-50 blur-[2px]' : ''
+                  }`}
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/40" />
+              </>
+            )}
 
             {/* Mandatory AI-generated Transparency Label */}
-            <div className="absolute top-4 left-4 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-bold text-white">
+            <div className="absolute top-4 left-4 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-bold text-white pointer-events-none">
               <Sparkles className="w-3.5 h-3.5 text-[#f5d77f]" />
               <span>AI-generated · AI Prime Studio</span>
             </div>
 
-            <div className="absolute top-4 right-4 z-10 px-2.5 py-1 rounded-xl bg-black/75 border border-white/15 text-[11px] font-semibold text-purple-200">
-              Private Demo Preview
+            <div className="absolute top-4 right-4 z-10 px-2.5 py-1 rounded-xl bg-black/75 border border-white/15 text-[11px] font-semibold text-purple-200 pointer-events-none">
+              {result.isDemoPreview ? 'Private Demo Preview' : 'Private Studio Output'}
             </div>
 
+            {/* Submission Unknown Overlay (Freeze state — zero auto-refund / zero retry) */}
+            {isSubmissionUnknown && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center">
+                <div className="max-w-sm space-y-3 bg-black/75 backdrop-blur-md p-5 rounded-2xl border border-amber-400/45">
+                  <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-950/80 border border-amber-400/60 flex items-center justify-center">
+                    <Clock className="w-6 h-6 text-amber-300" />
+                  </div>
+                  <h2 className="text-base font-extrabold text-white">Submission Verification In Progress</h2>
+                  <p className="text-xs text-stone-300 leading-relaxed">
+                    {errorMessage ||
+                      'Provider request timed out before returning a job ID. Held safely in My Creations to prevent duplicate charges or retries.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Center Stage Status Overlay */}
-            {stage !== 'completed' && stage !== 'failed' && (
-              <div className="relative z-10 p-6 text-center space-y-3 max-w-xs">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-black/70 border border-[#d4af37]/50 flex items-center justify-center">
-                  <RefreshCw className="w-7 h-7 text-[#f5d77f] animate-spin" />
-                </div>
-                <h2 className="text-lg font-extrabold text-white">
-                  {STAGE_STEPS.find((s) => s.id === stage)?.label}
-                </h2>
-                <p className="text-xs text-stone-300">
-                  {stage === 'preparing_audio' && 'Preparing audio track for lip-sync alignment...'}
-                  {stage === 'creating_video' && 'Rendering avatar facial motion (Batch 1 UI preview)...'}
-                  {stage === 'saving_result' && 'Securing private output stream...'}
-                </p>
-              </div>
-            )}
-
-            {stage === 'failed' && (
-              <div className="relative z-10 p-6 text-center space-y-3 max-w-sm">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-950/80 border border-rose-500/60 flex items-center justify-center">
-                  <AlertTriangle className="w-7 h-7 text-rose-400" />
-                </div>
-                <h2 className="text-lg font-extrabold text-white">Generation Failed</h2>
-                <p className="text-xs text-stone-300">
-                  {result.errorMessage || 'Simulated failure preview (Batch 1 UI shell only; live generation and credit billing/refund logic are not connected yet).'}
-                </p>
-                <div className="p-3 rounded-xl bg-black/70 border border-emerald-500/40 text-xs text-emerald-300 inline-flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>UI preview mode · No credits charged</span>
+            {!isSubmissionUnknown && stage !== 'completed' && stage !== 'failed' && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center">
+                <div className="max-w-xs space-y-3">
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-black/70 border border-[#d4af37]/50 flex items-center justify-center">
+                    <RefreshCw className="w-7 h-7 text-[#f5d77f] animate-spin" />
+                  </div>
+                  <h2 className="text-lg font-extrabold text-white">
+                    {STAGE_STEPS.find((s) => s.id === stage)?.label}
+                  </h2>
+                  <p className="text-xs text-stone-300">
+                    {stage === 'preparing_audio' && 'Preparing audio track for lip-sync alignment...'}
+                    {stage === 'creating_video' &&
+                      (result.isDemoPreview
+                        ? 'Rendering avatar facial motion (Demo preview)...'
+                        : 'WaveSpeed InfiniteTalk Fast is rendering your lip-sync video...')}
+                    {stage === 'saving_result' && 'Saving verified video privately to your Creations library...'}
+                  </p>
                 </div>
               </div>
             )}
 
-            {stage === 'completed' && (
+            {stage === 'failed' && !isSubmissionUnknown && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center">
+                <div className="max-w-sm space-y-3 bg-black/75 backdrop-blur-md p-5 rounded-2xl border border-rose-500/45">
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-950/80 border border-rose-500/60 flex items-center justify-center">
+                    <AlertTriangle className="w-7 h-7 text-rose-400" />
+                  </div>
+                  <h2 className="text-lg font-extrabold text-white">Generation Failed</h2>
+                  <p className="text-xs text-stone-300">
+                    {errorMessage || 'Provider failed to generate this Lip-Sync video.'}
+                  </p>
+                  <div className="p-3 rounded-xl bg-black/70 border border-emerald-500/40 text-xs text-emerald-300 inline-flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {result.isDemoPreview
+                        ? 'UI preview mode · No credits charged'
+                        : refundStatus === 'refunded' && typeof creditCost === 'number'
+                        ? `${creditCost} Credits automatically refunded`
+                        : 'Credits automatically refunded'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {stage === 'completed' && result.isDemoPreview && (
               <div className="absolute bottom-4 inset-x-4 z-10 flex items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" /> Completed (Demo Preview)
                   </p>
                   <p className="text-xs text-stone-200 mt-0.5">
-                    {result.avatarName} · {result.mode === 'lip_sync' ? 'Sing / Lip-Sync' : 'Speak My Script'}
+                    {result.avatarName} · Sing / Lip-Sync
                   </p>
                 </div>
               </div>
@@ -225,12 +369,14 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           <div className="p-4 border-t border-white/10 grid grid-cols-4 gap-2 text-center">
             {STAGE_STEPS.map((step, index) => {
               const currentIdx = STAGE_STEPS.findIndex((s) => s.id === stage);
-              const isDone = stage === 'completed' || (currentIdx >= 0 && index <= currentIdx);
+              const isDone =
+                !isSubmissionUnknown &&
+                (stage === 'completed' || (currentIdx >= 0 && index <= currentIdx));
               return (
                 <div
                   key={step.id}
                   className={`p-2 rounded-xl text-[11px] font-bold border ${
-                    stage === 'failed'
+                    stage === 'failed' || isSubmissionUnknown
                       ? 'bg-[#07080C] border-white/10 text-stone-500'
                       : isDone
                       ? 'bg-emerald-950/40 border-emerald-500/45 text-emerald-200'
@@ -248,13 +394,12 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
         <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
-            onClick={() =>
-              setDownloadNotice('Download is disabled in Batch 1 demo preview (no real MP4 rendered yet).')
-            }
-            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isDownloading || (!result.isDemoPreview && stage !== 'completed')}
+            onClick={handleDownload}
+            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
-            <Download className="w-4 h-4" />
-            <span>Download</span>
+            {isDownloading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            <span>{isDownloading ? 'Saving MP4…' : 'Download'}</span>
           </button>
 
           <a
@@ -305,6 +450,12 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
 
             {!reportSubmitted ? (
               <form onSubmit={handleSubmitReport} className="space-y-3">
+                {reportError && (
+                  <p className="text-xs text-rose-300 bg-rose-950/60 border border-rose-500/40 p-2 rounded-lg">
+                    {reportError}
+                  </p>
+                )}
+
                 <select
                   value={reportReason}
                   onChange={(e) => setReportReason(e.target.value)}
@@ -334,17 +485,24 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer"
+                    disabled={reportSubmitting}
+                    className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
                   >
-                    Submit Flag
+                    {reportSubmitting ? 'Submitting…' : 'Submit Flag'}
                   </button>
                 </div>
               </form>
             ) : (
               <div className="py-5 text-center space-y-2">
                 <CheckCircle2 className="w-9 h-9 text-emerald-400 mx-auto" />
-                <p className="text-sm font-bold text-white">Flag Recorded (Demo Preview)</p>
-                <p className="text-xs text-stone-400">In live mode this submits directly to safety review via /api/reports.</p>
+                <p className="text-sm font-bold text-white">
+                  {result.isDemoPreview ? 'Flag Recorded (Demo Preview)' : 'Report Submitted'}
+                </p>
+                <p className="text-xs text-stone-400">
+                  {result.isDemoPreview
+                    ? 'In live mode this submits directly to safety review via /api/reports.'
+                    : 'Your safety report has been recorded for review.'}
+                </p>
               </div>
             )}
           </div>

@@ -25,6 +25,22 @@ import {
   resolveCanonicalModelId,
   resolveTemplateCapability
 } from '../pricing/pricingService.ts';
+import {
+  requestModelQuote,
+  submitInfiniteTalkFast,
+  getPredictionResult,
+  INFINITETALK_FAST_MODEL_ID,
+  OMNIVOICE_VOICE_CLONE_MODEL_ID,
+  type ParsedQuote,
+  type WaveSpeedSubmitResult,
+  type WaveSpeedPredictionState
+} from './waveSpeedAvatarAdapter.ts';
+import {
+  uploadMediaToWaveSpeed,
+  type WaveSpeedUploadInput,
+  type WaveSpeedUploadResult
+} from './waveSpeedMediaUpload.ts';
+import type { WaveSpeedDeps } from './waveSpeedCommon.ts';
 
 export interface ModelEvaluationCandidate {
   modelId: string;
@@ -548,6 +564,81 @@ export class AIRouter {
       previousGenerationId: params.previousGenerationId
     });
   }
+
+  // 6. AI Avatar Studio — Mode A (WaveSpeedAI InfiniteTalk Fast)
+  async uploadWaveSpeedAvatarMedia(
+    params: WaveSpeedUploadInput,
+    deps?: WaveSpeedDeps
+  ): Promise<WaveSpeedUploadResult> {
+    return await uploadMediaToWaveSpeed(params, deps);
+  }
+
+  async quoteWaveSpeedAvatar(
+    params: {
+      modelId?: string;
+      imageUrl: string;
+      audioUrl: string;
+      prompt?: string;
+      seed?: number;
+    },
+    deps?: WaveSpeedDeps
+  ): Promise<ParsedQuote | { ok: false; code: 'MISSING_API_KEY' | 'NETWORK_ERROR'; message: string }> {
+    const modelId = resolveCanonicalModelId(params.modelId || INFINITETALK_FAST_MODEL_ID) || INFINITETALK_FAST_MODEL_ID;
+    if (modelId === OMNIVOICE_VOICE_CLONE_MODEL_ID || modelId.includes('omnivoice')) {
+      throw new Error('MODE_B_NOT_READY: Speak My Script (OmniVoice / Gemini TTS) is not enabled in Batch 2.');
+    }
+    const entry = getRegisteredModelEntry(modelId);
+    if (!entry || entry.provider !== 'wavespeed' || entry.adapterId !== 'waveSpeedAvatarAdapter') {
+      throw new Error(`PROVIDER_ROUTING_MISMATCH: Model '${modelId}' is not a registered WaveSpeed Avatar model.`);
+    }
+    if (!params.imageUrl?.trim() || !params.audioUrl?.trim()) {
+      throw new Error('VALIDATION_ERROR: Complete image and audio URLs are required before calling /api/v3/model/price.');
+    }
+    return await requestModelQuote(
+      INFINITETALK_FAST_MODEL_ID,
+      {
+        image: params.imageUrl.trim(),
+        audio: params.audioUrl.trim(),
+        ...(params.prompt?.trim() ? { prompt: params.prompt.trim() } : {}),
+        ...(typeof params.seed === 'number' && Number.isFinite(params.seed) ? { seed: Math.trunc(params.seed) } : {})
+      },
+      deps
+    );
+  }
+
+  async submitWaveSpeedLipSync(
+    params: {
+      modelId?: string;
+      imageUrl: string;
+      audioUrl: string;
+      prompt?: string;
+      maskImageUrl?: string;
+      seed?: number;
+    },
+    deps?: WaveSpeedDeps
+  ): Promise<WaveSpeedSubmitResult> {
+    const modelId = resolveCanonicalModelId(params.modelId || INFINITETALK_FAST_MODEL_ID) || INFINITETALK_FAST_MODEL_ID;
+    if (modelId !== INFINITETALK_FAST_MODEL_ID) {
+      throw new Error(`PROVIDER_ROUTING_MISMATCH: Mode A lip-sync requires '${INFINITETALK_FAST_MODEL_ID}', received '${modelId}'.`);
+    }
+    return await submitInfiniteTalkFast(
+      {
+        imageUrl: params.imageUrl,
+        audioUrl: params.audioUrl,
+        prompt: params.prompt,
+        maskImageUrl: params.maskImageUrl,
+        seed: params.seed
+      },
+      deps
+    );
+  }
+
+  async pollWaveSpeedAvatarPrediction(
+    params: { predictionId: string; resultUrl?: string },
+    deps?: WaveSpeedDeps
+  ): Promise<WaveSpeedPredictionState> {
+    return await getPredictionResult(params, deps);
+  }
 }
 
 export const aiRouter = new AIRouter();
@@ -563,3 +654,4 @@ export const generateFaceSwapVideo = (params: FaceSwapParams) =>
 
 export const processTemplate = (params: TemplateProcessParams) =>
   aiRouter.processTemplate(params);
+

@@ -38,7 +38,10 @@ import type {
   TutorialVideoItem,
   TutorialsByPlacement,
   TutorialPlacementGuide,
-  TutorialGuidesByPlacement
+  TutorialGuidesByPlacement,
+  AiAvatarProfile,
+  AiAvatarConsentRecord,
+  AiAvatarAudioRightsConsent
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -1024,6 +1027,9 @@ export interface ProductionDatabaseSchema {
   faceSwapTutorial?: FaceSwapTutorialVideoConfig;
   tutorialsByPlacement?: TutorialsByPlacement;
   tutorialGuidesByPlacement?: TutorialGuidesByPlacement;
+  avatarProfiles?: Record<string, AiAvatarProfile>;
+  avatarConsentAudits?: AiAvatarConsentRecord[];
+  avatarAudioRights?: Record<string, AiAvatarAudioRightsConsent>;
 }
 
 export const TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
@@ -1582,6 +1588,9 @@ export class ProductionDatabase {
         faceSwapTutorial: undefined,
         tutorialsByPlacement: createEmptyTutorialsByPlacement(),
         tutorialGuidesByPlacement: createEmptyTutorialGuidesByPlacement(),
+        avatarProfiles: {},
+        avatarConsentAudits: [],
+        avatarAudioRights: {},
         generationGate: {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1645,7 +1654,10 @@ export class ProductionDatabase {
         faceSwapCatsDoc,
         feedbackSnap,
         tutorialDoc,
-        tutorialsMapDoc
+        tutorialsMapDoc,
+        avatarProfilesSnap,
+        avatarConsentAuditsSnap,
+        avatarAudioRightsSnap
       ] = await Promise.all([
         fsDb.collection('wallets').get(),
         fsDb.collection('users').get(),
@@ -1670,7 +1682,10 @@ export class ProductionDatabase {
         optionalGet(fsDb.collection('config').doc('faceswap_categories').get()),
         optionalGet(fsDb.collection('customer_feedback').orderBy('createdAt', 'desc').limit(150).get()),
         optionalGet(fsDb.collection('config').doc('faceswap_tutorial').get()),
-        optionalGet(fsDb.collection('config').doc('tutorials_by_placement').get())
+        optionalGet(fsDb.collection('config').doc('tutorials_by_placement').get()),
+        optionalGet(fsDb.collection('avatar_profiles').get()),
+        optionalGet(fsDb.collection('avatar_consent_audits').get()),
+        optionalGet(fsDb.collection('avatar_audio_rights').get())
       ]);
 
       // 1. Wallets
@@ -1889,6 +1904,31 @@ export class ProductionDatabase {
         this.db.customerFeedback = loadedFeedback.sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
+      }
+
+      // 16. Hydrate AI Avatar Studio Profiles, Consent Audits & Audio Rights Audits
+      if (avatarProfilesSnap && !avatarProfilesSnap.empty) {
+        const profilesMap: Record<string, AiAvatarProfile> = { ...(this.db.avatarProfiles || {}) };
+        avatarProfilesSnap.forEach((d: any) => {
+          const p = d.data() as AiAvatarProfile;
+          if (p?.id) profilesMap[p.id] = p;
+        });
+        this.db.avatarProfiles = profilesMap;
+      }
+      if (avatarConsentAuditsSnap && !avatarConsentAuditsSnap.empty) {
+        const audits: AiAvatarConsentRecord[] = [];
+        avatarConsentAuditsSnap.forEach((d: any) => {
+          audits.push(d.data() as AiAvatarConsentRecord);
+        });
+        this.db.avatarConsentAudits = audits;
+      }
+      if (avatarAudioRightsSnap && !avatarAudioRightsSnap.empty) {
+        const rightsMap: Record<string, AiAvatarAudioRightsConsent> = { ...(this.db.avatarAudioRights || {}) };
+        avatarAudioRightsSnap.forEach((d: any) => {
+          const r = d.data() as AiAvatarAudioRightsConsent;
+          if (d.id) rightsMap[d.id] = r;
+        });
+        this.db.avatarAudioRights = rightsMap;
       }
 
       if (!isIsolatedTestEnv) {
@@ -2133,6 +2173,9 @@ export class ProductionDatabase {
         parsed.customerFeedback = Array.isArray(parsed.customerFeedback) ? parsed.customerFeedback : [];
         parsed.faceSwapTutorial = parsed.faceSwapTutorial || undefined;
         parsed.tutorialsByPlacement = normalizeTutorialsByPlacement(parsed.tutorialsByPlacement, parsed.faceSwapTutorial);
+        parsed.avatarProfiles = parsed.avatarProfiles || {};
+        parsed.avatarConsentAudits = Array.isArray(parsed.avatarConsentAudits) ? parsed.avatarConsentAudits : [];
+        parsed.avatarAudioRights = parsed.avatarAudioRights || {};
         parsed.generationGate = parsed.generationGate || {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -2171,6 +2214,9 @@ export class ProductionDatabase {
       customFaceSwapCategories: [],
       customerFeedback: [],
       faceSwapTutorial: undefined,
+      avatarProfiles: {},
+      avatarConsentAudits: [],
+      avatarAudioRights: {},
       generationGate: {
         customerGenerationPaused: false,
         reason: 'Customer generation is active.',
@@ -6656,6 +6702,559 @@ export class ProductionDatabase {
     this.save();
     return target;
   }
+
+  /* =========================================================================
+     AI AVATAR STUDIO — BATCH 2 PROFILES (MAX 5 ATOMIC), VERSIONED CONSENT
+     AUDITS & PER-JOB AUDIO RIGHTS CONSENTS
+  ========================================================================= */
+
+  public async getUserAvatarProfilesAuthoritative(userId: string): Promise<AiAvatarProfile[]> {
+    if (!userId) return [];
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to list avatar profiles.');
+    }
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const snap = await fsDb
+        .collection('avatar_profiles')
+        .where('userId', '==', userId)
+        .get();
+      const map = { ...(this.db.avatarProfiles || {}) };
+      const list: AiAvatarProfile[] = [];
+      if (snap && !snap.empty) {
+        snap.forEach((doc: any) => {
+          const p = doc.data() as AiAvatarProfile;
+          if (p?.id) {
+            map[p.id] = p;
+            if (p.status !== 'deleted') list.push(p);
+          }
+        });
+      }
+      this.db.avatarProfiles = map;
+      return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+    const profilesMap = this.db.avatarProfiles || {};
+    return Object.values(profilesMap)
+      .filter((p) => p.userId === userId && p.status !== 'deleted')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  public async getAvatarProfileAuthoritative(profileId: string): Promise<AiAvatarProfile | null> {
+    if (!profileId) return null;
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to fetch avatar profile.');
+    }
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const doc = await fsDb.collection('avatar_profiles').doc(profileId).get();
+      if (doc.exists) {
+        const p = doc.data() as AiAvatarProfile;
+        if (!this.db.avatarProfiles) this.db.avatarProfiles = {};
+        this.db.avatarProfiles[profileId] = p;
+        return p;
+      }
+    }
+    return this.db.avatarProfiles?.[profileId] || null;
+  }
+
+  public async getAvatarConsentAuditsForProfile(
+    userId: string,
+    profileId: string
+  ): Promise<AiAvatarConsentRecord[]> {
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const snap = await fsDb
+        .collection('avatar_consent_audits')
+        .where('profileId', '==', profileId)
+        .get();
+      const out: AiAvatarConsentRecord[] = [];
+      if (snap && !snap.empty) {
+        snap.forEach((doc: any) => {
+          const r = doc.data() as AiAvatarConsentRecord;
+          if (r && r.userId === userId) out.push(r);
+        });
+      }
+      return out.sort((a, b) => new Date(a.acceptedAt).getTime() - new Date(b.acceptedAt).getTime());
+    }
+    return (this.db.avatarConsentAudits || [])
+      .filter((r) => r.profileId === profileId && r.userId === userId)
+      .sort((a, b) => new Date(a.acceptedAt).getTime() - new Date(b.acceptedAt).getTime());
+  }
+
+  public async createAvatarProfileAtomic(params: {
+    userId: string;
+    name: string;
+    photoFileId: string;
+    photoPreviewUrl: string;
+    photoConsentAccepted: boolean;
+    photoPolicyVersion: string;
+    voiceSampleFileId?: string;
+    voiceSampleName?: string;
+    voiceSamplePreviewUrl?: string;
+    voiceConsentAccepted?: boolean;
+    voicePolicyVersion?: string;
+    maxActiveProfiles?: number;
+  }): Promise<AiAvatarProfile> {
+    const maxActive = params.maxActiveProfiles ?? 5;
+    if (!params.photoConsentAccepted) {
+      throw new Error('PHOTO_CONSENT_REQUIRED');
+    }
+    if (params.voiceSampleFileId && !params.voiceConsentAccepted) {
+      throw new Error('VOICE_CONSENT_REQUIRED');
+    }
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to create avatar profile.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const profileId = `avatar_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const photoConsent: AiAvatarConsentRecord = {
+      id: `avc_photo_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      profileId,
+      userId: params.userId,
+      consentType: 'photo_likeness',
+      mediaFileId: params.photoFileId,
+      mediaVersion: 1,
+      policyVersion: params.photoPolicyVersion,
+      accepted: true,
+      acceptedAt: nowIso,
+      auditRef: `audit_photo_${crypto.randomBytes(6).toString('hex')}`,
+      status: 'active'
+    };
+
+    const voiceConsent: AiAvatarConsentRecord | undefined =
+      params.voiceSampleFileId && params.voiceConsentAccepted
+        ? {
+            id: `avc_voice_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+            profileId,
+            userId: params.userId,
+            consentType: 'voice_cloning',
+            mediaFileId: params.voiceSampleFileId,
+            mediaVersion: 1,
+            policyVersion: params.voicePolicyVersion || params.photoPolicyVersion,
+            accepted: true,
+            acceptedAt: nowIso,
+            auditRef: `audit_voice_${crypto.randomBytes(6).toString('hex')}`,
+            status: 'active'
+          }
+        : undefined;
+
+    const newProfile: AiAvatarProfile = {
+      id: profileId,
+      userId: params.userId,
+      name: params.name.trim() || 'My Studio Avatar',
+      photoFileId: params.photoFileId,
+      photoMediaVersion: 1,
+      photoPreviewUrl: params.photoPreviewUrl,
+      ...(params.voiceSampleFileId
+        ? {
+            voiceSampleFileId: params.voiceSampleFileId,
+            voiceMediaVersion: 1,
+            voiceSampleName: params.voiceSampleName || 'Voice Reference',
+            voiceSamplePreviewUrl: params.voiceSamplePreviewUrl
+          }
+        : {}),
+      photoConsentAccepted: true,
+      voiceConsentAccepted: Boolean(voiceConsent),
+      photoConsent,
+      ...(voiceConsent ? { voiceConsent } : {}),
+      status: 'active',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isLocalDemo: false
+    };
+
+    const fsDb = this.firestoreDb;
+    if (fsDb && typeof fsDb.runTransaction === 'function') {
+      await fsDb.runTransaction(async (t: any) => {
+        const activeQuery = fsDb
+          .collection('avatar_profiles')
+          .where('userId', '==', params.userId)
+          .where('status', '==', 'active');
+        const activeSnap = await t.get(activeQuery);
+        if (activeSnap.size >= maxActive) {
+          throw new Error(`MAX_AVATAR_PROFILES_REACHED: Maximum ${maxActive} saved Avatar Profiles allowed per account.`);
+        }
+        const profilePayload = JSON.parse(JSON.stringify(newProfile));
+        assertValidFirestoreEntity(profilePayload);
+        t.set(fsDb.collection('avatar_profiles').doc(profileId), profilePayload);
+
+        const photoAuditPayload = JSON.parse(JSON.stringify(photoConsent));
+        assertValidFirestoreEntity(photoAuditPayload);
+        t.set(fsDb.collection('avatar_consent_audits').doc(photoConsent.id), photoAuditPayload);
+
+        if (voiceConsent) {
+          const voiceAuditPayload = JSON.parse(JSON.stringify(voiceConsent));
+          assertValidFirestoreEntity(voiceAuditPayload);
+          t.set(fsDb.collection('avatar_consent_audits').doc(voiceConsent.id), voiceAuditPayload);
+        }
+      });
+
+      if (!this.db.avatarProfiles) this.db.avatarProfiles = {};
+      this.db.avatarProfiles[profileId] = newProfile;
+      if (!this.db.avatarConsentAudits) this.db.avatarConsentAudits = [];
+      this.db.avatarConsentAudits.push(photoConsent);
+      if (voiceConsent) this.db.avatarConsentAudits.push(voiceConsent);
+      this.save();
+      return newProfile;
+    }
+
+    // Synchronous atomic check-and-insert for isolated test / local fallback
+    if (!this.db.avatarProfiles) this.db.avatarProfiles = {};
+    if (!this.db.avatarConsentAudits) this.db.avatarConsentAudits = [];
+    const activeCount = Object.values(this.db.avatarProfiles).filter(
+      (p) => p.userId === params.userId && p.status !== 'deleted'
+    ).length;
+    if (activeCount >= maxActive) {
+      throw new Error(`MAX_AVATAR_PROFILES_REACHED: Maximum ${maxActive} saved Avatar Profiles allowed per account.`);
+    }
+    this.db.avatarProfiles[profileId] = newProfile;
+    this.db.avatarConsentAudits.push(photoConsent);
+    if (voiceConsent) this.db.avatarConsentAudits.push(voiceConsent);
+    this.save();
+    return newProfile;
+  }
+
+  public async updateAvatarProfileAtomic(params: {
+    userId: string;
+    profileId: string;
+    name?: string;
+    newPhotoFileId?: string;
+    newPhotoPreviewUrl?: string;
+    photoConsentAccepted?: boolean;
+    photoPolicyVersion?: string;
+    newVoiceSampleFileId?: string;
+    newVoiceSampleName?: string;
+    newVoiceSamplePreviewUrl?: string;
+    voiceConsentAccepted?: boolean;
+    voicePolicyVersion?: string;
+    removeVoiceSample?: boolean;
+  }): Promise<{
+    profile: AiAvatarProfile;
+    replacedFileIds: string[];
+  }> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to update avatar profile.');
+    }
+    const existing = await this.getAvatarProfileAuthoritative(params.profileId);
+    if (!existing || existing.status === 'deleted') {
+      throw new Error('AVATAR_PROFILE_NOT_FOUND');
+    }
+    if (existing.userId !== params.userId) {
+      throw new Error('FORBIDDEN_AVATAR_ACCESS');
+    }
+
+    const nowIso = new Date().toISOString();
+    const replacedFileIds: string[] = [];
+    const auditsToWrite: AiAvatarConsentRecord[] = [];
+    let updated: AiAvatarProfile = {
+      ...existing,
+      ...(typeof params.name === 'string' && params.name.trim() ? { name: params.name.trim().slice(0, 80) } : {}),
+      updatedAt: nowIso
+    };
+
+    if (params.newPhotoFileId && params.newPhotoFileId !== existing.photoFileId) {
+      if (!params.photoConsentAccepted) {
+        throw new Error('PHOTO_CONSENT_REQUIRED_ON_REPLACE');
+      }
+      const nextPhotoVersion = (existing.photoMediaVersion || 1) + 1;
+      if (existing.photoFileId) {
+        replacedFileIds.push(existing.photoFileId);
+      }
+      if (existing.photoConsent && existing.photoConsent.status === 'active') {
+        const supersededPhotoAudit: AiAvatarConsentRecord = {
+          ...existing.photoConsent,
+          status: 'superseded',
+          supersededAt: nowIso,
+          supersededReason: 'photo_replaced'
+        };
+        auditsToWrite.push(supersededPhotoAudit);
+      }
+      const nextPhotoConsent: AiAvatarConsentRecord = {
+        id: `avc_photo_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        profileId: existing.id,
+        userId: params.userId,
+        consentType: 'photo_likeness',
+        mediaFileId: params.newPhotoFileId,
+        mediaVersion: nextPhotoVersion,
+        policyVersion: params.photoPolicyVersion || existing.photoConsent?.policyVersion || 'avatar_photo_likeness_v1',
+        accepted: true,
+        acceptedAt: nowIso,
+        auditRef: `audit_photo_${crypto.randomBytes(6).toString('hex')}`,
+        status: 'active'
+      };
+      auditsToWrite.push(nextPhotoConsent);
+      updated = {
+        ...updated,
+        photoFileId: params.newPhotoFileId,
+        photoMediaVersion: nextPhotoVersion,
+        photoPreviewUrl: params.newPhotoPreviewUrl || updated.photoPreviewUrl,
+        photoConsentAccepted: true,
+        photoConsent: nextPhotoConsent
+      };
+    }
+
+    if (params.removeVoiceSample) {
+      if (existing.voiceSampleFileId) {
+        replacedFileIds.push(existing.voiceSampleFileId);
+      }
+      if (existing.voiceConsent && existing.voiceConsent.status === 'active') {
+        auditsToWrite.push({
+          ...existing.voiceConsent,
+          status: 'superseded',
+          supersededAt: nowIso,
+          supersededReason: 'voice_removed'
+        });
+      }
+      delete updated.voiceSampleFileId;
+      delete updated.voiceSampleName;
+      delete updated.voiceSamplePreviewUrl;
+      delete updated.voiceConsent;
+      updated.voiceConsentAccepted = false;
+    } else if (params.newVoiceSampleFileId && params.newVoiceSampleFileId !== existing.voiceSampleFileId) {
+      if (!params.voiceConsentAccepted) {
+        throw new Error('VOICE_CONSENT_REQUIRED_ON_REPLACE');
+      }
+      const nextVoiceVersion = (existing.voiceMediaVersion || 0) + 1;
+      if (existing.voiceSampleFileId) {
+        replacedFileIds.push(existing.voiceSampleFileId);
+      }
+      if (existing.voiceConsent && existing.voiceConsent.status === 'active') {
+        auditsToWrite.push({
+          ...existing.voiceConsent,
+          status: 'superseded',
+          supersededAt: nowIso,
+          supersededReason: 'voice_replaced'
+        });
+      }
+      const nextVoiceConsent: AiAvatarConsentRecord = {
+        id: `avc_voice_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        profileId: existing.id,
+        userId: params.userId,
+        consentType: 'voice_cloning',
+        mediaFileId: params.newVoiceSampleFileId,
+        mediaVersion: nextVoiceVersion,
+        policyVersion: params.voicePolicyVersion || existing.voiceConsent?.policyVersion || 'avatar_voice_cloning_v1',
+        accepted: true,
+        acceptedAt: nowIso,
+        auditRef: `audit_voice_${crypto.randomBytes(6).toString('hex')}`,
+        status: 'active'
+      };
+      auditsToWrite.push(nextVoiceConsent);
+      updated = {
+        ...updated,
+        voiceSampleFileId: params.newVoiceSampleFileId,
+        voiceMediaVersion: nextVoiceVersion,
+        voiceSampleName: params.newVoiceSampleName || 'Voice Reference',
+        voiceSamplePreviewUrl: params.newVoiceSamplePreviewUrl || updated.voiceSamplePreviewUrl,
+        voiceConsentAccepted: true,
+        voiceConsent: nextVoiceConsent
+      };
+    }
+
+    const fsDb = this.firestoreDb;
+    if (fsDb && typeof fsDb.runTransaction === 'function') {
+      await fsDb.runTransaction(async (t: any) => {
+        const profilePayload = JSON.parse(JSON.stringify(updated));
+        assertValidFirestoreEntity(profilePayload);
+        t.set(fsDb.collection('avatar_profiles').doc(updated.id), profilePayload);
+        for (const audit of auditsToWrite) {
+          const auditPayload = JSON.parse(JSON.stringify(audit));
+          assertValidFirestoreEntity(auditPayload);
+          t.set(fsDb.collection('avatar_consent_audits').doc(audit.id), auditPayload, { merge: true });
+        }
+      });
+    }
+
+    if (!this.db.avatarProfiles) this.db.avatarProfiles = {};
+    this.db.avatarProfiles[updated.id] = updated;
+    if (!this.db.avatarConsentAudits) this.db.avatarConsentAudits = [];
+    for (const audit of auditsToWrite) {
+      const idx = this.db.avatarConsentAudits.findIndex((a) => a.id === audit.id);
+      if (idx >= 0) this.db.avatarConsentAudits[idx] = audit;
+      else this.db.avatarConsentAudits.push(audit);
+    }
+    this.save();
+
+    return { profile: updated, replacedFileIds };
+  }
+
+  public isMediaFileReferencedByGenerationsOrProfiles(fileId: string, ignoreProfileId?: string): boolean {
+    if (!fileId) return false;
+    const allGens = this.db.generations || [];
+    for (const g of allGens) {
+      if (g.inputMediaUrl && g.inputMediaUrl.includes(fileId)) return true;
+      if (Array.isArray(g.inputMediaFileIds) && g.inputMediaFileIds.some((id) => id === fileId || id.includes(fileId))) {
+        return true;
+      }
+      if (g.resultMediaUrl && g.resultMediaUrl.includes(fileId)) return true;
+    }
+    const allProfiles = Object.values(this.db.avatarProfiles || {});
+    for (const p of allProfiles) {
+      if (ignoreProfileId && p.id === ignoreProfileId) continue;
+      if (p.status === 'deleted') continue;
+      if (p.photoFileId === fileId || p.voiceSampleFileId === fileId) return true;
+    }
+    return false;
+  }
+
+  public async softDeleteAvatarProfileAtomic(
+    userId: string,
+    profileId: string
+  ): Promise<{
+    profile: AiAvatarProfile;
+    safeToDeleteMediaFileIds: string[];
+    retainedMediaFileIds: string[];
+  }> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to delete avatar profile.');
+    }
+    const existing = await this.getAvatarProfileAuthoritative(profileId);
+    if (!existing) {
+      throw new Error('AVATAR_PROFILE_NOT_FOUND');
+    }
+    if (existing.userId !== userId) {
+      throw new Error('FORBIDDEN_AVATAR_ACCESS');
+    }
+    if (existing.status === 'deleted') {
+      return { profile: existing, safeToDeleteMediaFileIds: [], retainedMediaFileIds: [] };
+    }
+
+    const nowIso = new Date().toISOString();
+    const deletedProfile: AiAvatarProfile = {
+      ...existing,
+      status: 'deleted',
+      deletedAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const payload = JSON.parse(JSON.stringify(deletedProfile));
+      assertValidFirestoreEntity(payload);
+      await fsDb.collection('avatar_profiles').doc(profileId).set(payload, { merge: true });
+    }
+    if (!this.db.avatarProfiles) this.db.avatarProfiles = {};
+    this.db.avatarProfiles[profileId] = deletedProfile;
+    this.save();
+
+    const candidateFiles = [existing.photoFileId, existing.voiceSampleFileId].filter(
+      (fid): fid is string => Boolean(fid && fid.trim())
+    );
+    const safeToDeleteMediaFileIds: string[] = [];
+    const retainedMediaFileIds: string[] = [];
+
+    // Check authoritative Firestore generations if connected so active/past generations never lose referenced media
+    let allGens = this.db.generations || [];
+    if (fsDb) {
+      try {
+        const genSnap = await fsDb.collection('generations').where('userId', '==', userId).get();
+        const remoteGens: Generation[] = [];
+        if (genSnap && !genSnap.empty) {
+          genSnap.forEach((doc: any) => remoteGens.push(doc.data() as Generation));
+        }
+        if (remoteGens.length > 0) allGens = remoteGens;
+      } catch {}
+    }
+
+    for (const fid of candidateFiles) {
+      const usedInGen = allGens.some(
+        (g) =>
+          (g.avatarProfileId === profileId &&
+            (g.status === 'processing' || g.status === 'submission_unknown' || g.status === 'preparing' || g.status === 'uploading' || g.status === 'finalizing' || g.status === 'completed')) ||
+          (g.inputMediaUrl && g.inputMediaUrl.includes(fid)) ||
+          (Array.isArray(g.inputMediaFileIds) && g.inputMediaFileIds.some((id) => id === fid || id.includes(fid)))
+      );
+      const usedElsewhere = this.isMediaFileReferencedByGenerationsOrProfiles(fid, profileId);
+      if (usedInGen || usedElsewhere) {
+        retainedMediaFileIds.push(fid);
+      } else {
+        safeToDeleteMediaFileIds.push(fid);
+      }
+    }
+
+    return {
+      profile: deletedProfile,
+      safeToDeleteMediaFileIds,
+      retainedMediaFileIds
+    };
+  }
+
+  public async recordOrReuseAudioRightsConsent(params: {
+    userId: string;
+    jobSessionId: string;
+    audioFileId: string;
+    audioSha256: string;
+    policyVersion: string;
+    disclosureText: string;
+  }): Promise<{ record: AiAvatarAudioRightsConsent; reused: boolean }> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to record audio rights consent.');
+    }
+    const key = `${params.userId}__${params.jobSessionId}__${params.audioFileId}`;
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const existingSnap = await fsDb.collection('avatar_audio_rights').doc(key).get();
+      if (existingSnap.exists) {
+        const existing = existingSnap.data() as AiAvatarAudioRightsConsent;
+        if (existing && existing.audioSha256 === params.audioSha256 && existing.accepted) {
+          if (!this.db.avatarAudioRights) this.db.avatarAudioRights = {};
+          this.db.avatarAudioRights[key] = existing;
+          return { record: existing, reused: true };
+        }
+      }
+    } else if (this.db.avatarAudioRights?.[key]) {
+      const existing = this.db.avatarAudioRights[key];
+      if (existing.audioSha256 === params.audioSha256 && existing.accepted) {
+        return { record: existing, reused: true };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const record: AiAvatarAudioRightsConsent = {
+      id: key,
+      userId: params.userId,
+      jobSessionId: params.jobSessionId,
+      audioFileId: params.audioFileId,
+      audioSha256: params.audioSha256,
+      policyVersion: params.policyVersion,
+      accepted: true,
+      acceptedAt: nowIso,
+      auditRef: `audit_audio_${crypto.randomBytes(6).toString('hex')}`,
+      disclosureText: params.disclosureText
+    };
+
+    if (fsDb) {
+      const payload = JSON.parse(JSON.stringify(record));
+      assertValidFirestoreEntity(payload);
+      await fsDb.collection('avatar_audio_rights').doc(key).set(payload);
+    }
+    if (!this.db.avatarAudioRights) this.db.avatarAudioRights = {};
+    this.db.avatarAudioRights[key] = record;
+    this.save();
+    return { record, reused: false };
+  }
+
+  public async getAudioRightsConsentAuthoritative(params: {
+    userId: string;
+    jobSessionId: string;
+    audioFileId: string;
+  }): Promise<AiAvatarAudioRightsConsent | null> {
+    if (!params.userId || !params.jobSessionId || !params.audioFileId) return null;
+    const key = `${params.userId}__${params.jobSessionId}__${params.audioFileId}`;
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const doc = await fsDb.collection('avatar_audio_rights').doc(key).get();
+      if (doc.exists) {
+        const data = doc.data() as AiAvatarAudioRightsConsent;
+        if (!this.db.avatarAudioRights) this.db.avatarAudioRights = {};
+        this.db.avatarAudioRights[key] = data;
+        return data;
+      }
+    }
+    return this.db.avatarAudioRights?.[key] || null;
+  }
 }
 
 export const prodDb = new ProductionDatabase();
+

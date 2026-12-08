@@ -416,6 +416,20 @@ export interface Generation {
     estimatedCredits: number;
     actualCostBasis?: 'provider_receipt' | 'estimated_tariff' | 'unmeasured';
   };
+  avatarMode?: 'lip_sync' | 'speak_script';
+  avatarProfileId?: string;
+  avatarName?: string;
+  audioFileId?: string;
+  profileConsentSnapshot?: {
+    profileId: string;
+    photoMediaVersion: number;
+    photoConsentAuditRef: string;
+    photoPolicyVersion: string;
+    photoAcceptedAt: string;
+    voiceMediaVersion?: number;
+    voiceConsentAuditRef?: string;
+  };
+  audioRightsConsent?: AiAvatarAudioRightsConsent;
 }
 
 export type SubscriptionStatus =
@@ -732,12 +746,14 @@ export interface GenerationResult {
 }
 
 /* ============================================================================
-   AI AVATAR STUDIO — ISOLATED BATCH 1 UI SHELL TYPES
+   AI AVATAR STUDIO — BATCH 2 TYPES (MODE A LIVE + PROFILE CONSENT + AUDIO AUDIT)
    ============================================================================ */
 
 export interface AiAvatarGateState {
   enabled: boolean;
   providerReady: boolean;
+  modeAReady?: boolean;
+  modeBReady?: boolean;
   source: 'env_default_off' | 'runtime_config';
   reason: string;
 }
@@ -752,23 +768,88 @@ export type AiAvatarJobStage =
   | 'completed'
   | 'failed';
 
+export type AiAvatarConsentType = 'photo_likeness' | 'voice_cloning';
+export type AiAvatarConsentStatus = 'active' | 'superseded' | 'revoked';
+
+export interface AiAvatarConsentRecord {
+  id: string;
+  profileId: string;
+  userId: string;
+  consentType: AiAvatarConsentType;
+  mediaFileId: string;
+  mediaVersion: number;
+  policyVersion: string;
+  accepted: boolean;
+  acceptedAt: string;
+  auditRef: string;
+  status: AiAvatarConsentStatus;
+  supersededAt?: string;
+  supersededReason?: string;
+}
+
+export interface AiAvatarAudioRightsConsent {
+  id: string;
+  userId: string;
+  jobSessionId: string;
+  audioFileId: string;
+  audioSha256: string;
+  policyVersion: string;
+  accepted: boolean;
+  acceptedAt: string;
+  auditRef: string;
+  disclosureText: string;
+}
+
 export interface AiAvatarProfile {
   id: string;
+  userId?: string;
   name: string;
+  photoFileId?: string;
+  photoMediaVersion?: number;
   photoPreviewUrl: string;
+  voiceSampleFileId?: string;
+  voiceMediaVersion?: number;
   voiceSampleName?: string;
   voiceSamplePreviewUrl?: string;
-  videoClipName?: string;
-  videoClipPreviewUrl?: string;
   photoConsentAccepted: boolean;
   voiceConsentAccepted: boolean;
+  photoConsent?: AiAvatarConsentRecord;
+  voiceConsent?: AiAvatarConsentRecord;
+  status?: 'active' | 'deleted';
   createdAt: string;
+  updatedAt?: string;
+  deletedAt?: string;
   isLocalDemo?: boolean;
+}
+
+export interface AiAvatarQuoteResponse {
+  quoteId: string;
+  mode: 'lip_sync';
+  modelId: string;
+  profileId: string;
+  jobSessionId: string;
+  audioFileId: string;
+  audioSha256: string;
+  audioRightsAuditRef: string;
+  providerDiscountedPriceUsd: number;
+  providerListPriceUsd: number;
+  providerDiscountRate: number;
+  currency: 'USD';
+  usdToInrRate: number;
+  fxSource: string;
+  fxFetchedAt: string;
+  markupPercent: number;
+  estimatedInrCost: number;
+  creditsRequired: number;
+  quotedAt: string;
+  expiresAt: string;
 }
 
 export interface AiAvatarDemoResult {
   id: string;
+  generationId?: string;
   mode: 'lip_sync' | 'speak_script';
+  avatarProfileId?: string;
   avatarName: string;
   avatarPhotoUrl: string;
   spokenScript?: string;
@@ -778,9 +859,17 @@ export interface AiAvatarDemoResult {
   presetVoiceId?: string;
   presetVoiceLabel?: string;
   audioName?: string;
+  resultVideoUrl?: string;
+  creditCost?: number;
   stage: AiAvatarJobStage;
+  status?: GenerationState;
+  providerStatus?: string;
+  submissionState?: Generation['submissionState'];
+  refundStatus?: Generation['refundStatus'];
   createdAt: string;
-  isDemoPreview: true;
+  completedAt?: string;
+  isDemoPreview: boolean;
   errorMessage?: string;
 }
+
 

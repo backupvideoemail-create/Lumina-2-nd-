@@ -18,7 +18,10 @@ import {
   TutorialPlacementId,
   TutorialsByPlacement,
   TutorialGuidesByPlacement,
-  AiAvatarGateState
+  AiAvatarGateState,
+  AiAvatarProfile,
+  AiAvatarQuoteResponse,
+  AiAvatarJobStage
 } from '../types';
 
 const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
@@ -101,8 +104,8 @@ const DEFAULT_GUIDES_BY_PLACEMENT: TutorialGuidesByPlacement = {
     placement: 'ai_avatar_studio',
     titleHi: 'AI Avatar Studio कैसे काम करता है',
     titleEn: 'How AI Avatar Studio Works',
-    guideTextHi: '1) सबसे पहले "Create My Avatar" में अपनी 1 साफ फ्रंट पोर्ट्रेट फोटो अपलोड करें (आवाज़ या वीडियो क्लिप वैकल्पिक हैं)।\n2) "Sing / Lip-Sync with My Audio" या "Speak My Script" चुनें।\n3) फोटो प्रोफ़ाइल केवल ऐप में सेव होती है — यह कोई स्थायी Digital Twin ट्रेनिंग नहीं है।',
-    guideTextEn: '1) Upload 1 clear front portrait photo in "Create My Avatar" (voice/video clip optional).\n2) Pick "Sing / Lip-Sync with My Audio" or "Speak My Script".\n3) Photo profiles are app-saved only — not permanent Digital Twin training.'
+    guideTextHi: '1) सबसे पहले "Create My Avatar" में अपनी 1 साफ फ्रंट पोर्ट्रेट फोटो अपलोड करें (आवाज़ का सैंपल वैकल्पिक है — अधिकतम 5 प्रोफ़ाइल सेव कर सकते हैं)।\n2) "Sing / Lip-Sync with My Audio" चुनें और अपना गाना या ऑडियो जोड़कर Preview Price देखें।\n3) फोटो प्रोफ़ाइल केवल ऐप में निजी रूप से सेव होती है — यह कोई स्थायी Digital Twin ट्रेनिंग नहीं है।',
+    guideTextEn: '1) Upload 1 clear front portrait photo in "Create My Avatar" (voice sample optional — save up to 5 private profiles).\n2) Open "Sing / Lip-Sync with My Audio", upload your song/audio, and tap Preview Price.\n3) Photo profiles are app-saved only — not permanent Digital Twin training.'
   },
   ai_avatar_lipsync: {
     placement: 'ai_avatar_lipsync',
@@ -331,6 +334,88 @@ interface AppContextType {
   refreshGenerationGate: () => Promise<void>;
   aiAvatarGate: AiAvatarGateState;
   refreshAiAvatarGate: () => Promise<void>;
+  aiAvatarProfiles: AiAvatarProfile[];
+  loadingAiAvatarProfiles: boolean;
+  refreshAiAvatarProfiles: () => Promise<void>;
+  createAiAvatarProfile: (payload: {
+    name: string;
+    photoBase64: string;
+    photoConsentAccepted: boolean;
+    voiceSampleBase64?: string;
+    voiceSampleName?: string;
+    voiceConsentAccepted?: boolean;
+  }) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  updateAiAvatarProfile: (
+    profileId: string,
+    payload: {
+      name?: string;
+      photoBase64?: string;
+      photoConsentAccepted?: boolean;
+      voiceSampleBase64?: string;
+      voiceSampleName?: string;
+      voiceConsentAccepted?: boolean;
+      removeVoiceSample?: boolean;
+    }
+  ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  deleteAiAvatarProfile: (profileId: string) => Promise<{ ok: boolean; error?: string }>;
+  getAiAvatarQuote: (payload: {
+    profileId: string;
+    jobSessionId: string;
+    audioBase64?: string;
+    audioFileName?: string;
+    audioFileId?: string;
+    audioRightsAcknowledged: boolean;
+    visualDirection?: string;
+  }) => Promise<{
+    ok: boolean;
+    quote?: AiAvatarQuoteResponse;
+    code?: string;
+    error?: string;
+    status?: number;
+  }>;
+  startAiAvatarLipSync: (payload: {
+    profileId: string;
+    jobSessionId: string;
+    quoteId?: string;
+    audioBase64?: string;
+    audioFileName?: string;
+    audioFileId?: string;
+    audioRightsAcknowledged: boolean;
+    visualDirection?: string;
+    confirmedCreditCost?: number;
+    idempotencyKey?: string;
+  }) => Promise<{
+    ok: boolean;
+    generation?: Generation;
+    stage?: AiAvatarJobStage;
+    quote?: AiAvatarQuoteResponse;
+    remainingCredits?: number;
+    submissionUnknown?: boolean;
+    message?: string;
+    code?: string;
+    error?: string;
+    status?: number;
+    priceIncrease?: {
+      previousCredits: number;
+      newRequiredCredits: number;
+      deltaCredits?: number;
+      quote?: AiAvatarQuoteResponse;
+    };
+    requiredCredits?: number;
+    currentBalance?: number;
+  }>;
+  pollAiAvatarJob: (generationId: string) => Promise<{
+    ok: boolean;
+    generation?: Generation;
+    stage?: AiAvatarJobStage;
+    resultDeliveryUrl?: string;
+    error?: string;
+  }>;
+  reportAiAvatarGeneration: (payload: {
+    generationId?: string;
+    reason: string;
+    details?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -629,9 +714,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [aiAvatarGate, setAiAvatarGate] = useState<AiAvatarGateState>({
     enabled: false,
     providerReady: false,
+    modeAReady: false,
+    modeBReady: false,
     source: 'env_default_off',
     reason: 'AI Avatar Studio is currently unavailable (AI_AVATAR_ENABLED=false).'
   });
+  const [aiAvatarProfiles, setAiAvatarProfiles] = useState<AiAvatarProfile[]>([]);
+  const [loadingAiAvatarProfiles, setLoadingAiAvatarProfiles] = useState(false);
 
   const refreshGenerationGate = useCallback(async () => {
     try {
@@ -657,6 +746,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAiAvatarGate({
           enabled: Boolean(parsed.data.enabled),
           providerReady: Boolean(parsed.data.providerReady),
+          modeAReady: Boolean(parsed.data.modeAReady),
+          modeBReady: Boolean(parsed.data.modeBReady),
           source: parsed.data.source || 'env_default_off',
           reason: parsed.data.reason || ''
         });
@@ -1273,11 +1364,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [refreshUserData, refreshGenerations, attemptFirebaseSessionRecovery]);
 
+  const refreshAiAvatarProfiles = useCallback(async () => {
+    const token = getStoredSessionToken();
+    if (!token) {
+      setAiAvatarProfiles([]);
+      return;
+    }
+    try {
+      setLoadingAiAvatarProfiles(true);
+      const res = await fetch('/api/ai-avatar/profiles', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const parsed = await safeParseJsonResponse<{ success?: boolean; profiles?: AiAvatarProfile[] }>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.profiles)) {
+        setAiAvatarProfiles(parsed.data.profiles);
+      }
+    } catch {
+      // Keep current list on transient error
+    } finally {
+      setLoadingAiAvatarProfiles(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (user) {
       refreshGenerations();
+      refreshAiAvatarProfiles();
+    } else {
+      setAiAvatarProfiles([]);
     }
-  }, [user, refreshGenerations]);
+  }, [user, refreshGenerations, refreshAiAvatarProfiles]);
 
   // Background recovery polling for My Creations when user returns after closing browser mid-generation
   const hasProcessingGenerations = generations.some(
@@ -1451,6 +1567,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setServerAdminVerified(false);
         setWallet({ userId: '', balance: 0, lifetimeCredits: 0, spentCredits: 0, updatedAt: '' });
         setGenerations([]);
+        setAiAvatarProfiles([]);
         setTransactions([]);
         setActiveTab('home');
         return true;
@@ -1481,6 +1598,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setServerAdminVerified(false);
     setWallet({ userId: '', balance: 0, lifetimeCredits: 0, spentCredits: 0, updatedAt: '' });
     setGenerations([]);
+    setAiAvatarProfiles([]);
     setTransactions([]);
     setActiveTab('home');
   };
@@ -2031,6 +2149,258 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   };
 
+  const createAiAvatarProfile: AppContextType['createAiAvatarProfile'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to save an Avatar Profile.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/profiles', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await safeParseJsonResponse<{ success?: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const saved = parsed.data.profile;
+        setAiAvatarProfiles((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+        return { ok: true, profile: saved };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not save Avatar Profile.'
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error saving Avatar Profile.' };
+    }
+  };
+
+  const updateAiAvatarProfile: AppContextType['updateAiAvatarProfile'] = async (profileId, payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to update this Avatar Profile.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await safeParseJsonResponse<{ success?: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        return { ok: true, profile: updated };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not update Avatar Profile.'
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error updating Avatar Profile.' };
+    }
+  };
+
+  const deleteAiAvatarProfile: AppContextType['deleteAiAvatarProfile'] = async (profileId) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to delete this Avatar Profile.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      const parsed = await safeParseJsonResponse<{ success?: boolean; error?: string }>(res);
+      if (parsed.ok) {
+        setAiAvatarProfiles((prev) => prev.filter((p) => p.id !== profileId));
+        return { ok: true };
+      }
+      return { ok: false, error: parsed.data?.error || parsed.error || 'Could not delete Avatar Profile.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error deleting Avatar Profile.' };
+    }
+  };
+
+  const getAiAvatarQuote: AppContextType['getAiAvatarQuote'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to preview live pricing.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({ mode: 'lip_sync', ...payload })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        quote?: AiAvatarQuoteResponse;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.quote) {
+        return { ok: true, quote: parsed.data.quote, status: res.status };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Unable to compute price quote.'
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error calculating quote.' };
+    }
+  };
+
+  const startAiAvatarLipSync: AppContextType['startAiAvatarLipSync'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to generate AI Avatar video.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({ mode: 'lip_sync', ...payload })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        generation?: Generation;
+        stage?: AiAvatarJobStage;
+        quote?: AiAvatarQuoteResponse;
+        remainingCredits?: number;
+        submissionUnknown?: boolean;
+        message?: string;
+        code?: string;
+        error?: string;
+        priceIncrease?: {
+          previousCredits: number;
+          newRequiredCredits: number;
+          deltaCredits?: number;
+          quote?: AiAvatarQuoteResponse;
+        };
+        requiredCredits?: number;
+        currentBalance?: number;
+      }>(res);
+      const data = parsed.data || {};
+      if (parsed.ok && data.generation) {
+        const gen = data.generation;
+        setGenerations((prev) => [gen, ...prev.filter((g) => g.id !== gen.id)]);
+        if (typeof data.remainingCredits === 'number' && wallet) {
+          setWallet({ ...wallet, balance: data.remainingCredits });
+        }
+        await refreshUserData();
+        await refreshGenerations();
+        return {
+          ok: true,
+          generation: gen,
+          stage: data.stage,
+          quote: data.quote,
+          remainingCredits: data.remainingCredits,
+          submissionUnknown: Boolean(data.submissionUnknown),
+          message: data.message,
+          status: res.status
+        };
+      }
+      if (res.status === 402 && data.code === 'INSUFFICIENT_CREDITS') {
+        setInsufficientCreditsModal({
+          open: true,
+          requiredCredits: Number(data.requiredCredits || 0),
+          availableCredits: Number(data.currentBalance ?? wallet?.balance ?? 0)
+        });
+      }
+      if (data.generation) {
+        setGenerations((prev) => [data.generation!, ...prev.filter((g) => g.id !== data.generation!.id)]);
+        await refreshUserData();
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: data.code,
+        error: data.error || parsed.error || 'Could not start Lip-Sync generation.',
+        priceIncrease: data.priceIncrease,
+        requiredCredits: data.requiredCredits,
+        currentBalance: data.currentBalance,
+        generation: data.generation,
+        remainingCredits: data.remainingCredits
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error starting Lip-Sync generation.' };
+    }
+  };
+
+  const pollAiAvatarJob: AppContextType['pollAiAvatarJob'] = async (generationId) => {
+    try {
+      const res = await fetch(`/api/ai-avatar/jobs/${encodeURIComponent(generationId)}`, {
+        headers: getAuthHeaders()
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        generation?: Generation;
+        stage?: AiAvatarJobStage;
+        resultDeliveryUrl?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.generation) {
+        const updated = parsed.data.generation;
+        setGenerations((prev) => [updated, ...prev.filter((g) => g.id !== updated.id)]);
+        return {
+          ok: true,
+          generation: updated,
+          stage: parsed.data.stage,
+          resultDeliveryUrl: parsed.data.resultDeliveryUrl,
+          error: parsed.data.error
+        };
+      }
+      return { ok: false, error: parsed.data?.error || parsed.error || 'Failed to poll Avatar job.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error polling Avatar job.' };
+    }
+  };
+
+  const reportAiAvatarGeneration: AppContextType['reportAiAvatarGeneration'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to submit a report.' };
+    }
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          generationId: payload.generationId || 'ai_avatar_general',
+          reason: payload.reason,
+          details: payload.details || ''
+        })
+      });
+      const parsed = await safeParseJsonResponse<{ success?: boolean; error?: string }>(res);
+      if (parsed.ok) {
+        return { ok: true };
+      }
+      return { ok: false, error: parsed.data?.error || parsed.error || 'Could not submit report.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error submitting report.' };
+    }
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -2139,7 +2509,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         generationGate,
         refreshGenerationGate,
         aiAvatarGate,
-        refreshAiAvatarGate
+        refreshAiAvatarGate,
+        aiAvatarProfiles,
+        loadingAiAvatarProfiles,
+        refreshAiAvatarProfiles,
+        createAiAvatarProfile,
+        updateAiAvatarProfile,
+        deleteAiAvatarProfile,
+        getAiAvatarQuote,
+        startAiAvatarLipSync,
+        pollAiAvatarJob,
+        reportAiAvatarGeneration
       }}
     >
       {children}

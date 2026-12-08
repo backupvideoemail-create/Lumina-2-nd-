@@ -3,93 +3,242 @@ import {
   ArrowLeft,
   Camera,
   Mic,
-  Video,
   ShieldCheck,
   AlertCircle,
   CheckCircle2,
-  Info
+  Info,
+  RefreshCw
 } from 'lucide-react';
 import { AiAvatarProfile } from '../../types';
+import { AuthorizedAvatarImage, AuthorizedAvatarAudio } from './AuthorizedAvatarMedia';
+
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 interface CreateAvatarScreenProps {
+  existingProfile?: AiAvatarProfile | null;
+  activeCount: number;
+  maxProfiles: number;
+  isDemoMode: boolean;
   onBack: () => void;
-  onSaveAvatar: (avatar: AiAvatarProfile, goToSpeakScript: boolean) => void;
+  onCreateProfile: (payload: {
+    name: string;
+    photoBase64: string;
+    photoConsentAccepted: boolean;
+    voiceSampleBase64?: string;
+    voiceSampleName?: string;
+    voiceConsentAccepted?: boolean;
+  }) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  onUpdateProfile: (
+    profileId: string,
+    payload: {
+      name?: string;
+      photoBase64?: string;
+      photoConsentAccepted?: boolean;
+      voiceSampleBase64?: string;
+      voiceSampleName?: string;
+      voiceConsentAccepted?: boolean;
+      removeVoiceSample?: boolean;
+    }
+  ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  onSaveDemoProfile: (profile: AiAvatarProfile, goToLipSync: boolean) => void;
+  onSaved: (goToLipSync: boolean) => void;
 }
 
 export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
+  existingProfile = null,
+  activeCount,
+  maxProfiles,
+  isDemoMode,
   onBack,
-  onSaveAvatar
+  onCreateProfile,
+  onUpdateProfile,
+  onSaveDemoProfile,
+  onSaved
 }) => {
-  const [name, setName] = useState('My Studio Avatar');
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>('');
-  const [voiceSampleName, setVoiceSampleName] = useState<string>('');
-  const [voiceSamplePreviewUrl, setVoiceSamplePreviewUrl] = useState<string>('');
-  const [videoClipName, setVideoClipName] = useState<string>('');
-  const [videoClipPreviewUrl, setVideoClipPreviewUrl] = useState<string>('');
+  const isEditing = Boolean(existingProfile);
 
-  // Strictly separate consents: Photo/Likeness vs Voice-Cloning
+  const [name, setName] = useState(existingProfile?.name || 'My Studio Avatar');
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>(existingProfile?.photoPreviewUrl || '');
+  const [newPhotoBase64, setNewPhotoBase64] = useState<string>('');
+  const [photoReplaced, setPhotoReplaced] = useState(false);
+
+  const [voiceSampleName, setVoiceSampleName] = useState<string>(existingProfile?.voiceSampleName || '');
+  const [voiceSamplePreviewUrl, setVoiceSamplePreviewUrl] = useState<string>(
+    existingProfile?.voiceSamplePreviewUrl || ''
+  );
+  const [newVoiceBase64, setNewVoiceBase64] = useState<string>('');
+  const [voiceReplacedOrAdded, setVoiceReplacedOrAdded] = useState(false);
+  const [voiceRemoved, setVoiceRemoved] = useState(false);
+
+  // Strictly unchecked by default when consent is needed (initial setup or replacement)
   const [photoConsentAccepted, setPhotoConsentAccepted] = useState(false);
   const [voiceConsentAccepted, setVoiceConsentAccepted] = useState(false);
+
+  const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
   const voiceInputRef = useRef<HTMLInputElement>(null);
-  const videoInputRef = useRef<HTMLInputElement>(null);
 
-  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const needsPhotoConsent = !isEditing || photoReplaced;
+  const hasVoiceAttached = Boolean(voiceSamplePreviewUrl && !voiceRemoved);
+  const needsVoiceConsent = hasVoiceAttached && (!isEditing || voiceReplacedOrAdded);
+
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFormError(null);
-    const url = URL.createObjectURL(file);
-    setPhotoPreviewUrl(url);
+    if (file.size > MAX_PHOTO_BYTES) {
+      setFormError('Portrait photo must be 10 MB or smaller (JPG, PNG, or WebP).');
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const localUrl = URL.createObjectURL(file);
+      setPhotoPreviewUrl(localUrl);
+      setNewPhotoBase64(dataUrl);
+      setPhotoReplaced(true);
+      setPhotoConsentAccepted(false); // Fresh explicit consent required on new/replaced photo
+    } catch {
+      setFormError('Could not read the selected portrait photo.');
+    }
   };
 
-  const handleVoiceSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleVoiceSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFormError(null);
-    const url = URL.createObjectURL(file);
-    setVoiceSampleName(file.name);
-    setVoiceSamplePreviewUrl(url);
+    if (file.size > MAX_AUDIO_BYTES) {
+      setFormError('Voice sample must be 20 MB or smaller (MP3, WAV, M4A, AAC, OGG).');
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const localUrl = URL.createObjectURL(file);
+      setVoiceSampleName(file.name);
+      setVoiceSamplePreviewUrl(localUrl);
+      setNewVoiceBase64(dataUrl);
+      setVoiceReplacedOrAdded(true);
+      setVoiceRemoved(false);
+      setVoiceConsentAccepted(false); // Fresh explicit consent required on new/replaced voice
+    } catch {
+      setFormError('Could not read the selected voice sample.');
+    }
   };
 
-  const handleVideoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleRemoveVoice = () => {
+    setVoiceSampleName('');
+    setVoiceSamplePreviewUrl('');
+    setNewVoiceBase64('');
+    setVoiceReplacedOrAdded(false);
+    setVoiceRemoved(Boolean(isEditing && existingProfile?.voiceSamplePreviewUrl));
+    setVoiceConsentAccepted(false);
     setFormError(null);
-    const url = URL.createObjectURL(file);
-    setVideoClipName(file.name);
-    setVideoClipPreviewUrl(url);
   };
 
-  const validateAndSave = (goToSpeakScript: boolean) => {
-    if (!photoPreviewUrl) {
+  const validateAndSave = async (goToLipSync: boolean) => {
+    if (isSaving) return;
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setFormError('Please enter a name for your Avatar Profile.');
+      return;
+    }
+    if (!isEditing && activeCount >= maxProfiles) {
+      setFormError(`Maximum ${maxProfiles} active Avatar Profiles allowed. Please delete one first.`);
+      return;
+    }
+    if (!photoPreviewUrl && !newPhotoBase64) {
       setFormError('Please upload a clear portrait photo first (Required Photo).');
       return;
     }
-    if (!photoConsentAccepted) {
+    if (needsPhotoConsent && !photoConsentAccepted) {
       setFormError('Please accept the Photo / Likeness Consent checkbox to continue.');
       return;
     }
-    if (voiceSamplePreviewUrl && !voiceConsentAccepted) {
-      setFormError('You added a voice reference. Please also accept the separate Voice-Cloning Consent checkbox.');
+    if (needsVoiceConsent && !voiceConsentAccepted) {
+      setFormError('You attached an optional voice sample. Please also accept Voice Cloning Consent.');
       return;
     }
 
-    const newAvatar: AiAvatarProfile = {
-      id: `avatar_local_${Date.now()}`,
-      name: name.trim() || 'My Studio Avatar',
-      photoPreviewUrl,
-      voiceSampleName: voiceSampleName || undefined,
-      voiceSamplePreviewUrl: voiceSamplePreviewUrl || undefined,
-      videoClipName: videoClipName || undefined,
-      videoClipPreviewUrl: videoClipPreviewUrl || undefined,
-      photoConsentAccepted,
-      voiceConsentAccepted: Boolean(voiceSamplePreviewUrl && voiceConsentAccepted),
-      createdAt: new Date().toISOString(),
-      isLocalDemo: true
-    };
-    onSaveAvatar(newAvatar, goToSpeakScript);
+    setFormError(null);
+
+    if (isDemoMode) {
+      const demoAvatar: AiAvatarProfile = {
+        id: existingProfile?.id || `avatar_local_${Date.now()}`,
+        name: cleanName,
+        photoPreviewUrl,
+        voiceSampleName: hasVoiceAttached ? voiceSampleName || 'Voice Reference' : undefined,
+        voiceSamplePreviewUrl: hasVoiceAttached ? voiceSamplePreviewUrl : undefined,
+        photoConsentAccepted: isEditing && !photoReplaced ? Boolean(existingProfile?.photoConsentAccepted) : photoConsentAccepted,
+        voiceConsentAccepted: hasVoiceAttached
+          ? isEditing && !voiceReplacedOrAdded
+            ? Boolean(existingProfile?.voiceConsentAccepted)
+            : voiceConsentAccepted
+          : false,
+        createdAt: existingProfile?.createdAt || new Date().toISOString(),
+        isLocalDemo: true
+      };
+      onSaveDemoProfile(demoAvatar, goToLipSync);
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      if (isEditing && existingProfile) {
+        const res = await onUpdateProfile(existingProfile.id, {
+          name: cleanName,
+          ...(photoReplaced && newPhotoBase64
+            ? { photoBase64: newPhotoBase64, photoConsentAccepted: true }
+            : {}),
+          ...(voiceRemoved
+            ? { removeVoiceSample: true }
+            : voiceReplacedOrAdded && newVoiceBase64
+            ? {
+                voiceSampleBase64: newVoiceBase64,
+                voiceSampleName: voiceSampleName || 'Voice Reference',
+                voiceConsentAccepted: true
+              }
+            : {})
+        });
+        if (!res.ok) {
+          setFormError(res.error || 'Could not update Avatar Profile.');
+          setIsSaving(false);
+          return;
+        }
+        onSaved(goToLipSync);
+      } else {
+        const res = await onCreateProfile({
+          name: cleanName,
+          photoBase64: newPhotoBase64,
+          photoConsentAccepted: true,
+          ...(newVoiceBase64
+            ? {
+                voiceSampleBase64: newVoiceBase64,
+                voiceSampleName: voiceSampleName || 'Voice Reference',
+                voiceConsentAccepted: true
+              }
+            : {})
+        });
+        if (!res.ok) {
+          setFormError(res.error || 'Could not save Avatar Profile.');
+          setIsSaving(false);
+          return;
+        }
+        onSaved(goToLipSync);
+      }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -107,10 +256,12 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
             </button>
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
-                Create My Avatar
+                {isEditing ? 'Edit Avatar Profile' : 'Create My Avatar'}
               </h1>
               <p className="text-xs text-stone-400 truncate">
-                App-saved profile (local Batch 1 preview · no cloud upload yet)
+                {isDemoMode
+                  ? 'Demo preview mode (not uploaded to cloud)'
+                  : `Saved privately to your account (${Math.min(activeCount, maxProfiles)} / ${maxProfiles} slots)`}
               </p>
             </div>
           </div>
@@ -134,6 +285,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
             id="avatar-profile-name"
             type="text"
             value={name}
+            maxLength={80}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g., Nikhil Studio Portrait"
             className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#07080C] border border-white/15 text-sm text-white placeholder-stone-500 focus:outline-none focus:border-[#d4af37]"
@@ -142,19 +294,17 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
 
         {/* 1. REQUIRED PHOTO */}
         <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-[#d4af37]/35 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#d4af37]/15 border border-[#d4af37]/35 flex items-center justify-center text-[#f5d77f]">
-                <Camera className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-extrabold text-white">
-                  1. Portrait Photo (Required)
-                </h2>
-                <p className="text-xs text-stone-400">
-                  Saved as an app profile only — not a provider-trained Digital Twin.
-                </p>
-              </div>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#d4af37]/15 border border-[#d4af37]/35 flex items-center justify-center text-[#f5d77f]">
+              <Camera className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-white">
+                1. Portrait Photo (Required)
+              </h2>
+              <p className="text-xs text-stone-400">
+                Saved privately in your account — not a provider-trained Digital Twin.
+              </p>
             </div>
           </div>
 
@@ -168,21 +318,26 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
 
           {photoPreviewUrl ? (
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3 rounded-xl bg-[#07080C] border border-white/10">
-              <img
+              <AuthorizedAvatarImage
                 src={photoPreviewUrl}
                 alt="Selected avatar portrait"
                 className="w-24 h-24 rounded-xl object-cover border border-[#d4af37]/50 shrink-0"
               />
               <div className="space-y-2 flex-1">
                 <p className="text-xs text-emerald-300 font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" /> Photo ready for local preview
+                  <CheckCircle2 className="w-4 h-4" />
+                  {photoReplaced
+                    ? 'New portrait photo ready to upload'
+                    : isEditing
+                    ? 'Saved portrait active (consent already recorded)'
+                    : 'Portrait photo ready'}
                 </p>
                 <button
                   type="button"
                   onClick={() => photoInputRef.current?.click()}
                   className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
                 >
-                  Change Photo
+                  {isEditing ? 'Replace Photo' : 'Change Photo'}
                 </button>
               </div>
             </div>
@@ -194,7 +349,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
             >
               <Camera className="w-6 h-6 text-[#f5d77f]" />
               <span className="text-sm font-bold text-white">Tap to Upload Clear Portrait Photo</span>
-              <span className="text-xs text-stone-400">JPG, PNG, or WebP · Front-facing, even lighting</span>
+              <span className="text-xs text-stone-400">JPG, PNG, or WebP · Max 10 MB · Front-facing, even lighting</span>
             </button>
           )}
         </section>
@@ -210,7 +365,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                 2. Add My Voice (Optional)
               </h2>
               <p className="text-xs text-stone-300 mt-0.5 leading-relaxed">
-                Optional voice reference for Own Voice Script Generation. Saved privately and attached per speech request — no permanent provider voice ID is created.
+                Optional private Voice Sample saved on your profile for future Speak My Script mode. Not required for Lip-Sync with My Audio.
               </p>
             </div>
           </div>
@@ -223,7 +378,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
             className="hidden"
           />
 
-          {voiceSamplePreviewUrl ? (
+          {hasVoiceAttached ? (
             <div className="p-3 rounded-xl bg-[#07080C] border border-purple-400/30 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-purple-200 truncate">
@@ -239,18 +394,14 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setVoiceSampleName('');
-                      setVoiceSamplePreviewUrl('');
-                      setVoiceConsentAccepted(false);
-                    }}
+                    onClick={handleRemoveVoice}
                     className="min-h-[40px] px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/50 text-xs font-semibold text-rose-200 cursor-pointer"
                   >
                     Remove
                   </button>
                 </div>
               </div>
-              <audio controls src={voiceSamplePreviewUrl} className="w-full h-10" />
+              <AuthorizedAvatarAudio src={voiceSamplePreviewUrl} />
             </div>
           ) : (
             <button
@@ -259,138 +410,98 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
               className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#1B1F29] hover:bg-[#232836] border border-purple-400/35 text-xs sm:text-sm font-bold text-purple-200 flex items-center justify-center gap-2 cursor-pointer transition-colors"
             >
               <Mic className="w-4 h-4 text-pink-300" />
-              <span>Add My Voice Reference (MP3 / WAV / M4A)</span>
+              <span>Add Optional Voice Sample (MP3 / WAV / M4A)</span>
             </button>
           )}
 
           <p className="text-[11px] text-stone-400 flex items-start gap-1.5">
             <Info className="w-3.5 h-3.5 text-purple-300 shrink-0 mt-0.5" />
             <span>
-              Reference duration guidance is being verified against the exact OmniVoice schema (3–10s schema vs 6–30s tips).
+              Voice samples stay private to your account and are never used until Speak My Script is approved and enabled.
             </span>
           </p>
         </section>
 
-        {/* 3. OPTIONAL USE MY VIDEO CLIP */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-teal-500/35 space-y-3">
-          <div className="flex items-start gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-400/35 flex items-center justify-center text-teal-300 shrink-0">
-              <Video className="w-4 h-4" />
-            </div>
-            <div>
+        {/* 3. ONE-TIME EXPLICIT CONSENTS (Shown ONLY on initial creation or when media is replaced) */}
+        {(needsPhotoConsent || needsVoiceConsent) ? (
+          <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/15 space-y-4">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#d4af37]" />
               <h2 className="text-sm sm:text-base font-extrabold text-white">
-                3. Use My Video Clip (Optional)
+                3. One-Time Profile Consent
               </h2>
-              <p className="text-xs text-stone-300 mt-0.5 leading-relaxed">
-                Video Clip is a source for a specific supported video-generation job (silent source video + audio track route), NOT permanent Avatar training or a trained Digital Twin.
-              </p>
             </div>
-          </div>
 
-          <input
-            ref={videoInputRef}
-            type="file"
-            accept="video/mp4,video/quicktime,video/*"
-            onChange={handleVideoSelect}
-            className="hidden"
-          />
-
-          {videoClipPreviewUrl ? (
-            <div className="p-3 rounded-xl bg-[#07080C] border border-teal-400/30 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-teal-200 truncate">
-                  {videoClipName || 'Source Video Clip'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVideoClipName('');
-                    setVideoClipPreviewUrl('');
+            {/* A. Photo / Likeness Consent */}
+            {needsPhotoConsent && (
+              <label className="flex items-start gap-3 p-3 rounded-xl bg-[#07080C] border border-white/10 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={photoConsentAccepted}
+                  onChange={(e) => {
+                    setPhotoConsentAccepted(e.target.checked);
+                    setFormError(null);
                   }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/50 text-xs font-semibold text-rose-200 cursor-pointer"
-                >
-                  Remove
-                </button>
-              </div>
-              <video controls muted playsInline src={videoClipPreviewUrl} className="w-full max-h-48 rounded-lg bg-black" />
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => videoInputRef.current?.click()}
-              className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#1B1F29] hover:bg-[#232836] border border-teal-400/35 text-xs sm:text-sm font-bold text-teal-200 flex items-center justify-center gap-2 cursor-pointer transition-colors"
-            >
-              <Video className="w-4 h-4 text-teal-300" />
-              <span>Attach Video Clip for Job Source (MP4 / MOV)</span>
-            </button>
-          )}
-        </section>
+                  className="mt-0.5 w-5 h-5 accent-[#d4af37] shrink-0 cursor-pointer"
+                />
+                <span className="text-xs text-stone-200 leading-relaxed">
+                  <strong className="text-white block mb-0.5">
+                    Photo / Likeness Consent (Required)
+                  </strong>
+                  I confirm that this photo is my own or I have permission from the depicted person to use their likeness for AI Avatar processing.
+                </span>
+              </label>
+            )}
 
-        {/* 4. SEPARATE LIKENESS & VOICE-CLONING CONSENTS */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/15 space-y-4">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-[#d4af37]" />
-            <h2 className="text-sm sm:text-base font-extrabold text-white">
-              4. Separate Permissions &amp; Consents
-            </h2>
-          </div>
-
-          {/* Photo / Likeness Consent */}
-          <label className="flex items-start gap-3 p-3 rounded-xl bg-[#07080C] border border-white/10 cursor-pointer min-h-[44px]">
-            <input
-              type="checkbox"
-              checked={photoConsentAccepted}
-              onChange={(e) => {
-                setPhotoConsentAccepted(e.target.checked);
-                setFormError(null);
-              }}
-              className="mt-0.5 w-5 h-5 accent-[#d4af37] shrink-0 cursor-pointer"
-            />
-            <span className="text-xs text-stone-200 leading-relaxed">
-              <strong className="text-white block mb-0.5">Photo &amp; Likeness Consent (Required)</strong>
-              I confirm I own or have explicit permission to use this portrait photo (and optional video clip) to generate AI Avatar videos.
+            {/* B. Voice Cloning Consent (Shown separately and ONLY when an optional Voice Sample is attached) */}
+            {needsVoiceConsent && (
+              <label className="flex items-start gap-3 p-3 rounded-xl bg-[#07080C] border border-purple-400/45 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={voiceConsentAccepted}
+                  onChange={(e) => {
+                    setVoiceConsentAccepted(e.target.checked);
+                    setFormError(null);
+                  }}
+                  className="mt-0.5 w-5 h-5 accent-pink-500 shrink-0 cursor-pointer"
+                />
+                <span className="text-xs text-stone-200 leading-relaxed">
+                  <strong className="text-pink-200 block mb-0.5">
+                    Voice Cloning Consent (Required for Voice Sample)
+                  </strong>
+                  I confirm that this voice sample is my own voice or I hold explicit permission from the speaker for AI voice processing.
+                </span>
+              </label>
+            )}
+          </section>
+        ) : (
+          <section className="p-3.5 rounded-2xl bg-emerald-950/25 border border-emerald-500/30 flex items-center gap-2.5 text-xs text-emerald-200">
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              Active one-time consent is already recorded for your saved media. Renaming does not require re-confirming consent.
             </span>
-          </label>
-
-          {/* Voice-Cloning Consent (Strictly Separate) */}
-          <label
-            className={`flex items-start gap-3 p-3 rounded-xl bg-[#07080C] border cursor-pointer min-h-[44px] ${
-              voiceSamplePreviewUrl ? 'border-purple-400/45' : 'border-white/10 opacity-75'
-            }`}
-          >
-            <input
-              type="checkbox"
-              checked={voiceConsentAccepted}
-              onChange={(e) => {
-                setVoiceConsentAccepted(e.target.checked);
-                setFormError(null);
-              }}
-              className="mt-0.5 w-5 h-5 accent-pink-500 shrink-0 cursor-pointer"
-            />
-            <span className="text-xs text-stone-200 leading-relaxed">
-              <strong className="text-pink-200 block mb-0.5">
-                Voice-Cloning Consent {voiceSamplePreviewUrl ? '(Required for My Voice)' : '(Optional unless Voice Added)'}
-              </strong>
-              I confirm this voice sample is my own voice or I hold explicit legal permission for AI speech synthesis, and I understand generated audio will be labeled AI-generated.
-            </span>
-          </label>
-        </section>
+          </section>
+        )}
 
         {/* Save Actions */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => validateAndSave(false)}
-            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white cursor-pointer transition-colors"
+            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white cursor-pointer transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
           >
-            Save Avatar Profile
+            {isSaving && <RefreshCw className="w-4 h-4 animate-spin" />}
+            <span>{isEditing ? 'Save Changes' : 'Save Avatar Profile'}</span>
           </button>
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => validateAndSave(true)}
-            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold cursor-pointer"
+            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
           >
-            Save &amp; Speak My Script
+            {isSaving && <RefreshCw className="w-4 h-4 animate-spin" />}
+            <span>{isEditing ? 'Save & Open Lip-Sync' : 'Save & Open Lip-Sync'}</span>
           </button>
         </div>
       </div>

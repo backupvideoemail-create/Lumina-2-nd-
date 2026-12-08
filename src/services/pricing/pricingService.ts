@@ -47,7 +47,7 @@ export interface PricingSettings {
 
 export type SupportStatus = 'SUPPORTED' | 'UNSUPPORTED' | 'UNKNOWN';
 export type VerificationStatus = 'VERIFIED' | 'PENDING_QUOTE' | 'NOT_TESTED';
-export type BillingUnit = 'per_image' | 'per_second';
+export type BillingUnit = 'per_image' | 'per_second' | 'live_api_quote';
 
 export type IterativeEditKind =
   | 'true_output_edit'
@@ -71,6 +71,7 @@ export type QuoteVerificationMode =
   | 'per_image_published'
   | 'per_second_pending_account_quote'
   | 'per_second_published_eval'
+  | 'live_pricing_api'
   | 'local_fixed';
 
 export type RequiredAssetRoleSpec = 'TEMPLATE_AFTER_REFERENCE' | 'TEMPLATE_DRIVING_VIDEO';
@@ -103,9 +104,9 @@ export interface ModelRegistryEntry {
   modelId: string;
   modelLabel?: string;
   engine: 'AI_GENERATION' | 'SMART_TEMPLATE';
-  provider: 'higgsfield' | 'gemini' | 'smart_template';
+  provider: 'higgsfield' | 'gemini' | 'wavespeed' | 'smart_template';
   providerLabel?: string;
-  adapterId: 'geminiAdapter' | 'faceSwapAdapter' | 'videoProviderAdapter' | 'smartCanvas';
+  adapterId: 'geminiAdapter' | 'faceSwapAdapter' | 'videoProviderAdapter' | 'waveSpeedAvatarAdapter' | 'smartCanvas';
   adapterLabel?: string;
   workflow:
     | 'VIDEO_FACE_REPLACEMENT'
@@ -114,7 +115,9 @@ export interface ModelRegistryEntry {
     | 'VIDEO_EDIT'
     | 'IMAGE_TO_VIDEO'
     | 'PHOTO_EDIT'
-    | 'PHOTO_GENERATION';
+    | 'PHOTO_GENERATION'
+    | 'AVATAR_LIP_SYNC'
+    | 'AVATAR_SPEAK_SCRIPT';
   templateTypes: Array<'photo' | 'video'>;
   supportedWorkflows: WorkflowCapabilitySpec[];
   allowCustomStyleWorkflows?: boolean;
@@ -133,6 +136,7 @@ export interface ModelRegistryEntry {
   quoteVerificationMode: QuoteVerificationMode;
   isEvaluationOnly?: boolean;
   isFaceSwapCapable?: boolean;
+  isModeBNotReady?: boolean;
 }
 
 export interface FaceSwapProviderOption {
@@ -722,6 +726,81 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     endpointVerificationStatus: 'VERIFIED',
     generationTestStatus: 'NOT_TESTED',
     quoteVerificationMode: 'local_fixed'
+  },
+  'wavespeed-ai/infinitetalk-fast': {
+    modelId: 'wavespeed-ai/infinitetalk-fast',
+    modelLabel: 'WaveSpeed InfiniteTalk Fast (AI Avatar Mode A Lip-Sync)',
+    engine: 'AI_GENERATION',
+    provider: 'wavespeed',
+    providerLabel: 'WaveSpeedAI (AI Avatar Studio)',
+    adapterId: 'waveSpeedAvatarAdapter',
+    adapterLabel: 'WaveSpeedAI InfiniteTalk / OmniVoice Adapter',
+    workflow: 'AVATAR_LIP_SYNC',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'AVATAR_LIP_SYNC',
+        workflowLabel: 'Avatar Sing / Lip-Sync with My Audio (Mode A)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: [],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO']
+      }
+    ],
+    allowCustomStyleWorkflows: false,
+    billingUnit: 'live_api_quote',
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    appDefaultResolution: '480p',
+    billsSourceVideo: false,
+    endpointVerificationStatus: 'VERIFIED',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'live_pricing_api'
+  },
+  'wavespeed-ai/omnivoice/voice-clone': {
+    modelId: 'wavespeed-ai/omnivoice/voice-clone',
+    modelLabel: 'WaveSpeed OmniVoice Clone (Mode B Research — NOT READY)',
+    engine: 'AI_GENERATION',
+    provider: 'wavespeed',
+    providerLabel: 'WaveSpeedAI (AI Avatar Studio)',
+    adapterId: 'waveSpeedAvatarAdapter',
+    adapterLabel: 'WaveSpeedAI InfiniteTalk / OmniVoice Adapter',
+    workflow: 'AVATAR_SPEAK_SCRIPT',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'AVATAR_SPEAK_SCRIPT',
+        workflowLabel: 'Avatar Speak My Script (Mode B — NOT READY)',
+        templateTypes: ['video'],
+        generationSupported: false,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'none',
+        requiredAssetRoles: [],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO']
+      }
+    ],
+    allowCustomStyleWorkflows: false,
+    billingUnit: 'live_api_quote',
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    billsSourceVideo: false,
+    endpointVerificationStatus: 'PENDING_QUOTE',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'live_pricing_api',
+    isEvaluationOnly: true,
+    isModeBNotReady: true
   }
 };
 
@@ -1441,6 +1520,14 @@ export function calculateEstimatedProviderCostUsd(params: {
       estimatedProviderCostUsd: Number(perImageRate.toFixed(4)),
       quoteBasis,
       billingUnit: 'per_image'
+    };
+  }
+
+  if (entry.billingUnit === 'live_api_quote') {
+    return {
+      status: 'PENDING_QUOTE',
+      billingUnit: 'live_api_quote',
+      reason: `Model ${entry.modelId} uses WaveSpeed live /api/v3/model/price with complete request inputs rather than a static tariff table.`
     };
   }
 
@@ -2887,6 +2974,135 @@ export function updatePricingSettings(updates: Partial<PricingSettings>) {
   }
 }
 
+export interface WaveSpeedAvatarCustomerQuoteResult {
+  status: 'QUOTED' | 'FX_EXPIRED' | 'INVALID_QUOTE';
+  modelId: string;
+  discountedPriceUsd: number | null;
+  listPriceUsd: number | null;
+  currency: string;
+  usdToInrRate: number | null;
+  fxSource: string | null;
+  fxFetchedAt: string | null;
+  markupPercent: number;
+  estimatedInrCost: number;
+  creditsRequired: number;
+  reason?: string;
+  errorCode?: string;
+}
+
+/**
+ * Authoritative Central Pricing helper for official WaveSpeed /api/v3/model/price quotes:
+ * - Requires currency === 'USD' and finite discountedPriceUsd >= 0
+ * - Enforces fresh live USD/INR FX via getAuthoritativeFxForCustomerPricing() (fail-closed if expired/missing)
+ * - Applies CENTRAL_PRICING_CONFIG.markupPercent (40%) strictly ONCE (1 Credit = ₹1 INR)
+ * - Does NOT clamp to any hardcoded FaceSwap minimum duration
+ */
+export function calculateWaveSpeedAvatarCustomerQuote(params: {
+  modelId?: string;
+  discountedPriceUsd: number;
+  listPriceUsd?: number | null;
+  currency?: string | null;
+  fxRateOverride?: number;
+}): WaveSpeedAvatarCustomerQuoteResult {
+  const modelId = resolveCanonicalModelId(params.modelId || 'wavespeed-ai/infinitetalk-fast') || 'wavespeed-ai/infinitetalk-fast';
+  const currency = String(params.currency || '').trim().toUpperCase();
+  const discountedPriceUsd = Number(params.discountedPriceUsd);
+  const listPriceUsd =
+    params.listPriceUsd !== undefined && params.listPriceUsd !== null && Number.isFinite(Number(params.listPriceUsd))
+      ? Number(params.listPriceUsd)
+      : discountedPriceUsd;
+
+  if (currency !== 'USD') {
+    return {
+      status: 'INVALID_QUOTE',
+      modelId,
+      discountedPriceUsd: null,
+      listPriceUsd: null,
+      currency: currency || 'UNKNOWN',
+      usdToInrRate: null,
+      fxSource: null,
+      fxFetchedAt: null,
+      markupPercent: CENTRAL_PRICING_CONFIG.markupPercent,
+      estimatedInrCost: 0,
+      creditsRequired: 0,
+      errorCode: 'WAVESPEED_UNSUPPORTED_CURRENCY',
+      reason: `WaveSpeed pricing quote returned unsupported currency '${params.currency || 'MISSING'}'; expected USD.`
+    };
+  }
+
+  if (!Number.isFinite(discountedPriceUsd) || discountedPriceUsd < 0) {
+    return {
+      status: 'INVALID_QUOTE',
+      modelId,
+      discountedPriceUsd: null,
+      listPriceUsd: null,
+      currency,
+      usdToInrRate: null,
+      fxSource: null,
+      fxFetchedAt: null,
+      markupPercent: CENTRAL_PRICING_CONFIG.markupPercent,
+      estimatedInrCost: 0,
+      creditsRequired: 0,
+      errorCode: 'WAVESPEED_INVALID_PRICE',
+      reason: `WaveSpeed pricing quote returned invalid discounted_price '${String(params.discountedPriceUsd)}'.`
+    };
+  }
+
+  const fxCheck =
+    params.fxRateOverride !== undefined && Number.isFinite(params.fxRateOverride) && params.fxRateOverride > 0
+      ? {
+          available: true as const,
+          rate: params.fxRateOverride,
+          fxStatus: {
+            ...getLiveFxStatus(),
+            source: getLiveFxStatus().source || 'OVERRIDE',
+            fetchedAt: getLiveFxStatus().fetchedAt || new Date().toISOString()
+          }
+        }
+      : getAuthoritativeFxForCustomerPricing();
+
+  if (!fxCheck.available || !fxCheck.rate || fxCheck.rate <= 0) {
+    return {
+      status: 'FX_EXPIRED',
+      modelId,
+      discountedPriceUsd,
+      listPriceUsd,
+      currency,
+      usdToInrRate: null,
+      fxSource: fxCheck.fxStatus?.source || null,
+      fxFetchedAt: fxCheck.fxStatus?.fetchedAt || null,
+      markupPercent: CENTRAL_PRICING_CONFIG.markupPercent,
+      estimatedInrCost: 0,
+      creditsRequired: 0,
+      errorCode: (fxCheck as any).errorCode || 'FX_RATE_EXPIRED',
+      reason: (fxCheck as any).reason || 'Live USD/INR FX rate is expired or unavailable.'
+    };
+  }
+
+  const rate = fxCheck.rate;
+  const markupPercent = CENTRAL_PRICING_CONFIG.markupPercent;
+  const inrProviderCost = discountedPriceUsd * rate;
+  const estimatedInrCost = Number((inrProviderCost * (1 + markupPercent / 100)).toFixed(2));
+  const creditsRequired =
+    discountedPriceUsd === 0
+      ? 0
+      : calculateEstimatedCustomerCredits(discountedPriceUsd, rate, markupPercent, CENTRAL_PRICING_CONFIG.creditsPerInr);
+
+  return {
+    status: 'QUOTED',
+    modelId,
+    discountedPriceUsd,
+    listPriceUsd,
+    currency: 'USD',
+    usdToInrRate: rate,
+    fxSource: fxCheck.fxStatus?.source || 'LIVE_FX',
+    fxFetchedAt: fxCheck.fxStatus?.fetchedAt || new Date().toISOString(),
+    markupPercent,
+    estimatedInrCost,
+    creditsRequired
+  };
+}
+
 export function getPricingSummary() {
   const fx = getLiveFxStatus();
   return {
@@ -2897,3 +3113,4 @@ export function getPricingSummary() {
     usdCatalog: CENTRAL_PRICING_CONFIG.providerCostsUsd
   };
 }
+

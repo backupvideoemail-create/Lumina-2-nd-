@@ -28,14 +28,34 @@ interface AvatarStudioShellProps {
 }
 
 export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToStudioHub }) => {
-  const { aiAvatarGate, wallet, isAdmin, serverAdminVerified, avatarPreviewDemoMode } = useApp();
+  const {
+    user,
+    aiAvatarGate,
+    wallet,
+    isAdmin,
+    serverAdminVerified,
+    avatarPreviewDemoMode,
+    aiAvatarProfiles,
+    loadingAiAvatarProfiles,
+    createAiAvatarProfile,
+    updateAiAvatarProfile,
+    deleteAiAvatarProfile,
+    setAuthModalOpen
+  } = useApp();
 
   const [screen, setScreen] = useState<'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'result'>('home');
-  const [savedAvatars, setSavedAvatars] = useState<AiAvatarProfile[]>(INITIAL_DEMO_AVATARS);
+  const [editingProfile, setEditingProfile] = useState<AiAvatarProfile | null>(null);
+  const [demoAvatars, setDemoAvatars] = useState<AiAvatarProfile[]>(INITIAL_DEMO_AVATARS);
   const [activeResult, setActiveResult] = useState<AiAvatarDemoResult | null>(null);
+
+  const isAuthenticated = Boolean(user);
+  const isDemoMode = !isAuthenticated && avatarPreviewDemoMode;
+  const savedAvatars = isAuthenticated ? aiAvatarProfiles : demoAvatars;
 
   const canPreviewWhenOff = Boolean((isAdmin && serverAdminVerified) || import.meta.env.DEV || avatarPreviewDemoMode);
   const isGateOff = !aiAvatarGate.enabled;
+  const isModeAReady = Boolean(aiAvatarGate.enabled && (aiAvatarGate.modeAReady ?? aiAvatarGate.providerReady));
+  const isModeBReady = Boolean(aiAvatarGate.modeBReady === true);
 
   // Hard client-side gate when AI_AVATAR_ENABLED=false and visitor is not in authorized preview
   if (isGateOff && !canPreviewWhenOff) {
@@ -82,10 +102,27 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
   if (screen === 'create_avatar') {
     return (
       <CreateAvatarScreen
-        onBack={() => setScreen('home')}
-        onSaveAvatar={(avatar, goToSpeakScript) => {
-          setSavedAvatars((prev) => [avatar, ...prev]);
-          setScreen(goToSpeakScript ? 'speak_script' : 'home');
+        existingProfile={editingProfile}
+        activeCount={savedAvatars.length}
+        maxProfiles={5}
+        isDemoMode={isDemoMode}
+        onBack={() => {
+          setEditingProfile(null);
+          setScreen('home');
+        }}
+        onCreateProfile={createAiAvatarProfile}
+        onUpdateProfile={updateAiAvatarProfile}
+        onSaveDemoProfile={(profile, goToLipSync) => {
+          setDemoAvatars((prev) => {
+            const exists = prev.some((p) => p.id === profile.id);
+            return exists ? prev.map((p) => (p.id === profile.id ? profile : p)) : [profile, ...prev].slice(0, 5);
+          });
+          setEditingProfile(null);
+          setScreen(goToLipSync ? 'lip_sync' : 'home');
+        }}
+        onSaved={(goToLipSync) => {
+          setEditingProfile(null);
+          setScreen(goToLipSync ? 'lip_sync' : 'home');
         }}
       />
     );
@@ -97,8 +134,12 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         avatars={savedAvatars}
         walletBalance={wallet?.balance ?? 0}
         isGateOff={isGateOff}
+        isModeBReady={isModeBReady}
         onBack={() => setScreen('home')}
-        onCreateNewAvatar={() => setScreen('create_avatar')}
+        onCreateNewAvatar={() => {
+          setEditingProfile(null);
+          setScreen('create_avatar');
+        }}
         onPreviewResult={(res) => {
           setActiveResult(res);
           setScreen('result');
@@ -112,9 +153,16 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       <LipSyncScreen
         avatars={savedAvatars}
         walletBalance={wallet?.balance ?? 0}
+        isAuthenticated={isAuthenticated}
+        isDemoMode={isDemoMode}
         isGateOff={isGateOff}
+        isModeAReady={isModeAReady}
+        onRequireAuth={() => setAuthModalOpen(true)}
         onBack={() => setScreen('home')}
-        onCreateNewAvatar={() => setScreen('create_avatar')}
+        onCreateNewAvatar={() => {
+          setEditingProfile(null);
+          setScreen('create_avatar');
+        }}
         onPreviewResult={(res) => {
           setActiveResult(res);
           setScreen('result');
@@ -136,9 +184,33 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     <AvatarHomeScreen
       previewImageUrl={PREVIEW_HERO_IMAGE}
       savedAvatars={savedAvatars}
+      loadingProfiles={loadingAiAvatarProfiles}
+      isAuthenticated={isAuthenticated}
       isGateOff={isGateOff}
+      isModeAReady={isModeAReady}
+      isModeBReady={isModeBReady}
+      gateReason={aiAvatarGate.reason}
       onBackToStudioHub={onBackToStudioHub}
-      onCreateAvatar={() => setScreen('create_avatar')}
+      onRequireAuth={() => setAuthModalOpen(true)}
+      onCreateAvatar={() => {
+        if (!isAuthenticated && !isDemoMode) {
+          setAuthModalOpen(true);
+          return;
+        }
+        setEditingProfile(null);
+        setScreen('create_avatar');
+      }}
+      onEditAvatar={(profile) => {
+        setEditingProfile(profile);
+        setScreen('create_avatar');
+      }}
+      onDeleteAvatar={async (profileId) => {
+        if (isDemoMode || !isAuthenticated) {
+          setDemoAvatars((prev) => prev.filter((p) => p.id !== profileId));
+          return { ok: true };
+        }
+        return await deleteAiAvatarProfile(profileId);
+      }}
       onSelectLipSync={() => setScreen('lip_sync')}
       onSelectSpeakScript={() => setScreen('speak_script')}
     />
