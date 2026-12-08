@@ -40,8 +40,9 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 export type WaveSpeedMediaKind = 'image' | 'audio' | 'video';
 
 /**
- * The official page does not enumerate supported types, so this default is deliberately
- * conservative and CONFIGURABLE per call via `allowedTypes`. Extend after real-account verification.
+ * WaveSpeed accepts common image/audio/video formats (the filename extension sets the file type).
+ * This default is a deliberately NARROWER allowlist, chosen for the current customer workflows
+ * (portrait photo, song/voice audio, source clip). It is CONFIGURABLE per call via `allowedTypes`.
  */
 export const DEFAULT_ALLOWED_MEDIA_TYPES: Record<WaveSpeedMediaKind, Record<string, string[]>> = {
   image: { 'image/jpeg': ['jpg', 'jpeg'], 'image/png': ['png'], 'image/webp': ['webp'] },

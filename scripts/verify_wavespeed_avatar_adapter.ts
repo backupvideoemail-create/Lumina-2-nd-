@@ -365,6 +365,15 @@ async function main() {
     assert(m.calls[0].url === RESULT_URL && m.calls[0].headers['authorization'] === `Bearer ${API_KEY}`, '9c. polls provider result URL with Bearer key');
     const created = await getPredictionResult(ref, { apiKey: API_KEY, fetchImpl: makeMock(() => statusReply({ status: 'created' })).fetchImpl });
     assert(created.state === 'pending', '9d. created -> pending');
+    const processing = await getPredictionResult(ref, { apiKey: API_KEY, fetchImpl: makeMock(() => statusReply({ status: 'processing' })).fetchImpl });
+    assert(processing.state === 'pending' && processing.providerStatus === 'processing', '9f. documented "processing" -> pending');
+    for (const undocumented of ['canceled', 'queued', 'pending', 'running', 'in_progress']) {
+      const u = await getPredictionResult(ref, { apiKey: API_KEY, fetchImpl: makeMock(() => statusReply({ status: undocumented, outputs: [OUTPUT_URL] })).fetchImpl });
+      assert(
+        u.state === 'unknown_status' && !dump(u).includes('video.mp4'),
+        `9g. undocumented status "${undocumented}" -> unknown_status (not pending, failed or success)`
+      );
+    }
     const weird = await getPredictionResult(ref, { apiKey: API_KEY, fetchImpl: makeMock(() => statusReply({ status: 'teleporting', outputs: [OUTPUT_URL] })).fetchImpl });
     assert(weird.state === 'unknown_status' && !dump(weird).includes('video.mp4'), '9e. unknown status never treated as success');
   }

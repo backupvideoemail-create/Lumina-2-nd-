@@ -79,10 +79,10 @@ The customer filename is never sent (random `avatar-<uuid>.<ext>`). Provider `do
 
 | # | Item |
 |---|---|
-| B1 | Task text says pricing route `/api/v3/model/pricing`; official docs (`pricing-api`, `how-pricing-works`) say `/api/v3/model/price`. The official path is used. Confirm on a real account. |
-| B2 | The model page does not name the keys inside `data.urls`; `urls.get` comes from the task spec. Missing/invalid → documented fallback route. |
-| B3 | In-progress status names are not enumerated. Known: `created, queued, pending, processing, running, in_progress` → pending; others → `unknown_status`. |
-| B4 | Upload docs do not enumerate allowed media types. `DEFAULT_ALLOWED_MEDIA_TYPES` is conservative and configurable (`allowedTypes`). Extend after real verification. |
+| B1 | **Resolved — documentation inconsistency, not an implementation blocker.** The dedicated official Pricing API is `POST /api/v3/model/price` with body `{ model_id, input }`; that is what the code uses. Other general pricing pages/examples (and the original task text) use older or inconsistent forms such as `/model/pricing` and `inputs`. They are not followed. |
+| B2 | **Resolved — not a blocker.** `data.urls.get` is used as the result URL when present. Whether every model page spells out `data.urls.get` is documentation detail (one fetch of the `infinitetalk-fast` page described `data.urls` only generically). Either way the code validates the URL (https, exact host `api.wavespeed.ai`, path `/api/v3/predictions/{id}/result`, matching id) and uses the documented fallback route when it is missing or unsafe. |
+| B3 | **Resolved.** Confirmed statuses use the documented names only: in progress = `created`, `processing`; terminal failure = `failed`, `cancelled`, `timeout`, `deleted`; success = `completed`. Undocumented spellings (`canceled`, `queued`, `pending`, `running`, `in_progress`, …) are NOT assumed; they return `unknown_status` — never success, never an automatic refund. |
+| B4 | **Design choice, not a blocker.** The official direct-upload docs describe general support for images, videos and audio (the filename extension sets the file type). Our adapter deliberately uses a narrower, configurable allowlist (`DEFAULT_ALLOWED_MEDIA_TYPES`, override via `allowedTypes`) that fits the current customer workflows. Widen it only when a workflow needs it. |
 | B5 | OmniVoice reference length guidance conflicts (3–10 s schema vs 6–30 s tips). Not enforced (`OMNIVOICE_REFERENCE_SAMPLE_GUIDANCE`). |
 | B6 | Every 5xx on submit is treated as `SUBMISSION_UNKNOWN` (conservative; avoids duplicate paid tasks). |
 | B7 | Quote response has no unit field; the adapter only exposes the USD amounts. Credits/FX/40 % markup stay in Primary Central Pricing (applied once on the aggregate). |

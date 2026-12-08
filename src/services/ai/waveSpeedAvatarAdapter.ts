@@ -391,8 +391,12 @@ export function submitOmniVoiceVoiceClone(
 // Prediction result (idempotent GET; safe to repeat)
 // ---------------------------------------------------------------------------
 
-const PENDING_STATUSES = new Set(['created', 'queued', 'pending', 'processing', 'running', 'in_progress']);
-const FAILED_STATUSES = new Set(['failed', 'cancelled', 'canceled', 'timeout', 'deleted']);
+// Only documented spellings are treated as confirmed provider states:
+//   in progress: created, processing   |   terminal failure: failed, cancelled, timeout, deleted
+// Anything else (e.g. "canceled", "queued", "pending", "running", "in_progress") is NOT assumed:
+// it becomes `unknown_status` (never success, never an automatic refund).
+const PENDING_STATUSES = new Set(['created', 'processing']);
+const FAILED_STATUSES = new Set(['failed', 'cancelled', 'timeout', 'deleted']);
 
 export type PredictionErrorCode =
   | 'MISSING_API_KEY'
