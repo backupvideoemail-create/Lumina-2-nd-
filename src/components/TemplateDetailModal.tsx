@@ -32,7 +32,9 @@ import {
   normalizeTemplateReadinessStatus,
   getBilingualCustomizationChips,
   isSmartCanvasCustomization,
-  resolveTemplateInputSlots
+  resolveTemplateInputSlots,
+  isOptionalPartnerTemplate,
+  supportsOptionalPartner
 } from '../services/validation/templateReadiness';
 import {
   getEligibleCustomerOptions,
@@ -419,8 +421,16 @@ export const TemplateDetailModal: React.FC = () => {
     undefined;
 
   const applyQualityChange = (nextMode: AdaptiveQualityMode, nextTier: AdaptiveQualityTier) => {
+    const nextResolvedSrc =
+      useRawFallback || hdVideoSrc
+        ? rawTabVideoSrc
+        : nextMode === 'auto' && adaptiveSources.hlsManifestUrl && nativeHlsSupported
+        ? adaptiveSources.hlsManifestUrl
+        : nextTier === '480p'
+        ? adaptiveSources.stream480Url || rawTabVideoSrc
+        : adaptiveSources.stream720Url || rawTabVideoSrc;
     const v = videoPlayerRef.current;
-    if (v && v.readyState >= 1) {
+    if (v && v.readyState >= 1 && nextResolvedSrc !== currentVideoSrc) {
       pendingSeekResumeRef.current = {
         time: Number.isFinite(v.currentTime) ? v.currentTime : 0,
         muted: v.muted,
@@ -815,6 +825,12 @@ export const TemplateDetailModal: React.FC = () => {
   };
 
   // Derive required upload slots universally via central registry + templateReadiness resolver
+  const isCoupleTemplate = tpl.category === 'Couple' || Boolean((tpl as any).isCouple);
+  const optionalPartnerCapability = supportsOptionalPartner(tpl);
+  const optionalPartnerEnabled = Boolean(
+    isCoupleTemplate && isOptionalPartnerTemplate(tpl) && optionalPartnerCapability.supported
+  );
+
   const resolvedSlots = resolveTemplateInputSlots(tpl);
   const requiredSlots: TemplateInputDef[] =
     tpl.category === 'Couple' && resolvedSlots.length < 2
@@ -830,20 +846,25 @@ export const TemplateDetailModal: React.FC = () => {
           {
             id: 'partner_2',
             slotId: 'partner_2',
-            label: 'Upload Partner Photo',
+            label: optionalPartnerEnabled ? 'Partner Photo (Optional)' : 'Upload Partner Photo',
             type: 'image',
-            isRequired: true,
-            description: 'Partner की Photo (Person B / Girl)'
+            isRequired: !optionalPartnerEnabled,
+            description: optionalPartnerEnabled
+              ? 'Upload Partner Photo (Optional). Skip to keep the original partner.'
+              : 'Partner की Photo (Person B / Girl)'
           }
         ]
       : resolvedSlots;
 
   const hasVideoSlots = requiredSlots.some((s) => s.type === 'video');
   const totalSlots = requiredSlots.length;
+  const requiredSlotDefs = requiredSlots.filter((s) => s.isRequired !== false);
   const filledSlotsCount = Object.keys(inputSlots).filter((k) => Boolean(inputSlots[k])).length;
-  const isAllInputsReady = filledSlotsCount >= totalSlots;
+  const isAllInputsReady =
+    requiredSlotDefs.length > 0
+      ? requiredSlotDefs.every((s) => Boolean(inputSlots[s.id]))
+      : filledSlotsCount >= totalSlots;
 
-  const isCoupleTemplate = tpl.category === 'Couple' || Boolean((tpl as any).isCouple);
   const isSinglePersonFaceSwap = Boolean(tpl.isFaceSwap && !isCoupleTemplate);
   const isCatalogFaceSwapTemplate = templates.some((t) => t.id === tpl.id);
   const isReadyForSubmit = isSinglePersonFaceSwap
@@ -999,10 +1020,12 @@ export const TemplateDetailModal: React.FC = () => {
         return;
       }
     } else if (!isAllInputsReady) {
-      if (isCoupleTemplate) {
+      if (isCoupleTemplate && !optionalPartnerEnabled) {
         setUploadError(`Couple template requires both photos: "Upload Your Photo" and "Upload Partner Photo". Please add both photos.`);
+      } else if (isCoupleTemplate && optionalPartnerEnabled) {
+        setUploadError('Please upload "Upload Your Photo" (Person A). Partner Photo is optional.');
       } else {
-        setUploadError(`Please add all required inputs (${filledSlotsCount}/${totalSlots} added).`);
+        setUploadError(`Please add all required inputs (${filledSlotsCount}/${requiredSlotDefs.length || totalSlots} added).`);
       }
       return;
     }
@@ -1104,6 +1127,7 @@ export const TemplateDetailModal: React.FC = () => {
       wardrobeSource,
       wardrobeSourceA,
       wardrobeSourceB,
+      optionalPartner: optionalPartnerEnabled || undefined,
       selectedCustomOptionIds: selectedCustomOptionIds.length > 0 ? selectedCustomOptionIds : undefined
     };
 
@@ -1466,7 +1490,20 @@ export const TemplateDetailModal: React.FC = () => {
                   onPause={() => mediaPlaybackCoordinator.releasePlay('modal:template_detail')}
                   onError={(e) => {
                     if (e.currentTarget.error?.code === 1) return;
+                    const v = e.currentTarget;
                     if (!useRawFallback && rawTabVideoSrc && currentVideoSrc !== rawTabVideoSrc) {
+                      pendingSeekResumeRef.current = {
+                        time: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+                        muted: v.muted,
+                        wasPlaying: !v.paused
+                      };
+                      // If HLS manifest failed on Android Chrome/WebView, step down to progressive MP4 first
+                      if (adaptiveSources.hlsManifestUrl && currentVideoSrc === adaptiveSources.hlsManifestUrl) {
+                        const fallbackTier: AdaptiveQualityTier = activeQualityTier === '720p' ? '720p' : '480p';
+                        setQualityMode(fallbackTier);
+                        setActiveQualityTier(fallbackTier);
+                        return;
+                      }
                       setUseRawFallback(true);
                       return;
                     }
@@ -1967,7 +2004,7 @@ export const TemplateDetailModal: React.FC = () => {
                         <span className="text-xs font-bold text-white block truncate">
                           {slot.label || (slot.type === 'video' ? `Add Video ${index + 1}` : `Add Photo ${index + 1}`)}
                         </span>
-                        <span className="text-[10px] text-stone-400 block truncate">
+                        <span className="text-[10px] text-stone-400 block leading-snug">
                           {slot.description || 'Tap to select photo from phone'}
                         </span>
                       </div>

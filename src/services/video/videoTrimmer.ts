@@ -930,6 +930,8 @@ export class VideoTrimmerService {
     width: number;
     height: number;
     bitRate: number;
+    fps: number;
+    durationSeconds: number;
     hasAudio: boolean;
   }> {
     try {
@@ -941,16 +943,86 @@ export class VideoTrimmerService {
       const streams: any[] = Array.isArray(parsed.streams) ? parsed.streams : [];
       const v = streams.find((s) => s.codec_type === 'video') || {};
       const a = streams.find((s) => s.codec_type === 'audio');
+      const rawRate = String(v.avg_frame_rate || v.r_frame_rate || '').trim();
+      const fps = rawRate ? this.parseFrameRate(rawRate) : 30;
+      const durationSeconds = Number(v.duration || parsed?.format?.duration || 0);
       return {
         codec: String(v.codec_name || '').toLowerCase(),
         pixFmt: String(v.pix_fmt || '').toLowerCase(),
         width: Number(v.width || 0),
         height: Number(v.height || 0),
         bitRate: Number(v.bit_rate || parsed?.format?.bit_rate || 0),
+        fps,
+        durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : 0,
         hasAudio: Boolean(a)
       };
     } catch {
-      return { codec: '', pixFmt: '', width: 0, height: 0, bitRate: 0, hasAudio: false };
+      return { codec: '', pixFmt: '', width: 0, height: 0, bitRate: 0, fps: 30, durationSeconds: 0, hasAudio: false };
+    }
+  }
+
+  /**
+   * Inspects uploaded/source video metadata via FFprobe:
+   * duration, resolution, aspect ratio, FPS, codec, audio presence, and keyframe / shot-cut candidates.
+   */
+  async inspectVideoMetadata(
+    inputPathOrBuffer: string | Buffer,
+    options?: { ownerUserId?: string; maxShotCandidates?: number }
+  ): Promise<{
+    durationSeconds: number;
+    width: number;
+    height: number;
+    aspectRatio: string;
+    codec: string;
+    pixFmt: string;
+    fps: number;
+    bitRate: number;
+    hasAudio: boolean;
+    keyframeTimestamps: number[];
+    shotCutCandidates: number[];
+  }> {
+    const { sourcePath, shouldCleanupSource } = await this.resolveSourceToTempPath(inputPathOrBuffer, options);
+    const maxShots = Math.max(4, Math.min(50, options?.maxShotCandidates ?? 24));
+    try {
+      const geo = await this.probeCodecAndGeometry(sourcePath);
+      const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+      let aspectRatio = 'unknown';
+      if (geo.width > 0 && geo.height > 0) {
+        const d = gcd(geo.width, geo.height);
+        aspectRatio = `${Math.round(geo.width / d)}:${Math.round(geo.height / d)}`;
+      }
+      let keyframeTimestamps: number[] = [];
+      try {
+        const { stdout } = await execAsync(
+          `ffprobe -v error -select_streams v:0 -skip_frame nokey -show_entries frame=pkt_pts_time -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+          { timeout: 25000, maxBuffer: 4 * 1024 * 1024 }
+        );
+        keyframeTimestamps = stdout
+          .split(/\r?\n/)
+          .map((l) => Number.parseFloat(l.trim()))
+          .filter((n) => Number.isFinite(n) && n >= 0)
+          .slice(0, maxShots);
+      } catch {}
+
+      return {
+        durationSeconds: Number((geo.durationSeconds || 0).toFixed(3)),
+        width: geo.width,
+        height: geo.height,
+        aspectRatio,
+        codec: geo.codec || 'unknown',
+        pixFmt: geo.pixFmt || 'unknown',
+        fps: geo.fps,
+        bitRate: geo.bitRate,
+        hasAudio: geo.hasAudio,
+        keyframeTimestamps,
+        shotCutCandidates: keyframeTimestamps
+      };
+    } finally {
+      if (shouldCleanupSource && fs.existsSync(sourcePath)) {
+        try {
+          fs.unlinkSync(sourcePath);
+        } catch {}
+      }
     }
   }
 
@@ -1005,10 +1077,12 @@ export class VideoTrimmerService {
           } else {
             const info = await this.probeCodecAndGeometry(resolved.sourcePath);
             const maxDim = Math.max(info.width || 0, info.height || 0);
+            const isFpsWithinCap = info.fps > 0 && info.fps <= 30.5;
             const isAlreadyWebH264 =
               info.codec === 'h264' &&
               (info.pixFmt === 'yuv420p' || info.pixFmt === 'yuvj420p') &&
-              info.bitRate > 0;
+              info.bitRate > 0 &&
+              isFpsWithinCap;
 
             if (variant === '720p' && isAlreadyWebH264 && maxDim > 0 && maxDim <= 1280 && info.bitRate <= 2_400_000) {
               // Fast-path: remux with moov atom moved to front for instant playback without quality loss
@@ -1027,8 +1101,9 @@ export class VideoTrimmerService {
               const maxRate = variant === '480p' ? '900k' : '2000k';
               const bufSize = variant === '480p' ? '1300k' : '3000k';
               const audioBitrate = variant === '480p' ? '96k' : '128k';
+              const fpsClampPrefix = info.fps > 30.5 ? 'fps=30,' : '';
               const scaleFilter =
-                `scale='if(gte(iw,ih),min(${targetLongEdge},iw),-2)':'if(gte(iw,ih),-2,min(${targetLongEdge},ih))',` +
+                `${fpsClampPrefix}scale='if(gte(iw,ih),min(${targetLongEdge},iw),-2)':'if(gte(iw,ih),-2,min(${targetLongEdge},ih))',` +
                 `scale=trunc(iw/2)*2:trunc(ih/2)*2`;
               const audioArgs = info.hasAudio ? `-c:a aac -b:a ${audioBitrate} -ac 2` : '-an';
 

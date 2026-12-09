@@ -55,9 +55,10 @@ import {
 const HERO_POSTERS_CACHE_KEY = 'lumina_hero_posters_v1';
 
 const resolveBannerMedia = (banner: HomeBannerItem, templatesList: Template[]) => {
+  const targetId = banner.linkedTemplateId || banner.targetTemplateId;
   const linkedTpl =
-    banner.type === 'LINKED_TEMPLATE' && banner.targetTemplateId
-      ? templatesList.find((t) => t.id === banner.targetTemplateId)
+    banner.type === 'LINKED_TEMPLATE' && targetId
+      ? templatesList.find((t) => t.id === targetId && t.isActive !== false && (t as any).status !== 'draft')
       : null;
 
   const effectiveVideoUrl =
@@ -1403,7 +1404,9 @@ export const HomeView: React.FC = () => {
                 {(() => {
                   const isShowcaseOnly = fullVideoBanner.type === 'SHOWCASE_ONLY';
                   const targetId = fullVideoBanner.linkedTemplateId || fullVideoBanner.targetTemplateId;
-                  const targetTpl = targetId ? templates.find((t) => t.id === targetId) : null;
+                  const targetTpl = targetId
+                    ? templates.find((t) => t.id === targetId && t.isActive !== false && (t as any).status !== 'draft')
+                    : null;
 
                   if (isShowcaseOnly || !targetTpl) {
                     return (

@@ -16,6 +16,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { FaceSwapScene } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
+import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 import {
   captureFirstFramePoster,
   getNetworkPlaybackProfile,
@@ -29,6 +30,8 @@ import { HowItWorksControls } from './FaceSwapHelpModal';
 export const FaceSwapFeaturedCard: React.FC = () => {
   const {
     faceSwapScenes,
+    templates,
+    setSelectedTemplate,
     openFaceSwapModal
   } = useApp();
 
@@ -220,7 +223,58 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     return () => observer.disconnect();
   }, [isCurrentVideo, currentMediaUrl, isMuted, networkProfile.allowAutoPlay]);
 
+  const resolveLinkedTemplateForScene = (scene: FaceSwapScene) => {
+    const explicitLinkedId = (scene as any)?.linkedTemplateId || (scene as any)?.targetTemplateId;
+    if (explicitLinkedId) {
+      const byExplicit = templates.find(
+        (t) => t.id === explicitLinkedId && t.isActive !== false && (t as any).status !== 'draft'
+      );
+      if (byExplicit) return byExplicit;
+    }
+    return (
+      templates.find(
+        (t) =>
+          (t.faceSwapSceneId === scene.id || t.id === scene.id) &&
+          t.isActive !== false &&
+          (t as any).status !== 'draft'
+      ) || null
+    );
+  };
+
+  const hasValidSceneGenerationRecord = (scene: FaceSwapScene): boolean =>
+    Boolean(
+      scene &&
+        scene.id &&
+        scene.isActive !== false &&
+        scene.status !== 'draft' &&
+        isRealVideoMediaRef(scene.sourceVideoPreview)
+    );
+
+  const handleSelectSceneChip = (scene: FaceSwapScene) => {
+    setLocalFeaturedScene(scene);
+    const linkedTemplate = resolveLinkedTemplateForScene(scene);
+    if (linkedTemplate) {
+      setSelectedTemplate(linkedTemplate);
+      return;
+    }
+    if (hasValidSceneGenerationRecord(scene)) {
+      openFaceSwapModal('preset', scene);
+    }
+    // Demo-only items lacking a valid linked template or driving source remain preview-only on the card
+  };
+
   const handleOpenFaceSwap = () => {
+    if (localFeaturedScene) {
+      const linkedTemplate = resolveLinkedTemplateForScene(localFeaturedScene);
+      if (linkedTemplate) {
+        setSelectedTemplate(linkedTemplate);
+        return;
+      }
+      if (hasValidSceneGenerationRecord(localFeaturedScene)) {
+        openFaceSwapModal('preset', localFeaturedScene);
+        return;
+      }
+    }
     openFaceSwapModal('upload', null);
   };
 
@@ -449,12 +503,19 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               .filter((s) => s.isActive !== false && s.status !== 'draft')
               .map((scene) => {
                 const isSelected = activeScene.id === scene.id;
+                const isLinkedOrRunnable =
+                  Boolean(resolveLinkedTemplateForScene(scene)) ||
+                  hasValidSceneGenerationRecord(scene);
                 return (
                   <button
                     key={scene.id}
-                    onClick={() => {
-                      setLocalFeaturedScene(scene);
-                    }}
+                    type="button"
+                    onClick={() => handleSelectSceneChip(scene)}
+                    title={
+                      isLinkedOrRunnable
+                        ? `Open ${scene.title}`
+                        : `${scene.title} (Preview only)`
+                    }
                     className={`px-2 py-0.5 rounded-lg text-[10px] whitespace-nowrap transition-all flex items-center gap-1 cursor-pointer ${
                       isSelected
                         ? 'bg-gradient-to-r from-amber-400/20 to-[#d4af37]/20 border border-[#d4af37] text-amber-200 font-bold shadow-[0_0_8px_rgba(212,175,55,0.25)]'

@@ -122,10 +122,22 @@ export const FaceSwapSceneGallery: React.FC = () => {
   if (publishedScenes.length === 0) return null;
 
   const handlePreviewScene = (scene: FaceSwapScene) => {
-    const existingTemplate = templates.find((t) => t.faceSwapSceneId === scene.id || t.id === scene.id);
+    const explicitLinkedId = (scene as any)?.linkedTemplateId || (scene as any)?.targetTemplateId;
+    const existingTemplate =
+      (explicitLinkedId
+        ? templates.find(
+            (t) => t.id === explicitLinkedId && t.isActive !== false && (t as any).status !== 'draft'
+          )
+        : undefined) ||
+      templates.find(
+        (t) =>
+          (t.faceSwapSceneId === scene.id || t.id === scene.id) &&
+          t.isActive !== false &&
+          (t as any).status !== 'draft'
+      );
     if (existingTemplate) {
       setSelectedTemplate(existingTemplate);
-    } else {
+    } else if (isRealVideoMediaRef(scene.sourceVideoPreview)) {
       const sceneCover =
         scene.coverSource === 'original'
           ? scene.sourceVideoPreview
