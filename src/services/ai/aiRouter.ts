@@ -443,7 +443,7 @@ export class AIRouter {
     }
 
     // Strict Couple Flag & Optional Partner Capability Gate
-    const isCouple = Boolean(params.isCouple === true);
+    const isCouple = Boolean(params.isCouple);
     const isOptionalPartnerRequested = Boolean(
       (params as any).optionalPartner === true ||
       params.customParameters?.optionalPartner === true ||
@@ -488,7 +488,9 @@ export class AIRouter {
       isCouple && isOptionalPartnerRequested && !hasExplicitCoupleSlots && customerMediaUrls.length === 1 && (hasPersonAOnlySlot || !params.inputMedia?.length)
     );
     const hasPersonB = hasExplicitCoupleSlots || customerMediaUrls.length >= 2;
-    const isCouplePromptActive = Boolean(isCouple && (hasExplicitCoupleSlots || isOptionalPartnerSingleASubmission));
+    const isCouplePromptActive = Boolean(
+      isCouple && params.isCouple === true && (hasExplicitCoupleSlots || isOptionalPartnerSingleASubmission)
+    );
     const normalizedWorkflowUpper = workflowName.toUpperCase();
     const exactWorkflow = [
       'MOTION_TRANSFER',
@@ -595,11 +597,11 @@ export class AIRouter {
       }
       sanitizedExisting = sanitizedExisting.replace(/\n{3,}/g, '\n\n').trim();
 
-      const alreadyHasCustomerBlock =
+      const alreadyHasCustomerInstructions =
         sanitizedExisting.includes('--- OPTIONAL CUSTOMER INSTRUCTIONS ---') ||
         Boolean(rawCustomPrompt && sanitizedExisting.includes(rawCustomPrompt));
 
-      if (rawCustomPrompt && !alreadyHasCustomerBlock) {
+      if (rawCustomPrompt && !alreadyHasCustomerInstructions) {
         const normalizedResult = normalizeCustomerInstructionLocally(rawCustomPrompt);
         if (normalizedResult.normalizedPromptText) {
           combinedPrompt =

@@ -2,6 +2,11 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Sparkles, ArrowUpRight, ArrowDownLeft, RotateCcw, Gift, Shield, CreditCard, AlertCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 export const TransactionLedgerModal: React.FC = () => {
   const {
@@ -53,7 +58,7 @@ export const TransactionLedgerModal: React.FC = () => {
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: '100%', opacity: 0 }}
         transition={{ type: 'spring', damping: 28, stiffness: 350 }}
-        className="relative w-full max-w-lg bg-[#111116] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl z-10 max-h-[85vh] flex flex-col justify-between"
+        className={`relative w-full max-w-lg ${NEON_VIOLET_PANEL_SURFACE} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl z-10 max-h-[85vh] flex flex-col justify-between`}
       >
         {/* Top Header */}
         <div className="flex items-center justify-between pb-4 border-b border-white/10">
@@ -70,7 +75,7 @@ export const TransactionLedgerModal: React.FC = () => {
         </div>
 
         {/* Current Balance Quick Bar */}
-        <div className="py-3 px-4 my-2.5 rounded-2xl bg-stone-900 border border-white/5 flex items-center justify-between">
+        <div className={`py-3 px-4 my-2.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} flex items-center justify-between`}>
           <span className="text-xs font-semibold text-stone-400">Available Wallet Balance</span>
           <span className="text-lg font-bold text-[#f5d77f] flex items-center gap-1.5">
             <Sparkles className="w-4 h-4 fill-[#d4af37]" />
@@ -80,7 +85,7 @@ export const TransactionLedgerModal: React.FC = () => {
 
         {/* ACTIVE MEMBERSHIP & CANCEL SUBSCRIPTION SECTION */}
         {hasSub && (
-          <div className="p-3.5 my-1.5 rounded-2xl bg-gradient-to-r from-stone-900 to-[#18151b] border border-amber-500/25 space-y-2">
+          <div className={`p-3.5 my-1.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} border-amber-500/30 space-y-2`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
@@ -167,7 +172,7 @@ export const TransactionLedgerModal: React.FC = () => {
               return (
                 <div
                   key={tx.id}
-                  className="p-3 rounded-xl bg-stone-900/60 border border-white/5 flex items-center justify-between"
+                  className={`p-3 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} flex items-center justify-between`}
                 >
                   <div className="flex items-center gap-3">
                     <div

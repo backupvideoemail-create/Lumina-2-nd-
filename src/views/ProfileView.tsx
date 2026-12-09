@@ -26,6 +26,10 @@ import { useApp } from '../context/AppContext';
 import { SUPPORT_CONFIG } from '../config/subscriptionConfig.ts';
 import { isAuthorizedAdminEmail } from '../config/adminConfig.ts';
 import { HowItWorksControls } from '../components/FaceSwapHelpModal';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 export const ProfileView: React.FC = () => {
   const {
@@ -113,7 +117,7 @@ export const ProfileView: React.FC = () => {
 
       <div className="max-w-xl mx-auto px-4 pt-6 space-y-6">
         {/* 1. Profile Card Header (Overlapping UI concept with Avatar) */}
-        <div className="relative rounded-3xl bg-gradient-to-b from-[#14141a] to-[#0e0e13] border border-white/10 p-6 shadow-2xl">
+        <div className={`relative rounded-3xl ${NEON_VIOLET_CARD_SURFACE} p-6 shadow-2xl`}>
           {/* Subtle gold gradient header backdrop */}
           <div className="absolute top-0 inset-x-0 h-20 rounded-t-3xl bg-gradient-to-r from-[#d4af37]/20 via-[#d4af37]/5 to-transparent pointer-events-none" />
 
@@ -296,7 +300,7 @@ export const ProfileView: React.FC = () => {
         )}
 
         {/* 3. Subscription & Plan Status Card */}
-        <div className="p-5 rounded-3xl luxury-surface-card space-y-3">
+        <div className={`p-5 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-[#d4af37]" />
@@ -320,7 +324,7 @@ export const ProfileView: React.FC = () => {
 
           {activeSubscription && activeSubscription.status !== 'cancelled' ? (
             <div className="space-y-3 pt-1">
-              <div className="p-3 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between">
+              <div className={`p-3 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} flex items-center justify-between`}>
                 <div>
                   <h5 className="text-xs font-bold text-white">{activeSubscription.planName}</h5>
                   <p className="text-[11px] text-stone-400 mt-0.5">
@@ -371,7 +375,7 @@ export const ProfileView: React.FC = () => {
         </div>
 
         {/* 4. Liked Templates / Favorites (Keeps creations and liked templates separate) */}
-        <div className="p-5 rounded-3xl luxury-surface-card space-y-3">
+        <div className={`p-5 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Heart className="w-4 h-4 text-rose-400 fill-rose-400" />
@@ -383,7 +387,7 @@ export const ProfileView: React.FC = () => {
           </div>
 
           {likedTemplates.length === 0 ? (
-            <div className="py-6 text-center text-xs text-stone-500 bg-black/20 rounded-2xl border border-white/5">
+            <div className={`py-6 text-center text-xs text-stone-400 ${NEON_VIOLET_PANEL_SURFACE} rounded-2xl`}>
               <Heart className="w-6 h-6 text-stone-600 mx-auto mb-1.5 opacity-40" />
               <p>No liked templates yet.</p>
               <p className="text-[11px] text-stone-600 mt-0.5">Tap the heart icon on any template to save it here.</p>
@@ -418,7 +422,7 @@ export const ProfileView: React.FC = () => {
         </div>
 
         {/* 5. Support & Direct Assistance */}
-        <div className="p-4 rounded-3xl luxury-surface-card space-y-2">
+        <div className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2`}>
           <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-400 px-1">
             Support & Help Desk
           </h4>
@@ -475,7 +479,7 @@ export const ProfileView: React.FC = () => {
               <ChevronRight className="w-4 h-4 text-stone-500" />
             </button>
 
-            <div className="w-full p-3 rounded-2xl bg-black/35 border border-[#d4af37]/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-stone-200">
+            <div className={`w-full p-3 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-stone-200`}>
               <div className="text-left">
                 <span className="block text-white font-medium">Studio Video Tutorials</span>
                 <span className="block text-[10px] text-stone-400">Step-by-step FaceSwap, Photo &amp; Video guides</span>
@@ -486,7 +490,7 @@ export const ProfileView: React.FC = () => {
         </div>
 
         {/* 5. Legal, Privacy & Account Deletion */}
-        <div className="p-4 rounded-3xl luxury-surface-card space-y-2">
+        <div className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2`}>
           <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-400 px-1">
             Policies & Account Management
           </h4>

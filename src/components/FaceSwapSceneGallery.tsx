@@ -13,6 +13,7 @@ import {
   selectMediaRendition,
   subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
+import { NEON_VIOLET_CARD_SURFACE } from '../utils/neonSurfaceClasses';
 
 export const FaceSwapSceneGallery: React.FC = () => {
   const [visibleScenes, setVisibleScenes] = useState<Record<string, boolean>>({});
@@ -261,7 +262,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
               className={`flex-shrink-0 w-[210px] sm:w-auto rounded-2xl overflow-hidden transition-all shadow-lg flex flex-col justify-between ${
                 isSelected
                   ? 'luxury-irid-thin-selected faceswap-card-selected-glow'
-                  : 'luxury-surface-card hover:brightness-110'
+                  : `${NEON_VIOLET_CARD_SURFACE} hover:brightness-110`
               }`}
             >
               {/* Media Card Preview: Automatic muted inline loop for all visible FaceSwap scenes + guaranteed poster/frame fallback */}

@@ -14,6 +14,11 @@ import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901
 
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
 import { getStoredSessionToken } from '../utils/authSession';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 export const TopUpModal: React.FC = () => {
   const {
@@ -44,7 +49,7 @@ export const TopUpModal: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="w-full max-w-md bg-[#121217] border border-amber-500/30 rounded-3xl p-6 text-center space-y-4"
+          className={`w-full max-w-md ${NEON_VIOLET_CARD_SURFACE} rounded-3xl p-6 text-center space-y-4`}
         >
           <div className="w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center mx-auto text-[#ff9f00]">
             <Sparkles className="w-7 h-7" />
@@ -207,7 +212,7 @@ export const TopUpModal: React.FC = () => {
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: '100%', opacity: 0 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340 }}
-        className="relative w-full max-w-lg bg-[#101014] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 sm:p-7 shadow-2xl z-10 max-h-[92vh] overflow-y-auto"
+        className={`relative w-full max-w-lg ${NEON_VIOLET_PANEL_SURFACE} rounded-t-3xl sm:rounded-3xl p-5 sm:p-7 shadow-2xl z-10 max-h-[92vh] overflow-y-auto`}
       >
         {/* Close Button */}
         <button
@@ -233,7 +238,7 @@ export const TopUpModal: React.FC = () => {
         </div>
 
         {/* Current Balance Banner */}
-        <div className="mt-4 p-3 rounded-2xl bg-white/[0.04] border border-white/5 flex items-center justify-between">
+        <div className={`mt-4 p-3 rounded-2xl ${NEON_VIOLET_OPTION_SURFACE} flex items-center justify-between`}>
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#d4af37]" />
             <span className="text-xs text-stone-300 font-medium">Current Balance:</span>
@@ -257,7 +262,7 @@ export const TopUpModal: React.FC = () => {
                 className={`relative p-3.5 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${
                   isSelected
                     ? 'bg-gradient-to-b from-[#261f10] via-[#1a150c] to-[#121217] border-[#d4af37] shadow-[0_0_20px_rgba(212,175,55,0.25)]'
-                    : 'bg-[#15151c]/90 border-white/10 hover:border-white/20'
+                    : NEON_VIOLET_CARD_SURFACE
                 }`}
               >
                 {/* Badge if available */}
@@ -308,7 +313,7 @@ export const TopUpModal: React.FC = () => {
         {/* Action Button */}
         <div className="mt-5 space-y-2">
           {isPlayStoreTWA() ? (
-            <div className="p-4 rounded-xl bg-stone-900/90 border border-stone-800 text-center space-y-1">
+            <div className={`p-4 rounded-xl ${NEON_VIOLET_PANEL_SURFACE} text-center space-y-1`}>
               <p className="text-xs text-amber-200/90 font-medium">
                 Purchases are currently unavailable in this app. Existing credits can still be used.
               </p>

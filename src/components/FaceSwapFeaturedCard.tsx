@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { motion } from 'motion/react';
 import {
   Play,
   Pause,
@@ -9,12 +9,10 @@ import {
   Video,
   Flame,
   Volume2,
-  VolumeX,
-  Eye,
-  CheckCircle2
+  VolumeX
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { FaceSwapScene } from '../types';
+import { FaceSwapScene, Template } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 import {
@@ -27,6 +25,139 @@ import {
 } from '../services/media/mediaPlaybackManager';
 import { HowItWorksControls } from './FaceSwapHelpModal';
 
+const FALLBACK_FEATURED_SCENE: FaceSwapScene = {
+  id: 'fsv_trending_dance_stage',
+  title: 'Viral Instagram Reels Sequence',
+  description: 'Electrifying neon stage choreography with fluid hip-hop footwork.',
+  sourceVideoPreview: 'https://images.unsplash.com/photo-1547153760-18fc86324498?auto=format&fit=crop&w=900&q=80',
+  resultVideoPreview: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?auto=format&fit=crop&w=900&q=80',
+  sampleFace: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
+  creditCost: 45,
+  durationSeconds: 9,
+  aspectRatio: '9:16' as const,
+  category: 'Dance & Viral',
+  tags: ['Face Swap', 'Dance', 'Instagram Reels']
+};
+
+export const isDeadExternalVideo = (url?: string): boolean =>
+  Boolean(url && url.includes('assets.mixkit.co/'));
+
+export function resolveLinkedTemplateForFeaturedScene(
+  scene: FaceSwapScene | null | undefined,
+  templates: Template[]
+): Template | null {
+  if (!scene || !Array.isArray(templates)) return null;
+  const explicitLinkedId = (scene as any)?.linkedTemplateId || (scene as any)?.targetTemplateId;
+  if (explicitLinkedId) {
+    const byExplicit = templates.find(
+      (t) => t.id === explicitLinkedId && t.isActive !== false && (t as any).status !== 'draft'
+    );
+    if (byExplicit) return byExplicit;
+  }
+  return (
+    templates.find(
+      (t) =>
+        (t.faceSwapSceneId === scene.id || t.id === scene.id) &&
+        t.isActive !== false &&
+        (t as any).status !== 'draft'
+    ) || null
+  );
+}
+
+export function hasValidFeaturedSceneGenerationRecord(scene: FaceSwapScene | null | undefined): boolean {
+  return Boolean(
+    scene &&
+      scene.id &&
+      scene.isActive !== false &&
+      scene.status !== 'draft' &&
+      isRealVideoMediaRef(scene.sourceVideoPreview)
+  );
+}
+
+export function getFeaturedSceneVideoCandidates(
+  scene: FaceSwapScene,
+  linkedTemplate?: Template | null,
+  failedMediaUrls: string[] = []
+): string[] {
+  const raw = [
+    scene.preview480Url,
+    scene.playbackMasterUrl,
+    (scene as any)?.hdVideoUrl,
+    scene.resultVideoPreview,
+    scene.sourceVideoPreview,
+    !isDeadExternalVideo(scene.demoVideoUrl) ? scene.demoVideoUrl : '',
+    linkedTemplate?.preview480Url,
+    linkedTemplate?.playbackMasterUrl,
+    linkedTemplate?.coverVideo,
+    linkedTemplate?.drivingVideoUrl,
+    linkedTemplate?.preview
+  ];
+  const seen = new Set<string>();
+  return raw.filter((u): u is string => {
+    if (!u || typeof u !== 'string') return false;
+    const clean = u.trim();
+    if (!clean || seen.has(clean) || failedMediaUrls.includes(clean)) return false;
+    seen.add(clean);
+    return true;
+  });
+}
+
+export function isValidPublishedFeaturedVideoScene(
+  scene: FaceSwapScene | null | undefined,
+  templates: Template[] = [],
+  failedMediaUrls: string[] = []
+): boolean {
+  if (!scene || !scene.id || scene.isActive === false || scene.status === 'draft') {
+    return false;
+  }
+  const linkedTemplate = resolveLinkedTemplateForFeaturedScene(scene, templates);
+  const candidates = getFeaturedSceneVideoCandidates(scene, linkedTemplate, failedMediaUrls);
+  return candidates.some((url) => isVideoMedia(url));
+}
+
+export function resolveNextFeaturedSceneId(
+  orderedScenes: FaceSwapScene[],
+  currentSceneId: string | null | undefined
+): string | null {
+  if (!Array.isArray(orderedScenes) || orderedScenes.length === 0) return null;
+  if (orderedScenes.length === 1) return orderedScenes[0].id;
+  const currentIdx = orderedScenes.findIndex((s) => s.id === currentSceneId);
+  const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % orderedScenes.length : 0;
+  return orderedScenes[nextIdx]?.id || orderedScenes[0].id;
+}
+
+export function resolveSwipeFeaturedSceneId(
+  orderedScenes: FaceSwapScene[],
+  currentSceneId: string | null | undefined,
+  direction: 1 | -1
+): string | null {
+  if (!Array.isArray(orderedScenes) || orderedScenes.length <= 1) return null;
+  const currentIdx = orderedScenes.findIndex((s) => s.id === currentSceneId);
+  const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+  const nextIdx = (baseIdx + direction + orderedScenes.length) % orderedScenes.length;
+  return orderedScenes[nextIdx]?.id || null;
+}
+
+export type FeaturedSceneClickAction =
+  | { type: 'template'; template: Template }
+  | { type: 'preset'; scene: FaceSwapScene }
+  | { type: 'preview_only' };
+
+export function resolveFeaturedCardClickAction(
+  scene: FaceSwapScene | null | undefined,
+  templates: Template[]
+): FeaturedSceneClickAction {
+  if (!scene) return { type: 'preview_only' };
+  const linkedTemplate = resolveLinkedTemplateForFeaturedScene(scene, templates);
+  if (linkedTemplate) {
+    return { type: 'template', template: linkedTemplate };
+  }
+  if (hasValidFeaturedSceneGenerationRecord(scene)) {
+    return { type: 'preset', scene };
+  }
+  return { type: 'preview_only' };
+}
+
 export const FaceSwapFeaturedCard: React.FC = () => {
   const {
     faceSwapScenes,
@@ -37,33 +168,22 @@ export const FaceSwapFeaturedCard: React.FC = () => {
 
   const [isMuted, setIsMuted] = useState<boolean>(true);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  const [swipeDirection, setSwipeDirection] = useState<1 | -1>(1);
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Decoupled local state for featured banner: does NOT get mutated when user clicks gallery cards below
-  const [localFeaturedScene, setLocalFeaturedScene] = useState<FaceSwapScene | null>(null);
-
-  // Active scene for the featured banner: local featured scene if selected, otherwise first scene
-  const activeScene = localFeaturedScene || faceSwapScenes[0] || {
-    id: 'fsv_trending_dance_stage',
-    title: 'Viral Instagram Reels Sequence',
-    description: 'Electrifying neon stage choreography with fluid hip-hop footwork.',
-    sourceVideoPreview: 'https://images.unsplash.com/photo-1547153760-18fc86324498?auto=format&fit=crop&w=900&q=80',
-    resultVideoPreview: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?auto=format&fit=crop&w=900&q=80',
-    sampleFace: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
-    creditCost: 45,
-    durationSeconds: 9,
-    aspectRatio: '9:16' as const,
-    category: 'Dance & Viral',
-    tags: ['Face Swap', 'Dance', 'Instagram Reels']
-  };
-
-  const isDeadExternalVideo = (url?: string): boolean => Boolean(url && url.includes('assets.mixkit.co/'));
+  // Swipe & click isolation refs (so horizontal swipe never opens a modal)
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const pointerStartXRef = useRef<number | null>(null);
+  const isSwipingRef = useRef<boolean>(false);
+  const lastGestureTimestampRef = useRef<number>(0);
 
   const [liveDemoVideoUrl, setLiveDemoVideoUrl] = useState<string>('');
   const [failedMediaUrls, setFailedMediaUrls] = useState<string[]>([]);
 
-  // Fetch live admin-managed global demo video from server
+  // Fetch live admin-managed global demo video from server (fallback only if no scene video exists)
   useEffect(() => {
     let isMounted = true;
     fetch('/api/faceswap/config')
@@ -79,27 +199,68 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     };
   }, []);
 
-  const demoCandidates = [
-    liveDemoVideoUrl,
-    !isDeadExternalVideo(activeScene.demoVideoUrl) ? activeScene.demoVideoUrl : '',
-    activeScene.resultVideoPreview,
-    activeScene.sourceVideoPreview
-  ].filter((u): u is string => Boolean(u && !failedMediaUrls.includes(u)));
+  // Preserve original scene order and filter strictly active + published scenes
+  const publishedScenes = useMemo(
+    () =>
+      (faceSwapScenes || []).filter(
+        (s) => Boolean(s && s.id && s.isActive !== false && s.status !== 'draft')
+      ),
+    [faceSwapScenes]
+  );
 
-  const rawCurrentMediaUrl = localFeaturedScene
-    ? (localFeaturedScene.preview480Url ||
-        localFeaturedScene.resultVideoPreview ||
-        localFeaturedScene.sourceVideoPreview ||
-        demoCandidates[0] ||
-        '')
-    : (demoCandidates[0] || activeScene.preview480Url || activeScene.resultVideoPreview || activeScene.sourceVideoPreview || '');
+  const validVideoScenes = useMemo(
+    () =>
+      publishedScenes.filter((scene) =>
+        isValidPublishedFeaturedVideoScene(scene, templates, failedMediaUrls)
+      ),
+    [publishedScenes, templates, failedMediaUrls]
+  );
+
+  // Navigable scene carousel list (valid video scenes take priority; fallback to published scenes)
+  const navigableScenes = useMemo(
+    () => (validVideoScenes.length > 0 ? validVideoScenes : publishedScenes),
+    [validVideoScenes, publishedScenes]
+  );
+
+  // Default to the first valid, active, published video scene; preserve explicit selection by stable ID
+  const activeScene: FaceSwapScene = useMemo(() => {
+    if (selectedSceneId) {
+      const explicit = publishedScenes.find((s) => s.id === selectedSceneId);
+      if (explicit) return explicit;
+    }
+    return validVideoScenes[0] || publishedScenes[0] || FALLBACK_FEATURED_SCENE;
+  }, [selectedSceneId, publishedScenes, validVideoScenes]);
+
+  const activeLinkedTemplate = useMemo(
+    () => resolveLinkedTemplateForFeaturedScene(activeScene, templates),
+    [activeScene, templates]
+  );
+
+  const demoCandidates = useMemo(() => {
+    const sceneOwnCandidates = getFeaturedSceneVideoCandidates(
+      activeScene,
+      activeLinkedTemplate,
+      failedMediaUrls
+    );
+    const combined =
+      liveDemoVideoUrl && !failedMediaUrls.includes(liveDemoVideoUrl) && !sceneOwnCandidates.includes(liveDemoVideoUrl)
+        ? [...sceneOwnCandidates, liveDemoVideoUrl]
+        : sceneOwnCandidates;
+    return combined;
+  }, [activeScene, activeLinkedTemplate, failedMediaUrls, liveDemoVideoUrl]);
+
+  const rawCurrentMediaUrl = demoCandidates[0] || '';
 
   const [networkProfile, setNetworkProfile] = useState(() => getNetworkPlaybackProfile());
   useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
 
   const rendition = selectMediaRendition({
-    previewUrl: activeScene.preview480Url || rawCurrentMediaUrl,
-    hdUrl: activeScene.playbackMasterUrl || (activeScene as any)?.hdVideoUrl || rawCurrentMediaUrl,
+    previewUrl: activeScene.preview480Url || activeLinkedTemplate?.preview480Url || rawCurrentMediaUrl,
+    hdUrl:
+      activeScene.playbackMasterUrl ||
+      (activeScene as any)?.hdVideoUrl ||
+      activeLinkedTemplate?.playbackMasterUrl ||
+      rawCurrentMediaUrl,
     network: networkProfile
   });
   const currentMediaUrl = rendition.selectedUrl || rawCurrentMediaUrl;
@@ -110,14 +271,21 @@ export const FaceSwapFeaturedCard: React.FC = () => {
   const posterImage =
     activeScene.posterWebpUrl ||
     activeScene.posterUrl ||
-    (!isVideoMedia(activeScene.resultVideoPreview) && activeScene.resultVideoPreview ? activeScene.resultVideoPreview : undefined) ||
-    (!isVideoMedia(activeScene.sourceVideoPreview) && activeScene.sourceVideoPreview ? activeScene.sourceVideoPreview : undefined) ||
+    activeLinkedTemplate?.posterWebpUrl ||
+    activeLinkedTemplate?.coverImage ||
+    (!isVideoMedia(activeScene.resultVideoPreview) && activeScene.resultVideoPreview
+      ? activeScene.resultVideoPreview
+      : undefined) ||
+    (!isVideoMedia(activeScene.sourceVideoPreview) && activeScene.sourceVideoPreview
+      ? activeScene.sourceVideoPreview
+      : undefined) ||
     capturedPoster ||
     undefined;
 
   useEffect(() => {
     setIsFrameReady(false);
-  }, [currentMediaUrl]);
+    setCapturedPoster('');
+  }, [activeScene.id, currentMediaUrl]);
 
   // Register featured player with global coordinator
   useEffect(() => {
@@ -143,26 +311,28 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     return unregister;
   }, []);
 
-  // Maintain seamless video playback and muted status across scene transitions
+  // Load and play seamlessly when selected/auto-advanced scene changes
   useEffect(() => {
     if (isCurrentVideo && videoRef.current && networkProfile.allowAutoPlay) {
       videoRef.current.muted = isMuted;
       if (mediaPlaybackCoordinator.requestPlay('faceswap_featured_card')) {
-        videoRef.current.play().then(() => {
-          setIsPlaying(true);
-        }).catch(() => {
-          // Autoplay may wait for user gesture if unmuted; fallback to muted
-          if (!isMuted && videoRef.current) {
-            videoRef.current.muted = true;
-            setIsMuted(true);
-            videoRef.current.play().catch(() => {});
-          }
-        });
+        videoRef.current
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+          })
+          .catch(() => {
+            if (!isMuted && videoRef.current) {
+              videoRef.current.muted = true;
+              setIsMuted(true);
+              videoRef.current.play().catch(() => {});
+            }
+          });
       }
     }
-  }, [currentMediaUrl, isCurrentVideo, networkProfile.allowAutoPlay]);
+  }, [activeScene.id, currentMediaUrl, isCurrentVideo, networkProfile.allowAutoPlay]);
 
-  // Real, functioning audio toggle (respects browser autoplay restrictions)
+  // Audio toggle (small side control button only)
   const handleToggleMute = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!videoRef.current) return;
@@ -175,15 +345,18 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     }
   };
 
-  // Real, functioning play/pause toggle
+  // Play/pause toggle (small side control button only)
   const handleTogglePlay = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
       if (mediaPlaybackCoordinator.requestPlay('faceswap_featured_card')) {
-        videoRef.current.play().then(() => {
-          setIsPlaying(true);
-        }).catch(() => {});
+        videoRef.current
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+          })
+          .catch(() => {});
       }
     } else {
       videoRef.current.pause();
@@ -223,59 +396,132 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     return () => observer.disconnect();
   }, [isCurrentVideo, currentMediaUrl, isMuted, networkProfile.allowAutoPlay]);
 
-  const resolveLinkedTemplateForScene = (scene: FaceSwapScene) => {
-    const explicitLinkedId = (scene as any)?.linkedTemplateId || (scene as any)?.targetTemplateId;
-    if (explicitLinkedId) {
-      const byExplicit = templates.find(
-        (t) => t.id === explicitLinkedId && t.isActive !== false && (t as any).status !== 'draft'
-      );
-      if (byExplicit) return byExplicit;
+  // Automatic sequential advance strictly on actual HTMLVideoElement 'ended' event
+  const handleVideoEnded = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    if (!e.currentTarget.ended) return;
+    if (validVideoScenes.length <= 1) return;
+    const nextSceneId = resolveNextFeaturedSceneId(validVideoScenes, activeScene.id);
+    if (nextSceneId && nextSceneId !== activeScene.id) {
+      setSwipeDirection(1);
+      setSelectedSceneId(nextSceneId);
     }
-    return (
-      templates.find(
-        (t) =>
-          (t.faceSwapSceneId === scene.id || t.id === scene.id) &&
-          t.isActive !== false &&
-          (t as any).status !== 'draft'
-      ) || null
-    );
   };
 
-  const hasValidSceneGenerationRecord = (scene: FaceSwapScene): boolean =>
-    Boolean(
-      scene &&
-        scene.id &&
-        scene.isActive !== false &&
-        scene.status !== 'draft' &&
-        isRealVideoMediaRef(scene.sourceVideoPreview)
-    );
-
-  const handleSelectSceneChip = (scene: FaceSwapScene) => {
-    setLocalFeaturedScene(scene);
-    const linkedTemplate = resolveLinkedTemplateForScene(scene);
-    if (linkedTemplate) {
-      setSelectedTemplate(linkedTemplate);
+  // Tapping the main featured video area opens ONLY the currently active scene's exact template / preset flow
+  const handleMainPreviewClick = () => {
+    if (isSwipingRef.current || Date.now() - lastGestureTimestampRef.current < 400) {
+      isSwipingRef.current = false;
       return;
     }
-    if (hasValidSceneGenerationRecord(scene)) {
-      openFaceSwapModal('preset', scene);
+    const action = resolveFeaturedCardClickAction(activeScene, templates);
+    if (action.type === 'template') {
+      setSelectedTemplate(action.template);
+      return;
     }
-    // Demo-only items lacking a valid linked template or driving source remain preview-only on the card
+    if (action.type === 'preset') {
+      openFaceSwapModal('preset', action.scene);
+    }
+    // preview_only scenes do not trigger navigation or fabricate paid workflows
   };
 
-  const handleOpenFaceSwap = () => {
-    if (localFeaturedScene) {
-      const linkedTemplate = resolveLinkedTemplateForScene(localFeaturedScene);
-      if (linkedTemplate) {
-        setSelectedTemplate(linkedTemplate);
-        return;
-      }
-      if (hasValidSceneGenerationRecord(localFeaturedScene)) {
-        openFaceSwapModal('preset', localFeaturedScene);
-        return;
-      }
-    }
+  // Tapping a small scene chip switches the preview inside the SAME Featured Card (no navigation / modal open)
+  const handleSelectSceneChip = (scene: FaceSwapScene) => {
+    if (!scene || !scene.id) return;
+    const currentIdx = publishedScenes.findIndex((s) => s.id === activeScene.id);
+    const targetIdx = publishedScenes.findIndex((s) => s.id === scene.id);
+    setSwipeDirection(targetIdx >= currentIdx ? 1 : -1);
+    setSelectedSceneId(scene.id);
+  };
+
+  // Try Face Swap button always behaves like Create Own -> direct Upload Source Video flow
+  const handleTryFaceSwap = (e: React.MouseEvent) => {
+    e.stopPropagation();
     openFaceSwapModal('upload', null);
+  };
+
+  // Swipe left/right navigation across Featured Card scenes
+  const stepCarousel = (direction: 1 | -1) => {
+    const nextId = resolveSwipeFeaturedSceneId(navigableScenes, activeScene.id, direction);
+    if (nextId) {
+      setSwipeDirection(direction);
+      setSelectedSceneId(nextId);
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('button, a, [role="button"], input, select, textarea')) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
+    if (e.touches.length === 1) {
+      touchStartXRef.current = e.touches[0].clientX;
+      touchStartYRef.current = e.touches[0].clientY;
+      isSwipingRef.current = false;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null) return;
+    const now = Date.now();
+    if (now - lastGestureTimestampRef.current < 320) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
+    const touchEndX = e.changedTouches[0].clientX;
+    const touchEndY = e.changedTouches[0].clientY;
+    const diffX = touchEndX - touchStartXRef.current;
+    const diffY = touchStartYRef.current !== null ? touchEndY - touchStartYRef.current : 0;
+
+    if (Math.abs(diffX) >= 36 && Math.abs(diffX) > Math.abs(diffY) * 1.1) {
+      lastGestureTimestampRef.current = now;
+      isSwipingRef.current = true;
+      stepCarousel(diffX < 0 ? 1 : -1);
+    }
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+  };
+
+  const handleTouchCancel = () => {
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    isSwipingRef.current = false;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('button, a, [role="button"], input, select, textarea')) {
+      pointerStartXRef.current = null;
+      return;
+    }
+    if (e.button === 0) {
+      pointerStartXRef.current = e.clientX;
+      isSwipingRef.current = false;
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch' || pointerStartXRef.current === null) return;
+    const now = Date.now();
+    if (now - lastGestureTimestampRef.current < 450) {
+      pointerStartXRef.current = null;
+      return;
+    }
+    const diffX = e.clientX - pointerStartXRef.current;
+    if (Math.abs(diffX) >= 40) {
+      lastGestureTimestampRef.current = now;
+      isSwipingRef.current = true;
+      stepCarousel(diffX < 0 ? 1 : -1);
+    }
+    pointerStartXRef.current = null;
+  };
+
+  const handlePointerCancel = () => {
+    pointerStartXRef.current = null;
+    isSwipingRef.current = false;
   };
 
   const handleScrollToGallery = (e: React.MouseEvent) => {
@@ -285,6 +531,9 @@ export const FaceSwapFeaturedCard: React.FC = () => {
       galleryEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
+
+  const activeClickAction = resolveFeaturedCardClickAction(activeScene, templates);
+  const canOpenActiveScene = activeClickAction.type !== 'preview_only';
 
   return (
     <div ref={containerRef} id="face-swap-featured-card" className="relative w-full max-w-5xl mx-auto px-0.5 sm:px-3 mt-0.5 mb-1">
@@ -319,12 +568,28 @@ export const FaceSwapFeaturedCard: React.FC = () => {
           </div>
         </div>
 
-        {/* Center Visual: Full-Bleed Aspect-Video / 21:9 Frame (No Black Side Gutters) */}
+        {/* Center Visual: Full-Bleed Aspect-Video / 21:9 Frame (Swipeable, Tap Opens Active Scene) */}
         <div className="relative px-2 sm:px-3.5">
           <div
-            onClick={isCurrentVideo ? () => handleTogglePlay() : undefined}
-            className={`relative rounded-2xl overflow-hidden aspect-video sm:aspect-[21/9] max-h-[205px] sm:max-h-[250px] w-full bg-[#16141d] border border-white/10 shadow-2xl flex items-center justify-center ${
-              isCurrentVideo ? 'cursor-pointer' : ''
+            onClick={handleMainPreviewClick}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchCancel}
+            onPointerDown={handlePointerDown}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            role={canOpenActiveScene ? 'button' : undefined}
+            tabIndex={canOpenActiveScene ? 0 : undefined}
+            onKeyDown={(e) => {
+              if (canOpenActiveScene && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                handleMainPreviewClick();
+              }
+            }}
+            data-swipe-dir={swipeDirection}
+            title={canOpenActiveScene ? `Open ${activeScene.title}` : `${activeScene.title} (Preview only)`}
+            className={`relative rounded-2xl overflow-hidden aspect-video sm:aspect-[21/9] max-h-[205px] sm:max-h-[250px] w-full bg-[#16141d] border border-white/10 shadow-2xl flex items-center justify-center touch-pan-y ${
+              canOpenActiveScene ? 'cursor-pointer' : ''
             }`}
           >
             {isCurrentVideo ? (
@@ -344,14 +609,15 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                 )}
                 <video
                   ref={videoRef}
-                  key={currentMediaUrl}
+                  key={`${activeScene.id}:${currentMediaUrl}`}
                   src={currentMediaUrl}
                   poster={posterImage}
                   autoPlay
                   preload={networkProfile.maxPreload}
                   playsInline
-                  loop
+                  loop={validVideoScenes.length <= 1}
                   muted={isMuted}
+                  onEnded={handleVideoEnded}
                   onContextMenu={(e) => e.preventDefault()}
                   onLoadedData={(e) => {
                     setIsFrameReady(true);
@@ -464,9 +730,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               <div className="flex items-center gap-1.5 mb-0.5">
                 <Sparkles className="w-3 h-3 text-[#d4af37] shrink-0" />
                 <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#f5d77f] truncate">
-                  {localFeaturedScene
-                    ? (activeScene.title || 'VIRAL INSTAGRAM REELS SEQUENCE').toUpperCase()
-                    : 'VIRAL INSTAGRAM REELS SEQUENCE'}
+                  {(activeScene.title || 'VIRAL INSTAGRAM REELS SEQUENCE').toUpperCase()}
                 </span>
               </div>
               <h2 className="text-base sm:text-lg font-black font-display text-white tracking-tight leading-tight">
@@ -482,7 +746,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
-                onClick={handleOpenFaceSwap}
+                onClick={handleTryFaceSwap}
                 className="flex-1 sm:flex-initial min-h-[48px] py-2 px-3 sm:px-5 luxury-cta-primary text-[#1a1305]! bg-[linear-gradient(to_bottom,#fbe7a1,#e9c35a,#c9972b)]! border-[1px]! border-[#fff1b8]/70! animate-none! shadow-[0_6px_18px_-4px_rgba(212,175,55,0.55),inset_0_1px_0_rgba(255,255,255,0.55)]! hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f] focus-visible:ring-offset-2 focus-visible:ring-offset-black rounded-xl text-[12px] sm:text-[13px] font-black tracking-wide flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <span className="luxury-sheen" aria-hidden="true" />
@@ -494,42 +758,34 @@ export const FaceSwapFeaturedCard: React.FC = () => {
             </div>
           </div>
 
-          {/* Quick Scene Chips */}
+          {/* Quick Scene Chips (tap switches preview inside this Featured Card; does not navigate away) */}
           <div className="pt-1 border-t border-white/5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <span className="text-[9px] uppercase font-bold text-stone-500 whitespace-nowrap">
               Scenes:
             </span>
-            {faceSwapScenes
-              .filter((s) => s.isActive !== false && s.status !== 'draft')
-              .map((scene) => {
-                const isSelected = activeScene.id === scene.id;
-                const isLinkedOrRunnable =
-                  Boolean(resolveLinkedTemplateForScene(scene)) ||
-                  hasValidSceneGenerationRecord(scene);
-                return (
-                  <button
-                    key={scene.id}
-                    type="button"
-                    onClick={() => handleSelectSceneChip(scene)}
-                    title={
-                      isLinkedOrRunnable
-                        ? `Open ${scene.title}`
-                        : `${scene.title} (Preview only)`
-                    }
-                    className={`px-2 py-0.5 rounded-lg text-[10px] whitespace-nowrap transition-all flex items-center gap-1 cursor-pointer ${
-                      isSelected
-                        ? 'bg-gradient-to-r from-amber-400/20 to-[#d4af37]/20 border border-[#d4af37] text-amber-200 font-bold shadow-[0_0_8px_rgba(212,175,55,0.25)]'
-                        : 'bg-white/5 hover:bg-white/10 border border-white/5 text-stone-300 hover:text-white'
-                    }`}
-                  >
-                    <Video className="w-2.5 h-2.5 text-[#d4af37]" />
-                    <span>{scene.title}</span>
-                  </button>
-                );
-              })}
+            {publishedScenes.map((scene) => {
+              const isSelected = activeScene.id === scene.id;
+              return (
+                <button
+                  key={scene.id}
+                  type="button"
+                  onClick={() => handleSelectSceneChip(scene)}
+                  title={`Preview ${scene.title} here`}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] whitespace-nowrap transition-all flex items-center gap-1 cursor-pointer ${
+                    isSelected
+                      ? 'bg-gradient-to-r from-amber-400/20 to-[#d4af37]/20 border border-[#d4af37] text-amber-200 font-bold shadow-[0_0_8px_rgba(212,175,55,0.25)]'
+                      : 'bg-white/5 hover:bg-white/10 border border-white/5 text-stone-300 hover:text-white'
+                  }`}
+                >
+                  <Video className="w-2.5 h-2.5 text-[#d4af37]" />
+                  <span>{scene.title}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </motion.div>
     </div>
   );
 };
+

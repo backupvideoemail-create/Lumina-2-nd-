@@ -18,6 +18,10 @@ import {
 import creatorModelImg from '../assets/images/nikhil_creator_hero_1791103631854.jpg';
 import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901426.jpg';
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
+import {
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 export const PlansModal: React.FC = () => {
   const {
@@ -410,7 +414,7 @@ export const PlansModal: React.FC = () => {
               <label className="text-xs font-bold text-stone-200 block">
                 Mobile Number for Payment & Invoice <span className="text-amber-400">*</span>
               </label>
-              <div className="flex items-center gap-2 p-3 rounded-xl bg-white/[0.05] border border-white/15 focus-within:border-amber-400 focus-within:bg-white/[0.08] transition-all">
+              <div className={`flex items-center gap-2 p-3 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} focus-within:border-amber-400 transition-all`}>
                 <span className="text-xs font-black text-amber-400 bg-amber-500/20 px-2 py-0.5 rounded-md border border-amber-500/30 shrink-0">
                   +91
                 </span>
@@ -450,7 +454,7 @@ export const PlansModal: React.FC = () => {
             {/* Confirm CTA */}
             <div className="pt-1">
               {isPlayStoreTWA() ? (
-                <div className="p-4 rounded-2xl bg-stone-900/90 border border-stone-800 text-center space-y-1">
+                <div className={`p-4 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} text-center space-y-1`}>
                   <p className="text-xs text-amber-200/90 font-medium">
                     Purchases are currently unavailable in this app. Existing credits can still be used.
                   </p>
@@ -625,7 +629,7 @@ export const PlansModal: React.FC = () => {
             {/* PRIMARY CTA BUTTON: High-Impact Gold-to-Electric-Blue Gradient with Sheen */}
             <div className="px-3.5 pt-3">
               {isPlayStoreTWA() ? (
-                <div className="p-4 rounded-2xl bg-stone-900/90 border border-stone-800 text-center space-y-1">
+                <div className={`p-4 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} text-center space-y-1`}>
                   <p className="text-xs text-amber-200/90 font-medium">
                     Purchases are currently unavailable in this app. Existing credits can still be used.
                   </p>

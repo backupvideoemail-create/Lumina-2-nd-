@@ -67,6 +67,17 @@ import {
   resolveAdaptiveVideoSources,
   subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
+import {
+  buildDiscoverableCatalog,
+  isVideoTemplateItem,
+  selectRelatedTemplates
+} from '../utils/templateCatalogFilter';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE,
+  NEON_VIOLET_DROPZONE_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 export const TemplateDetailModal: React.FC = () => {
   const {
@@ -679,6 +690,13 @@ export const TemplateDetailModal: React.FC = () => {
   // likeness permission whenever a template is open; fail-closed if the lookup fails.
   const likenessPerm = useLikenessPermission(Boolean(selectedTemplate));
 
+  // Merge active Photo/Video templates + published FaceSwap video scenes so Prev/Next and
+  // Related Templates always see both Photo and Video items even when videos live in faceSwapScenes.
+  const discoverableCatalog = React.useMemo(
+    () => buildDiscoverableCatalog(templates, faceSwapScenes),
+    [templates, faceSwapScenes]
+  );
+
   // ALL HOOKS FINISHED: Early return if modal is closed
   if (!selectedTemplate) return null;
 
@@ -802,14 +820,16 @@ export const TemplateDetailModal: React.FC = () => {
   const hasCredits = isVerifiedAdminUser || userBalance >= liveCreditCost;
 
   // Next / Previous Navigation
-  const currentIndex = templates.findIndex((t) => t.id === tpl.id);
+  const currentIndex = discoverableCatalog.findIndex(
+    (t) => t.id === tpl.id || (tpl.faceSwapSceneId && t.faceSwapSceneId === tpl.faceSwapSceneId)
+  );
   const hasPrev = currentIndex > 0;
-  const hasNext = currentIndex >= 0 && currentIndex < templates.length - 1;
+  const hasNext = currentIndex >= 0 && currentIndex < discoverableCatalog.length - 1;
   const goToPrev = () => {
-    if (hasPrev) setSelectedTemplate(templates[currentIndex - 1]);
+    if (hasPrev) setSelectedTemplate(discoverableCatalog[currentIndex - 1]);
   };
   const goToNext = () => {
-    if (hasNext) setSelectedTemplate(templates[currentIndex + 1]);
+    if (hasNext) setSelectedTemplate(discoverableCatalog[currentIndex + 1]);
   };
 
   const sampleFaceThumb = matchingScene?.sampleFace || tpl.sampleFaceThumbnail || null;
@@ -1223,15 +1243,8 @@ export const TemplateDetailModal: React.FC = () => {
     }
   };
 
-  // Related Templates logic: same category or same media type
-  const relatedTemplates = templates
-    .filter(
-      (t) =>
-        t.id !== tpl.id &&
-        t.isActive !== false &&
-        (t.category === tpl.category || t.type === tpl.type)
-    )
-    .slice(0, 8);
+  // Related Templates logic: Photo + Video both, same-category prioritized, no duplicates, max 8
+  const relatedTemplates = selectRelatedTemplates(tpl, discoverableCatalog, 8);
 
   const hasActualSample = Boolean(tpl.sampleResult || tpl.sampleAfter || matchingScene?.resultVideoPreview);
   const hasBeforeAfterComparison = Boolean(sampleBeforeThumb && displayResult && sampleBeforeThumb !== displayResult);
@@ -1289,7 +1302,16 @@ export const TemplateDetailModal: React.FC = () => {
           {isVideo && (
             <>
               <button
-                onClick={() => setIsVideoMuted((prev) => !prev)}
+                type="button"
+                onClick={() => {
+                  if (isVideoMuted) {
+                    handleEnableSound();
+                  } else {
+                    setIsVideoMuted(true);
+                    setNeedsUserSoundInteraction(true);
+                    if (videoPlayerRef.current) videoPlayerRef.current.muted = true;
+                  }
+                }}
                 className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white transition-all cursor-pointer"
                 title={isVideoMuted ? 'Unmute' : 'Mute'}
               >
@@ -1600,7 +1622,7 @@ export const TemplateDetailModal: React.FC = () => {
               </div>
 
               {/* Autoplay Sound Prompt Overlay */}
-              {needsUserSoundInteraction && !videoError && (
+              {isVideoMuted && needsUserSoundInteraction && !videoError && (
                 <div className="absolute top-16 inset-x-0 mx-auto w-fit z-30 pointer-events-auto">
                   <button
                     type="button"
@@ -1608,10 +1630,10 @@ export const TemplateDetailModal: React.FC = () => {
                       e.stopPropagation();
                       handleEnableSound();
                     }}
-                    className="px-4 py-2 rounded-full bg-amber-500 text-black font-extrabold text-xs shadow-2xl flex items-center gap-2 hover:bg-amber-400 active:scale-95 transition-all cursor-pointer border border-amber-300"
+                    className="px-3 py-1.5 rounded-full bg-amber-500/95 text-stone-950 font-bold text-xs shadow-xl flex items-center gap-1.5 hover:bg-amber-400 active:scale-95 transition-all cursor-pointer border border-amber-300/80"
                   >
-                    <Volume2 className="w-4 h-4 fill-black" />
-                    <span>🔊 Tap to Play with Sound</span>
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Unmute</span>
                   </button>
                 </div>
               )}
@@ -1626,6 +1648,7 @@ export const TemplateDetailModal: React.FC = () => {
                       handleEnableSound();
                     } else {
                       setIsVideoMuted(true);
+                      setNeedsUserSoundInteraction(true);
                       if (videoPlayerRef.current) videoPlayerRef.current.muted = true;
                     }
                   }}
@@ -1892,7 +1915,7 @@ export const TemplateDetailModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => faceSwapMultiInputRef.current?.click()}
-                    className="rounded-xl border-2 border-dashed border-white/25 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-300 hover:text-white transition-colors cursor-pointer bg-[#20242F]/70"
+                    className={`rounded-xl border-2 border-dashed aspect-square flex flex-col items-center justify-center text-stone-200 hover:text-white transition-all cursor-pointer ${NEON_VIOLET_DROPZONE_SURFACE}`}
                   >
                     <Plus className="w-5 h-5 mb-0.5 text-amber-300" />
                     <span className="text-[9px] font-bold uppercase">Add Photo</span>
@@ -1930,7 +1953,7 @@ export const TemplateDetailModal: React.FC = () => {
                   className={`relative p-3 rounded-2xl border-2 transition-all cursor-pointer flex items-center gap-3 ${
                     isFilled
                       ? 'bg-[#15131b] border-amber-500/50 shadow-md'
-                      : 'bg-[#100f16] border-dashed border-white/20 hover:border-amber-500/50 hover:bg-[#15131e]'
+                      : `border-dashed ${NEON_VIOLET_DROPZONE_SURFACE}`
                   }`}
                 >
                   {isFilled ? (
@@ -2018,7 +2041,7 @@ export const TemplateDetailModal: React.FC = () => {
           )}
 
           {/* COMPACT SUMMARY & COLLAPSIBLE ADVANCED SETTINGS (Quality, Trim, Wardrobe, Custom Notes, Consent) */}
-          <div className="p-3 rounded-2xl luxury-surface-card space-y-2.5">
+          <div className={`p-3 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} space-y-2.5`}>
             {tpl.type === 'video' && (
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-white flex items-center gap-1.5">
@@ -2056,7 +2079,7 @@ export const TemplateDetailModal: React.FC = () => {
               onClick={() => setShowAdvancedSettings((prev) => !prev)}
               aria-expanded={showAdvancedSettings}
               aria-controls="detail-advanced-settings"
-              className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-[#282C37] text-xs font-bold text-stone-200 flex items-center justify-between cursor-pointer transition-colors"
+              className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-fuchsia-950/35 hover:bg-fuchsia-900/45 border border-fuchsia-400/25 text-xs font-bold text-stone-100 flex items-center justify-between cursor-pointer transition-colors"
             >
               <span className="flex items-center gap-2">
                 <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
@@ -2090,7 +2113,7 @@ export const TemplateDetailModal: React.FC = () => {
                             className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                               selectedResolution === res
                                 ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                                : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                             }`}
                           >
                             {res} {res === '480p' ? '(Economy)' : '(Standard)'}
@@ -2160,7 +2183,7 @@ export const TemplateDetailModal: React.FC = () => {
                           className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer ${
                             longVideoPreference === 'auto_multipart' || !canUseSingleContinuous
                               ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
-                              : 'bg-white/5 border-white/10 text-stone-300'
+                              : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                           }`}
                         >
                           <span className="font-bold block">Auto Multi-Part</span>
@@ -2173,7 +2196,7 @@ export const TemplateDetailModal: React.FC = () => {
                           className={`p-2 rounded-xl text-left text-[11px] border cursor-pointer disabled:opacity-40 ${
                             longVideoPreference === 'single_continuous' && canUseSingleContinuous
                               ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
-                              : 'bg-white/5 border-white/10 text-stone-300'
+                              : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                           }`}
                         >
                           <span className="font-bold block">Single Continuous ≤30s</span>
@@ -2204,7 +2227,7 @@ export const TemplateDetailModal: React.FC = () => {
                               className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                                 selectedResolution === res
                                   ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                                  : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                  : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                               }`}
                             >
                               {res}
@@ -2214,7 +2237,7 @@ export const TemplateDetailModal: React.FC = () => {
                             </button>
                           ))
                         ) : (
-                          <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
+                          <div className={`w-full py-2 px-3 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-stone-200 text-xs text-center font-medium`}>
                             {isVerifiedAdminUser ? 'Resolution check required (Admin)' : `${tpl.resolutionLabel || '480p'} Standard`}
                           </div>
                         )}
@@ -2239,7 +2262,7 @@ export const TemplateDetailModal: React.FC = () => {
                               className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                                 selectedDuration === dur
                                   ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                                  : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                  : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                               }`}
                             >
                               {dur}s
@@ -2264,14 +2287,14 @@ export const TemplateDetailModal: React.FC = () => {
                                 className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                                   selectedDuration === dur
                                     ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md font-black'
-                                    : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                    : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                                 }`}
                               >
                                 {dur}s
                               </button>
                             ))
                         ) : (
-                          <div className="w-full py-2 px-3 rounded-xl bg-white/5 border border-white/10 text-stone-300 text-xs text-center font-medium">
+                          <div className={`w-full py-2 px-3 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-stone-200 text-xs text-center font-medium`}>
                             {tpl.durationSeconds || 7}s Standard Output
                           </div>
                         )}
@@ -2304,7 +2327,7 @@ export const TemplateDetailModal: React.FC = () => {
                                 className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
                                   wardrobeSourceA === mode
                                     ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                                    : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                    : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                                 }`}
                               >
                                 {mode === 'AUTO' ? 'Auto' : mode === 'CUSTOMER_PHOTO' ? 'My Photo' : 'Template'}
@@ -2323,7 +2346,7 @@ export const TemplateDetailModal: React.FC = () => {
                                 className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
                                   wardrobeSourceB === mode
                                     ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                                    : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                                    : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                                 }`}
                               >
                                 {mode === 'AUTO' ? 'Auto' : mode === 'CUSTOMER_PHOTO' ? 'Partner Photo' : 'Template'}
@@ -2340,7 +2363,7 @@ export const TemplateDetailModal: React.FC = () => {
                           className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
                             wardrobeSource === 'AUTO'
                               ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                              : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                           }`}
                         >
                           <span>Auto</span>
@@ -2352,7 +2375,7 @@ export const TemplateDetailModal: React.FC = () => {
                           className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
                             wardrobeSource === 'CUSTOMER_PHOTO'
                               ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                              : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                           }`}
                         >
                           <span>My Photo</span>
@@ -2364,7 +2387,7 @@ export const TemplateDetailModal: React.FC = () => {
                           className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
                             wardrobeSource === 'TEMPLATE_VIDEO'
                               ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 shadow-md'
-                              : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                              : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                           }`}
                         >
                           <span>Template</span>
@@ -2432,7 +2455,7 @@ export const TemplateDetailModal: React.FC = () => {
                                   className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
                                     isSelected
                                       ? 'luxury-irid-thin-selected text-amber-100'
-                                      : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
+                                      : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                                   }`}
                                 >
                                   <span className="text-[11px] font-semibold leading-tight">{opt.labelEn}</span>
@@ -2466,7 +2489,7 @@ export const TemplateDetailModal: React.FC = () => {
                                 className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-center ${
                                   isSelected
                                     ? 'luxury-irid-thin-selected text-amber-100'
-                                    : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-stone-200'
+                                    : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                                 }`}
                               >
                                 <span className="text-[11px] font-semibold leading-tight">{chip.labelEn}</span>
@@ -2596,28 +2619,72 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
 
             <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4">
-              {relatedTemplates.map((rel) => (
-                <div
-                  key={rel.id}
-                  onClick={() => setSelectedTemplate(rel)}
-                  className="w-28 sm:w-32 shrink-0 rounded-2xl overflow-hidden bg-black border border-white/15 p-1 cursor-pointer hover:border-amber-500/50 transition-all active:scale-95 group"
-                >
-                  <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-stone-900">
-                    <img
-                      src={rel.cover}
-                      alt={rel.title}
-                      loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                    />
-                    <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/85 text-[8px] font-bold text-amber-300">
-                      {rel.creditCost} ✦
+              {relatedTemplates.map((rel) => {
+                const relIsVideo = isVideoTemplateItem(rel);
+                const relStillPoster =
+                  rel.coverImage ||
+                  rel.posterWebpUrl ||
+                  rel.posterUrl ||
+                  (rel.cover && !isVideoMedia(rel.cover) ? rel.cover : '') ||
+                  (rel.preview && !isVideoMedia(rel.preview) ? rel.preview : '') ||
+                  (rel.sampleResult && !isVideoMedia(rel.sampleResult) ? rel.sampleResult : '') ||
+                  resolveAdaptiveVideoSources({
+                    sourceUrl: rel.coverVideo || rel.cover || rel.preview,
+                    posterWebpUrl: rel.posterWebpUrl || rel.posterUrl
+                  }).posterWebpUrl;
+                const relVideoUrl =
+                  rel.preview480Url ||
+                  rel.coverVideo ||
+                  (isVideoMedia(rel.preview) ? rel.preview : '') ||
+                  (isVideoMedia(rel.cover) ? rel.cover : '') ||
+                  rel.sampleResult;
+
+                return (
+                  <div
+                    key={rel.id}
+                    onClick={() => setSelectedTemplate(rel)}
+                    className={`w-28 sm:w-32 shrink-0 rounded-2xl overflow-hidden ${NEON_VIOLET_CARD_SURFACE} p-1 cursor-pointer transition-all active:scale-95 group`}
+                  >
+                    <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-[#0a0612]">
+                      {relStillPoster ? (
+                        <img
+                          src={relStillPoster}
+                          alt={rel.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                      ) : relIsVideo && relVideoUrl ? (
+                        <video
+                          src={relVideoUrl}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                      ) : (
+                        <img
+                          src={rel.cover}
+                          alt={rel.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                      )}
+                      {relIsVideo && (
+                        <div className="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/80 border border-pink-400/50 text-[8px] font-extrabold text-pink-200 flex items-center gap-0.5 pointer-events-none">
+                          <VideoIcon className="w-2.5 h-2.5 text-pink-300" />
+                          <span>Video</span>
+                        </div>
+                      )}
+                      <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/85 text-[8px] font-bold text-amber-300">
+                        {rel.creditCost} ✦
+                      </div>
                     </div>
+                    <h4 className="text-[10px] font-bold text-white truncate mt-1 px-0.5">
+                      {rel.title}
+                    </h4>
                   </div>
-                  <h4 className="text-[10px] font-bold text-white truncate mt-1 px-0.5">
-                    {rel.title}
-                  </h4>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -2628,18 +2695,18 @@ export const TemplateDetailModal: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenCreateOwnStudio}
-              className="w-full min-h-[44px] py-3 px-4 rounded-2xl luxury-surface-card hover:brightness-110 text-stone-100 text-xs font-bold flex items-center justify-between transition-all cursor-pointer"
+              className={`w-full min-h-[44px] py-3 px-4 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} hover:brightness-110 text-stone-100 text-xs font-bold flex items-center justify-between transition-all cursor-pointer`}
             >
               <div className="flex items-center gap-2.5 text-left">
-                <VideoIcon className="w-4 h-4 text-cyan-400 shrink-0" />
+                <VideoIcon className="w-4 h-4 text-pink-300 shrink-0" />
                 <div>
-                  <span className="block">Create Own (Upload Your Video)</span>
-                  <span className="block text-[10px] text-stone-400 font-normal">
+                  <span className="block text-white">Create Own (Upload Your Video)</span>
+                  <span className="block text-[10px] text-fuchsia-200/80 font-normal">
                     Open Studio to upload your own MP4 or MOV reel
                   </span>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+              <ChevronRight className="w-4 h-4 text-fuchsia-200/80 shrink-0" />
             </button>
           </section>
         )}
@@ -2787,7 +2854,7 @@ export const TemplateDetailModal: React.FC = () => {
       {/* 409 Price Increase Confirmation Modal */}
       {priceConfirmation && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="max-w-sm w-full bg-[#121118] border border-[#d4af37]/50 rounded-3xl p-5 space-y-4 shadow-2xl">
+          <div className={`max-w-sm w-full ${NEON_VIOLET_PANEL_SURFACE} border-[#d4af37]/50 rounded-3xl p-5 space-y-4 shadow-2xl`}>
             <h3 className="text-base font-extrabold text-white">Credit Cost Updated</h3>
             <p className="text-xs text-stone-300 leading-relaxed">
               Server quote recalculation updated required credits from{' '}
@@ -2847,7 +2914,7 @@ export const TemplateDetailModal: React.FC = () => {
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: '100%', opacity: 0 }}
               transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-              className="relative w-full max-w-md bg-[#12111a] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl z-10 space-y-4"
+              className={`relative w-full max-w-md ${NEON_VIOLET_PANEL_SURFACE} rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl z-10 space-y-4`}
             >
               {/* Sheet Drag Handle */}
               <div className="w-10 h-1 rounded-full bg-white/20 mx-auto" />
@@ -2868,7 +2935,7 @@ export const TemplateDetailModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleSelectGallery}
-                  className="w-full p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-between text-left transition-all active:scale-98 cursor-pointer group"
+                  className={`w-full p-3.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} flex items-center justify-between text-left transition-all active:scale-98 cursor-pointer group`}
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300">
@@ -2890,7 +2957,7 @@ export const TemplateDetailModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleSelectCamera}
-                  className="w-full p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-between text-left transition-all active:scale-98 cursor-pointer group"
+                  className={`w-full p-3.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} flex items-center justify-between text-left transition-all active:scale-98 cursor-pointer group`}
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center text-orange-300">

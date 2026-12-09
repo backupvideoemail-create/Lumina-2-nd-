@@ -36,6 +36,12 @@ import {
   containsHindiOrHinglish,
   getEligibleCustomerOptions
 } from '../services/validation/customOptionsHelper';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE,
+  NEON_VIOLET_DROPZONE_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 const MAX_FACESWAP_VIDEO_BYTES = 25 * 1024 * 1024;
 const DEFAULT_FACESWAP_DURATION_SECONDS = 7;
@@ -638,7 +644,7 @@ export const FaceSwapModal: React.FC = () => {
       {/* Main Form Body */}
       <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-5 pb-44 flex-1">
         {/* Architecture & Single Consolidated Help Bar */}
-        <section className="p-4 rounded-3xl luxury-surface-card space-y-2.5">
+        <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2.5`}>
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#d4af37] text-black text-[10px] font-black uppercase tracking-wider">
               {quoteModelUsed === 'hf_genjutsu_motion_transfer_standard'
@@ -668,13 +674,13 @@ export const FaceSwapModal: React.FC = () => {
         </section>
 
         {/* STEP 1: Source Video Selection & Start/End Trimming */}
-        <section className="space-y-3 p-4 rounded-3xl luxury-surface-card">
+        <section className={`space-y-3 p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE}`}>
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">1</span>
               <span>Select or Upload Source Video</span>
             </label>
-            <div className="flex items-center p-0.5 rounded-full bg-black/60 border border-white/10 text-[10px] font-bold">
+            <div className="flex items-center p-0.5 rounded-full bg-[#10081c] border border-fuchsia-400/25 text-[10px] font-bold">
               <button
                 type="button"
                 onClick={() => setVideoSourceMode('upload')}
@@ -708,7 +714,7 @@ export const FaceSwapModal: React.FC = () => {
               {!sourceVideoBase64 ? (
                 <div
                   onClick={() => videoInputRef.current?.click()}
-                  className="p-6 rounded-2xl border-2 border-dashed border-white/15 hover:border-amber-500/40 bg-stone-900/60 hover:bg-stone-900 text-center cursor-pointer transition-all"
+                  className={`p-6 rounded-2xl border-2 border-dashed ${NEON_VIOLET_DROPZONE_SURFACE} text-center cursor-pointer transition-all`}
                 >
                   <VideoIcon className="w-8 h-8 text-stone-400 mx-auto mb-2" />
                   <p className="text-xs font-bold text-white">Tap to upload your video (MP4 / MOV)</p>
@@ -799,7 +805,7 @@ export const FaceSwapModal: React.FC = () => {
           )}
 
           {/* Selected Range Summary + Collapsible Advanced Settings */}
-          <div className="p-3.5 rounded-2xl bg-black/40 border border-white/10 space-y-2.5 mt-3">
+          <div className={`p-3.5 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} space-y-2.5 mt-3`}>
             {!hasSourceForRange ? (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1" data-testid="duration-capability-card">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
@@ -829,7 +835,7 @@ export const FaceSwapModal: React.FC = () => {
                     aria-label="Decrease duration"
                     disabled={selectedDuration <= 4}
                     onClick={() => setSelectedLength(selectedDuration - 1)}
-                    className="w-9 h-9 rounded-xl bg-white/5 border border-white/10 text-stone-100 font-black disabled:opacity-35 cursor-pointer"
+                    className={`w-9 h-9 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-stone-100 font-black disabled:opacity-35 cursor-pointer`}
                   >
                     −
                   </button>
@@ -848,7 +854,7 @@ export const FaceSwapModal: React.FC = () => {
                     aria-label="Increase duration"
                     disabled={selectedDuration >= maxSelectableSeconds}
                     onClick={() => setSelectedLength(selectedDuration + 1)}
-                    className="w-9 h-9 rounded-xl bg-white/5 border border-white/10 text-stone-100 font-black disabled:opacity-35 cursor-pointer"
+                    className={`w-9 h-9 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-stone-100 font-black disabled:opacity-35 cursor-pointer`}
                   >
                     +
                   </button>
@@ -879,7 +885,7 @@ export const FaceSwapModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAdvancedSettings((prev) => !prev)}
-              className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-bold text-stone-200 flex items-center justify-between cursor-pointer transition-colors"
+              className="w-full py-2 px-3 rounded-xl bg-fuchsia-950/35 hover:bg-fuchsia-900/45 border border-fuchsia-400/25 text-xs font-bold text-stone-100 flex items-center justify-between cursor-pointer transition-colors"
             >
               <span className="flex items-center gap-2">
                 <Sliders className="w-3.5 h-3.5 text-[#d4af37]" />
@@ -908,7 +914,7 @@ export const FaceSwapModal: React.FC = () => {
                         className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           selectedResolution === res
                             ? 'bg-gradient-to-r from-[#f5d77f] to-[#d4af37] text-stone-950 font-black shadow'
-                            : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                            : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                         }`}
                       >
                         {res} {res === '480p' ? '(Economy)' : '(HD 720p)'}
@@ -988,7 +994,7 @@ export const FaceSwapModal: React.FC = () => {
                         className={`p-2 rounded-xl text-left text-[11px] border transition-all cursor-pointer ${
                           longVideoPreference === 'auto_multipart' || !canUseSingleContinuous
                             ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
-                            : 'bg-white/5 border-white/10 text-stone-300'
+                            : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                         }`}
                       >
                         <span className="font-bold block">Auto Multi-Part (Cheaper)</span>
@@ -1001,7 +1007,7 @@ export const FaceSwapModal: React.FC = () => {
                         className={`p-2 rounded-xl text-left text-[11px] border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                           longVideoPreference === 'single_continuous' && canUseSingleContinuous
                             ? 'bg-[#d4af37]/20 border-[#d4af37] text-white'
-                            : 'bg-white/5 border-white/10 text-stone-300'
+                            : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                         }`}
                       >
                         <span className="font-bold block">Single Continuous ≤30s</span>
@@ -1018,7 +1024,7 @@ export const FaceSwapModal: React.FC = () => {
         </section>
 
         {/* STEP 2: 1 to 8 Face Reference Images (Recommended 4-5) */}
-        <section className="space-y-3 p-4 rounded-3xl luxury-surface-card">
+        <section className={`space-y-3 p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE}`}>
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-bold uppercase tracking-wider text-stone-200 flex items-center gap-1.5">
               <span className="w-5 h-5 rounded-full bg-[#ff9f00] text-black flex items-center justify-center text-[10px] font-black">2</span>
@@ -1062,9 +1068,9 @@ export const FaceSwapModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => imagesInputRef.current?.click()}
-                className="rounded-xl border-2 border-dashed border-white/20 hover:border-amber-400 aspect-square flex flex-col items-center justify-center text-stone-400 hover:text-white transition-colors cursor-pointer bg-[#20242F]/70"
+                className={`rounded-xl border-2 border-dashed ${NEON_VIOLET_DROPZONE_SURFACE} aspect-square flex flex-col items-center justify-center text-stone-200 hover:text-white transition-all cursor-pointer`}
               >
-                <Plus className="w-5 h-5 mb-0.5" />
+                <Plus className="w-5 h-5 mb-0.5 text-amber-300" />
                 <span className="text-[9px] font-bold uppercase">Add</span>
               </button>
             )}
@@ -1072,7 +1078,7 @@ export const FaceSwapModal: React.FC = () => {
         </section>
 
         {/* STEP 3: Advanced Settings (Custom Instructions & Required Consent inside collapsible drawer) */}
-        <section className="p-4 rounded-3xl luxury-surface-card space-y-2.5">
+        <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2.5`}>
           <button
             type="button"
             onClick={() => setShowAdvancedSettings((prev) => !prev)}
@@ -1125,7 +1131,7 @@ export const FaceSwapModal: React.FC = () => {
                             className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
                               isSelected
                                 ? 'bg-[#d4af37]/20 border-[#d4af37] text-[#f5d77f]'
-                                : 'bg-black/40 border-white/10 text-stone-300 hover:border-white/25'
+                                : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                             }`}
                           >
                             {isSelected ? '✓ ' : '+ '}
@@ -1172,7 +1178,7 @@ export const FaceSwapModal: React.FC = () => {
         </section>
 
         {/* STEP 5: Authoritative Real-Time Cost Calculation Card */}
-        <section className="p-4 rounded-3xl luxury-surface-card space-y-3">
+        <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
           <div className="flex items-center justify-between text-xs">
             <span className="text-stone-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-amber-400" />
@@ -1184,7 +1190,7 @@ export const FaceSwapModal: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-2 gap-3 pt-1">
-            <div className="p-3 rounded-2xl bg-black/40 border border-white/10 flex items-center justify-between">
+            <div className={`p-3 rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} flex items-center justify-between`}>
               <div>
                 <span className="text-[10px] uppercase font-bold text-stone-400 block">Required</span>
                 <span className="text-xl font-black text-amber-300 font-mono tabular-nums">
@@ -1241,7 +1247,7 @@ export const FaceSwapModal: React.FC = () => {
                     // Shorter selection is the quickest fix; quote and billable parts update automatically.
                     if (selectedDuration > 4) setSelectedLength(Math.max(4, Math.min(selectedDuration - 1, 15)));
                   }}
-                  className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-stone-100 text-xs font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  className={`py-2 px-3 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-stone-100 text-xs font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed`}
                 >
                   Trim Video
                 </button>
@@ -1335,10 +1341,10 @@ export const FaceSwapModal: React.FC = () => {
           {isCreateOwn && (
             <div
               ref={consentSectionRef}
-              className={`rounded-xl px-3 py-2 bg-[#12151D] border transition-all ${
+              className={`rounded-xl px-3 py-2 transition-all ${
                 highlightConsent
-                  ? 'border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
-                  : 'border-[#282C37]'
+                  ? 'bg-[#12151D] border border-[#d4af37] ring-2 ring-[#d4af37]/60 shadow-[0_0_20px_rgba(212,175,55,0.35)]'
+                  : NEON_VIOLET_PANEL_SURFACE
               }`}
             >
               <label className="flex items-center gap-2.5 cursor-pointer">
@@ -1424,7 +1430,7 @@ export const FaceSwapModal: React.FC = () => {
       {/* 409 Price Increase Confirmation Modal */}
       {priceConfirmation && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="max-w-sm w-full bg-[#121118] border border-[#d4af37]/50 rounded-3xl p-5 space-y-4 shadow-2xl">
+          <div className={`max-w-sm w-full ${NEON_VIOLET_PANEL_SURFACE} border-[#d4af37]/50 rounded-3xl p-5 space-y-4 shadow-2xl`}>
             <h3 className="text-base font-extrabold text-white">Credit Cost Updated</h3>
             <p className="text-xs text-stone-300 leading-relaxed">
               Server routing / clip range recalculation updated the required credits from{' '}
