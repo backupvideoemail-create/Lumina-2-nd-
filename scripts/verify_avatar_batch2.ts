@@ -124,7 +124,8 @@ async function runSuite() {
 
   const mockUsers: Record<string, { uid: string; email: string; name: string }> = {
     tok_cust_a: { uid: 'uid_av_cust_a', email: 'avatar.a@example.com', name: 'Aarav Avatar' },
-    tok_cust_b: { uid: 'uid_av_cust_b', email: 'avatar.b@example.com', name: 'Meera Avatar' }
+    tok_cust_b: { uid: 'uid_av_cust_b', email: 'avatar.b@example.com', name: 'Meera Avatar' },
+    tok_admin: { uid: 'uid_av_admin', email: 'backupvideoemail@gmail.com', name: 'Admin Avatar' }
   };
 
   const waveSpeedFetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
@@ -1228,7 +1229,7 @@ async function runSuite() {
         (staleLeaderRes.status === 200 || staleLeaderRes.status === 409) &&
         wsCalls.submit === 1 &&
         balBeforeStale - balAfterStale === 12,
-      `14B.3 Stale pre-bind lease taken over safely with 1 submit POST & 12 credits deducted (follower=${staleFollowerRes.status}, stalledLeader=${staleLeaderRes.status})`
+      `14B.3 Stale pre-bind lease taken over safely with 1 submit POST & 12 credits deducted (follower=${staleFollowerRes.status}, stalledLeader=${staleLeaderRes.status}, submit=${wsCalls.submit}, delta=${balBeforeStale - balAfterStale})`
     );
 
     // Fail-closed in production mode when authoritative Firestore is unavailable
@@ -1486,170 +1487,891 @@ async function runSuite() {
       '17.1 Missing/blank/empty/non-string idempotencyKey -> 400 IDEMPOTENCY_KEY_REQUIRED with 0 uploads, 0 price calls, 0 reservations, 0 submissions, 0 generations'
     );
 
-    // Helper: simulate a server process that DIED part-way through the leader sequence
-    // reserveCredits -> addGenerationAsync -> bindAvatarIdempotencyGeneration -> provider POST
-    const simulateCrashedLeader = async (
-      key: string,
-      stage: 'RESERVED_ONLY' | 'GEN_PERSISTED' | 'BOUND_DISPATCHING',
-      ageMs: number
-    ) => {
-      const claim = await testDb.claimOrJoinAvatarIdempotency({
-        userId: custA.user.id,
+    // =========================================================================
+    // TEST 18: Window 1 (PR #7) — Fault-injection suite. Isolated mocks only. No live data, no real WaveSpeed.
+    // W1-1..W1-16 = the 16 documented tests of Window1_Revised_Design_Addendum v2; W1-17..19 = extra Owner-condition tests.
+    // =========================================================================
+    console.log('\n=== TEST 18: Window 1 Fault-Injection Suite (attempt-scoped, fenced, exact-once) ===');
+    await testDb.creditWallet(custA.user.id, 3000, 'Window1 test credits A', 'ref_w1_a', 'topup');
+    await testDb.creditWallet(custB.user.id, 200, 'Window1 test credits B', 'ref_w1_b', 'topup');
+    const adminSession = await login('tok_admin');
+    const authAdmin = { Authorization: `Bearer ${adminSession.token}`, 'Content-Type': 'application/json' };
+
+    const getGrace = () => 600_000;
+    const MIN = 60_000;
+    const HOUR = 3_600_000;
+    let clockOffset = 0;
+    const advanceClock = (ms: number) => {
+      clockOffset += ms;
+      __setServerTestDeps({ avatarClockOffsetMs: clockOffset });
+    };
+    const DIE = (point: string) => {
+      let fired = false;
+      return async (pt: string) => {
+        if (pt === point && !fired) {
+          fired = true;
+          throw { __avatarSimulatedCrash: true };
+        }
+      };
+    };
+    const makeGate = () => {
+      let open!: () => void;
+      const p = new Promise<void>((r) => (open = r));
+      return { p, open };
+    };
+    const lockIdFor = (key: string) => ProductionDatabase.computeAvatarIdempotencyLockId(custA.user.id, key);
+    const lockOf = (key: string) => testDb.getAvatarLockById(lockIdFor(key));
+    const plannedId = (key: string, attempt = 1) => ProductionDatabase.computePlannedGenerationId(lockIdFor(key), attempt);
+    const txsFor = (ref: string) => testDb.getUserTransactions(custA.user.id).filter((t) => t.referenceId === ref);
+    const reserveTxs = (ref: string) => txsFor(ref).filter((t) => t.type === 'generation' && t.amount < 0);
+    const refundTxs = (ref: string) => txsFor(ref).filter((t) => t.type === 'refund');
+    const genReq = (key: string, extra: any = {}) =>
+      postGenerate({
+        profileId: hardProfileId,
+        jobSessionId: `job_${key}`,
+        audioBase64: WAV_AUDIO_1,
+        audioRightsAcknowledged: true,
         idempotencyKey: key,
-        leaseMs: 50
+        ...extra
       });
-      if (claim.outcome !== 'LEADER') throw new Error(`crash simulation expected LEADER, got ${claim.outcome}`);
-      const crashGenId = `gen_av_crash_${stage.toLowerCase()}_${crypto.randomBytes(3).toString('hex')}`;
-      const reserved = await testDb.reserveCredits(custA.user.id, 12, `Crash simulation ${stage}`, crashGenId);
-      if (!reserved) throw new Error('crash simulation could not reserve credits');
-      if (stage !== 'RESERVED_ONLY') {
-        const createdAt = new Date(Date.now() - ageMs).toISOString();
-        await testDb.addGenerationAsync({
-          id: crashGenId,
-          userId: custA.user.id,
-          templateId: 'ai_avatar_lip_sync',
-          templateTitle: 'Crash Simulation · Lip-Sync',
-          templateType: 'video',
-          aspectRatio: '9:16',
-          status: 'processing',
-          refundStatus: 'none',
-          submissionState: 'DISPATCHING',
-          creditCost: 12,
-          chargeStatus: 'reserved',
-          engine: 'AI_GENERATION',
-          model: 'wavespeed-ai/infinitetalk-fast',
-          workflow: 'AVATAR_LIP_SYNC',
-          avatarMode: 'lip_sync',
-          createdAt,
-          isAiGenerated: true,
-          idempotencyKey: key
-        } as any);
+    const fresh = () => {
+      resetMockWaveSpeedCounters();
+      __setServerTestDeps({
+        resetRateLimits: true,
+        avatarFaultHook: null,
+        avatarGuardMode: 'full',
+        avatarHeartbeatDisabled: false,
+        avatarIdempotencyLeaseMsOverride: null
+      });
+    };
+    const adminCall = async (method: 'GET' | 'POST', url: string, body?: any) => {
+      const r = await fetch(`${baseUrl}${url}`, {
+        method,
+        headers: authAdmin,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const getJob = (genId: string) =>
+      fetch(`${baseUrl}/api/ai-avatar/jobs/${genId}`, { headers: authA }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    const getCreations = () =>
+      fetch(`${baseUrl}/api/generations`, { headers: authA }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    const mkGen = (id: string, key: string, cost = 0): any => ({
+      id,
+      userId: custA.user.id,
+      templateId: 'ai_avatar_lip_sync',
+      templateTitle: 'Unit · Lip-Sync',
+      templateType: 'video',
+      aspectRatio: '9:16',
+      status: 'processing',
+      refundStatus: 'none',
+      submissionState: 'DISPATCHING',
+      creditCost: cost,
+      chargeStatus: cost > 0 ? 'reserved' : 'admin_free',
+      engine: 'AI_GENERATION',
+      model: 'wavespeed-ai/infinitetalk-fast',
+      workflow: 'AVATAR_LIP_SYNC',
+      avatarMode: 'lip_sync',
+      createdAt: new Date().toISOString(),
+      isAiGenerated: true,
+      idempotencyKey: key
+    });
+    const buildBound = async (key: string, leaseMs: number) => {
+      const c = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: key, leaseMs });
+      if (c.outcome !== 'LEADER') throw new Error(`expected LEADER got ${c.outcome}`);
+      const f = { lockId: c.lockId, lockToken: c.lockToken, leaderEpoch: c.leaderEpoch, attempt: c.attempt };
+      await testDb.markAvatarAttemptReserved(f, 0);
+      const b = await testDb.createAvatarAttemptGenerationAndBind(f, mkGen(c.plannedGenerationId, key));
+      if (!b.ok) throw new Error('bind failed');
+      return { c, f };
+    };
+    const riskBody = () => ({
+      riskAccepted: true,
+      reason: 'Verified with WaveSpeed history: no matching task exists after the full hold period.',
+      evidence: {
+        providerHistoryCheckedAt: new Date().toISOString(),
+        providerHistoryNote: 'No infinitetalk-fast task in the dispatch window.',
+        matchingTaskFound: false
       }
-      if (stage === 'BOUND_DISPATCHING') {
-        const bind = await testDb.bindAvatarIdempotencyGeneration({
-          lockId: claim.lockId,
-          lockToken: claim.lockToken,
-          generationId: crashGenId
+    });
+
+    // ---- W1-1 crash after reservation, before Generation save ----
+    {
+      fresh();
+      const key = 'w1_t01';
+      const bal0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_reserve_before_mark') });
+      const crashed = await genReq(key);
+      const lkCrash = await lockOf(key);
+      const resvAfterCrash = reserveTxs(plannedId(key)).length;
+      const genAfterCrash = await testDb.getGenerationAuthoritative(plannedId(key));
+      advanceClock(5 * MIN);
+      fresh();
+      const retry = await genReq(key);
+      const lkFinal = await lockOf(key);
+      assert(
+        crashed.status === 500 &&
+          crashed.body?.code === 'SIMULATED_CRASH' &&
+          resvAfterCrash === 1 &&
+          lkCrash?.phase === 'CLAIMED' &&
+          !genAfterCrash &&
+          retry.status === 200 &&
+          retry.body?.generation?.id === plannedId(key) &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          refundTxs(plannedId(key)).length === 0 &&
+          bal0 - (await custABalance()) === 12 &&
+          wsCalls.submit === 1 &&
+          lkFinal?.attempt === 1 &&
+          lkFinal?.leaderEpoch === 2,
+        `W1-1 Crash after reservation: retry reuses the SAME reservation (1 tx), 1 Generation ${plannedId(key)}, 12 credits once, 1 POST, no orphan (reserveTx=${reserveTxs(plannedId(key)).length}, epoch=${lkFinal?.leaderEpoch}, submit=${wsCalls.submit})`
+      );
+    }
+
+    // ---- W1-2 same-key retry: before lease expiry = IN_PROGRESS with 0 side effects; after expiry = takeover ----
+    {
+      fresh();
+      const keyA = 'w1_t02_before';
+      const c1 = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: keyA, leaseMs: 60_000 });
+      const c2 = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: keyA, leaseMs: 60_000 });
+      const sideEffects = txsFor(plannedId(keyA)).length + (await testDb.getGenerationAuthoritative(plannedId(keyA)) ? 1 : 0);
+      const key = 'w1_t02';
+      __setServerTestDeps({ avatarFaultHook: DIE('after_mark_before_generation') });
+      const crashed = await genReq(key);
+      advanceClock(5 * MIN);
+      fresh();
+      const retry = await genReq(key);
+      const lk = await lockOf(key);
+      const gens = testDb.getGenerations().filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === key);
+      assert(
+        c1.outcome === 'LEADER' &&
+          c2.outcome === 'IN_PROGRESS' &&
+          sideEffects === 0 &&
+          crashed.status === 500 &&
+          retry.status === 200 &&
+          retry.body?.generation?.id === plannedId(key) &&
+          lk?.leaderEpoch === 2 &&
+          lk?.attempt === 1 &&
+          gens.length === 1 &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          wsCalls.submit === 1,
+        'W1-2 Before expiry: IN_PROGRESS with 0 side effects. After expiry: takeover (epoch 2, same attempt/id), 1 reservation, 1 Generation, 1 POST'
+      );
+    }
+
+    // ---- W1-3 old leader resumes after takeover: all of its writes are fenced out ----
+    {
+      fresh();
+      const key = 'w1_t03';
+      const bal0 = await custABalance();
+      const gate = makeGate();
+      const hitA = makeGate();
+      let first = true;
+      __setServerTestDeps({
+        avatarHeartbeatDisabled: true,
+        avatarFaultHook: async (pt) => {
+          if (pt === 'after_reserve_before_mark' && first) {
+            first = false;
+            hitA.open();
+            await gate.p;
+          }
+        }
+      });
+      const aP = genReq(key);
+      await hitA.p;
+      advanceClock(5 * MIN);
+      const bRes = await genReq(key);
+      const submitAfterB = wsCalls.submit;
+      gate.open();
+      const aRes = await aP;
+      const lk = await lockOf(key);
+      const gens = testDb.getGenerations().filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === key);
+      assert(
+        bRes.status === 200 &&
+          submitAfterB === 1 &&
+          aRes.status !== 500 &&
+          wsCalls.submit === 1 &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          refundTxs(plannedId(key)).length === 0 &&
+          gens.length === 1 &&
+          gens[0].status !== 'failed' &&
+          lk?.leaderEpoch === 2 &&
+          bal0 - (await custABalance()) === 12,
+        `W1-3 Old leader resumes after takeover: 0 refund, 0 Generation write, 0 POST; totals 1 reservation / 1 Generation / 1 POST (A status=${aRes.status})`
+      );
+    }
+
+    // ---- W1-4 crash during Generation creation: Generation + bind are ONE atomic transaction ----
+    {
+      fresh();
+      const key = 'w1_t04';
+      __setServerTestDeps({ avatarFaultHook: DIE('before_generation_commit') });
+      const crashed = await genReq(key);
+      const lkCrash = await lockOf(key);
+      const genCrash = await testDb.getGenerationAuthoritative(plannedId(key));
+      advanceClock(5 * MIN);
+      fresh();
+      const retry = await genReq(key);
+      const gens = testDb.getGenerations().filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === key);
+      assert(
+        crashed.status === 500 &&
+          !genCrash &&
+          lkCrash?.phase === 'RESERVED' &&
+          retry.status === 200 &&
+          gens.length === 1 &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          wsCalls.submit === 1,
+        'W1-4 Crash inside Generation creation rolls back BOTH writes (no partial Generation, lock stays RESERVED); retry yields exactly 1 Generation'
+      );
+    }
+
+    // ---- W1-5 crash after bind, before POST: takeover resumes and sends exactly 1 POST ----
+    {
+      fresh();
+      const key = 'w1_t05';
+      __setServerTestDeps({ avatarFaultHook: DIE('after_bind_before_authorize') });
+      const crashed = await genReq(key);
+      const lkCrash = await lockOf(key);
+      advanceClock(5 * MIN);
+      fresh();
+      const retry = await genReq(key);
+      const lk = await lockOf(key);
+      assert(
+        crashed.status === 500 &&
+          lkCrash?.phase === 'GENERATION_BOUND' &&
+          lkCrash?.dispatchEpoch === undefined &&
+          wsCalls.submit === 1 &&
+          retry.status === 200 &&
+          retry.body?.generation?.id === plannedId(key) &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          refundTxs(plannedId(key)).length === 0 &&
+          lk?.leaderEpoch === 2 &&
+          lk?.dispatchEpoch === 2,
+        `W1-5 Crash after bind, before POST: takeover runs T4 and sends exactly 1 POST, no refund (submit=${wsCalls.submit}, dispatchEpoch=${lk?.dispatchEpoch})`
+      );
+    }
+
+    // ---- W1-6 crash after provider POST, before prediction-id persistence ----
+    {
+      fresh();
+      const key = 'w1_t06';
+      const bal0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_post_before_record') });
+      const crashed = await genReq(key);
+      const submitAtCrash = wsCalls.submit;
+      fresh();
+      const retryNow = await genReq(key);
+      advanceClock(10 * MIN);
+      const job = await getJob(plannedId(key));
+      const retryLater = await genReq(key);
+      const lk = await lockOf(key);
+      assert(
+        crashed.status === 500 &&
+          submitAtCrash === 1 &&
+          retryNow.status === 200 &&
+          retryNow.body?.generation?.id === plannedId(key) &&
+          job.body?.generation?.status === 'submission_unknown' &&
+          retryLater.status === 202 &&
+          retryLater.body?.submissionUnknown === true &&
+          wsCalls.submit === 0 &&
+          refundTxs(plannedId(key)).length === 0 &&
+          lk?.phase === 'SUBMISSION_UNKNOWN' &&
+          bal0 - (await custABalance()) === 12,
+        'W1-6 Crash after POST before id persistence: same Generation returned, 0 extra POSTs, 0 refunds, SUBMISSION_UNKNOWN, balance stays debited'
+      );
+    }
+
+    // ---- W1-7 old leader can never refund a newer leader's reservation ----
+    {
+      fresh();
+      const key = 'w1_t07';
+      const gate = makeGate();
+      const hitA = makeGate();
+      let aState: 'init' | 'paused' | 'resumed' = 'init';
+      __setServerTestDeps({
+        avatarHeartbeatDisabled: true,
+        avatarFaultHook: async (pt) => {
+          if (pt === 'after_mark_before_generation' && aState === 'init') {
+            aState = 'paused';
+            hitA.open();
+            await gate.p;
+            aState = 'resumed';
+            return;
+          }
+          if (pt === 'before_generation_commit' && aState === 'resumed') {
+            throw new Error('forced persist failure');
+          }
+        }
+      });
+      const aP = genReq(key);
+      await hitA.p;
+      advanceClock(5 * MIN);
+      const bRes = await genReq(key);
+      gate.open();
+      const aRes = await aP;
+      const g = await testDb.getGenerationAuthoritative(plannedId(key));
+      assert(
+        bRes.status === 200 &&
+          aRes.status === 503 &&
+          refundTxs(plannedId(key)).length === 0 &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          wsCalls.submit === 1 &&
+          g?.status !== 'failed' &&
+          g?.refundStatus !== 'refunded',
+        `W1-7 Stale leader forced into persistence failure after B adopted: 0 refund txs, B's reservation/Generation intact, B completed (A status=${aRes.status})`
+      );
+    }
+
+    // ---- W1-8 definitive refunded failure -> NEW charged attempt (never a free retry) ----
+    {
+      fresh();
+      const key = 'w1_t08';
+      const bal0 = await custABalance();
+      submitBehavior = 'rejected';
+      const rej = await genReq(key);
+      const refundsA1 = refundTxs(plannedId(key, 1)).length;
+      const balAfterReject = await custABalance();
+      submitBehavior = 'ok';
+      __setServerTestDeps({ resetRateLimits: true });
+      const retry = await genReq(key);
+      const a1 = await testDb.getGenerationAuthoritative(plannedId(key, 1));
+      const lk = await lockOf(key);
+      assert(
+        (rej.status === 400 || rej.status === 502) &&
+          rej.body?.refunded === true &&
+          refundsA1 === 1 &&
+          balAfterReject === bal0 &&
+          retry.status === 200 &&
+          retry.body?.generation?.id === plannedId(key, 2) &&
+          retry.body?.generation?.id !== plannedId(key, 1) &&
+          reserveTxs(plannedId(key, 2)).length === 1 &&
+          bal0 - (await custABalance()) === 12 &&
+          a1?.status === 'failed' &&
+          a1?.refundStatus === 'refunded' &&
+          refundTxs(plannedId(key, 1)).length === 1 &&
+          lk?.attempt === 2,
+        `W1-8 Definitive failure: attempt 1 failed with exactly 1 refund; retry is attempt 2 (${plannedId(key, 2)}) and is fully charged (not free)`,
+        `rej=${rej.status}/${rej.body?.refunded} refundsA1=${refundsA1} balReject=${balAfterReject}/${bal0} retry=${retry.status} id=${retry.body?.generation?.id} resv2=${reserveTxs(plannedId(key, 2)).length} a1=${a1?.status}/${a1?.refundStatus} lkAttempt=${lk?.attempt}`
+      );
+    }
+
+    // ---- W1-9 SUBMISSION_UNKNOWN is frozen: no refund, no resubmit, no new attempt, even after 24h+ ----
+    const KEY9 = 'w1_t09';
+    {
+      fresh();
+      const bal0 = await custABalance();
+      submitBehavior = 'timeout';
+      const first = await genReq(KEY9);
+      const submitAfterFirst = wsCalls.submit;
+      submitBehavior = 'ok';
+      const retries: number[] = [];
+      for (let i = 0; i < 3; i++) retries.push((await genReq(KEY9)).status);
+      advanceClock(HOUR);
+      await getJob(plannedId(KEY9));
+      await getCreations();
+      const earlyRisk = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(KEY9)}/risk-accepted-refund`, riskBody());
+      const badNoRisk = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(KEY9)}/risk-accepted-refund`, { ...riskBody(), riskAccepted: false });
+      const badNoEvidence = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(KEY9)}/risk-accepted-refund`, { riskAccepted: true, reason: riskBody().reason });
+      advanceClock(25 * HOUR);
+      for (let i = 0; i < 3; i++) await getJob(plannedId(KEY9));
+      await getCreations();
+      await adminCall('POST', '/api/admin/ai-avatar/sweep', { userId: custA.user.id });
+      const recon = await adminCall('POST', `/api/admin/generations/${plannedId(KEY9)}/reconcile-unknown`, { action: 'failed_uncharged' });
+      const g = await testDb.getGenerationAuthoritative(plannedId(KEY9));
+      const lk = await lockOf(KEY9);
+      assert(
+        first.status === 202 &&
+          submitAfterFirst === 1 &&
+          retries.every((s) => s === 202) &&
+          wsCalls.submit === 1 &&
+          g?.status === 'submission_unknown' &&
+          lk?.phase === 'SUBMISSION_UNKNOWN' &&
+          lk?.attempt === 1 &&
+          refundTxs(plannedId(KEY9)).length === 0 &&
+          bal0 - (await custABalance()) === 12 &&
+          earlyRisk.status === 409 &&
+          earlyRisk.body?.reason === 'HOLD_PERIOD_NOT_ELAPSED' &&
+          badNoRisk.status === 400 &&
+          badNoEvidence.status === 400 &&
+          recon.status === 409 &&
+          recon.body?.code === 'AVATAR_USE_RISK_ACCEPTED_REFUND',
+        'W1-9 SUBMISSION_UNKNOWN frozen through repeated requests/polls/sweeps and 26h: 1 POST total, 0 refunds, no new attempt; early/invalid Admin refunds and reconcile failed_uncharged are rejected'
+      );
+    }
+
+    // ---- W1-10 five concurrent identical requests ----
+    {
+      fresh();
+      const key = 'w1_t10';
+      const bal0 = await custABalance();
+      const results = await Promise.all([1, 2, 3, 4, 5].map(() => genReq(key)));
+      const ids = new Set(results.map((r) => r.body?.generation?.id));
+      const gens = testDb.getGenerations().filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === key);
+      const resvTx = reserveTxs(plannedId(key));
+      assert(
+        results.every((r) => r.status === 200) &&
+          ids.size === 1 &&
+          ids.has(plannedId(key)) &&
+          gens.length === 1 &&
+          resvTx.length === 1 &&
+          resvTx[0].id === ProductionDatabase.deterministicWalletTxId('res', plannedId(key)) &&
+          wsCalls.submit === 1 &&
+          bal0 - (await custABalance()) === 12,
+        `W1-10 Five concurrent identical requests: 5x200, 1 Generation, 1 deterministic reservation tx, 1 POST, same id for all (statuses=${results.map((r) => r.status).join(',')})`
+      );
+    }
+
+    // ---- W1-11 late dispatch owner resumes AFTER an Admin refund: pre-send guard blocks, 0 POSTs ----
+    {
+      const runLate = async (key: string, mode: 'ownership_only' | 'full') => {
+        fresh();
+        const bal0 = await custABalance();
+        const gate = makeGate();
+        const hit = makeGate();
+        __setServerTestDeps({
+          avatarGuardMode: mode,
+          avatarFaultHook: async (pt) => {
+            if (pt === 'after_authorize_before_post') {
+              hit.open();
+              await gate.p;
+            }
+          }
         });
-        if (!bind.bound) throw new Error('crash simulation could not bind lock');
+        const leaderP = genReq(key);
+        await hit.p;
+        advanceClock(25 * HOUR);
+        const refund = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(key)}/risk-accepted-refund`, riskBody());
+        gate.open();
+        const leaderRes = await leaderP;
+        const g = await testDb.getGenerationAuthoritative(plannedId(key));
+        return {
+          ok:
+            refund.status === 200 &&
+            refund.body?.refunded === true &&
+            leaderRes.status === 409 &&
+            leaderRes.body?.code === 'AVATAR_ATTEMPT_SUPERSEDED' &&
+            wsCalls.submit === 0 &&
+            refundTxs(plannedId(key)).length === 1 &&
+            (await custABalance()) === bal0 &&
+            g?.status === 'failed' &&
+            g?.refundStatus === 'refunded' &&
+            g?.lateDispatchGuard === true &&
+            !g?.orphanProviderJob &&
+            !g?.resultMediaUrl,
+          detail: `refund=${refund.status} leader=${leaderRes.status}/${leaderRes.body?.code} submit=${wsCalls.submit} refunds=${refundTxs(plannedId(key)).length}`
+        };
+      };
+      const okA = await runLate('w1_t11a', 'ownership_only');
+      assert(okA.ok, `W1-11a Late dispatch owner after Admin refund: fenced ownership read blocks the POST (${okA.detail})`);
+      const okB = await runLate('w1_t11b', 'full');
+      assert(okB.ok, `W1-11b Late dispatch owner after Admin refund: deadline guard blocks the POST (${okB.detail})`);
+    }
+
+    // ---- W1-12 residual simulation: guard bypassed, late POST reaches the provider -> quarantine ----
+    {
+      fresh();
+      const key = 'w1_t12';
+      const bal0 = await custABalance();
+      const gate = makeGate();
+      const hit = makeGate();
+      __setServerTestDeps({
+        avatarGuardMode: 'none',
+        avatarFaultHook: async (pt) => {
+          if (pt === 'after_authorize_before_post') {
+            hit.open();
+            await gate.p;
+          }
+        }
+      });
+      const leaderP = genReq(key);
+      await hit.p;
+      advanceClock(25 * HOUR);
+      const refund = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(key)}/risk-accepted-refund`, riskBody());
+      gate.open();
+      const leaderRes = await leaderP;
+      const g = await testDb.getGenerationAuthoritative(plannedId(key));
+      const job = await getJob(plannedId(key));
+      const attach = await adminCall('POST', `/api/admin/generations/${plannedId(key)}/reconcile-unknown`, {
+        action: 'attach_provider_job',
+        providerRequestId: 'pred_manual_late'
+      });
+      assert(
+        refund.status === 200 &&
+          wsCalls.submit === 1 &&
+          leaderRes.status === 409 &&
+          leaderRes.body?.code === 'AVATAR_ATTEMPT_SUPERSEDED' &&
+          g?.status === 'failed' &&
+          g?.refundStatus === 'refunded' &&
+          g?.lateDispatchGuard === true &&
+          Boolean(g?.orphanProviderJob?.providerRequestId) &&
+          !g?.providerRequestId &&
+          !g?.providerStatusUrl &&
+          !g?.resultMediaUrl &&
+          job.body?.status === 'failed' &&
+          !job.body?.resultDeliveryUrl &&
+          wsCalls.poll === 0 &&
+          attach.status === 400 &&
+          refundTxs(plannedId(key)).length === 1 &&
+          bal0 - (await custABalance()) === 0,
+        `W1-12 Late POST after Admin refund: ORPHAN_PROVIDER_JOB quarantined, never delivered/polled, no 2nd refund, no customer re-charge (orphan=${g?.orphanProviderJob?.providerRequestId ? 'yes' : 'no'}, polls=${wsCalls.poll})`
+      );
+    }
+
+    // ---- W1-13 T4 vs REFUND_INTENT race ----
+    {
+      fresh();
+      let both = 0;
+      let neither = 0;
+      let authWins = 0;
+      let refundWins = 0;
+      let inconsistent = 0;
+      for (let i = 0; i < 50; i++) {
+        const { c, f } = await buildBound(`w1_t13_race_${i}`, 600_000);
+        const jitter = () => new Promise((r) => setTimeout(r, Math.floor(Math.random() * 4)));
+        const [a, b] = await Promise.all([
+          (async () => {
+            await jitter();
+            return testDb.authorizeAvatarDispatch(f, `inst_${i}`);
+          })(),
+          (async () => {
+            await jitter();
+            return testDb.beginAvatarRefundIntent({
+              lockId: c.lockId,
+              kind: 'PRE_DISPATCH_AUTO',
+              fence: { lockToken: f.lockToken, leaderEpoch: f.leaderEpoch, attempt: f.attempt },
+              expectedAttempt: f.attempt
+            });
+          })()
+        ]);
+        const wonAuth = a.authorized === true;
+        const wonRefund = b.outcome === 'INTENT';
+        const lk = await testDb.getAvatarLockById(c.lockId);
+        if (wonAuth && wonRefund) both++;
+        else if (!wonAuth && !wonRefund) neither++;
+        else if (wonAuth) {
+          authWins++;
+          if (!(lk?.phase === 'DISPATCH_AUTHORIZED' && lk.dispatchEpoch !== undefined)) inconsistent++;
+        } else {
+          refundWins++;
+          if (!(lk?.phase === 'REFUND_INTENT' && lk.dispatchEpoch === undefined)) inconsistent++;
+        }
       }
-      await new Promise((r) => setTimeout(r, 90)); // let the dead leader's lease expire
-      return crashGenId;
-    };
-    const SIX_MIN_MS = 6 * 60 * 1000;
-    const reservationsForRefs = (refs: string[]) =>
-      testDb
-        .getUserTransactions(custA.user.id)
-        .filter((t) => t.type === 'generation' && t.amount < 0 && refs.includes(String(t.referenceId))).length;
+      // Sweeper vs leader at the lease boundary (time-disjoint by design)
+      const live = await buildBound('w1_t13_live', 600_000);
+      const sweepLive = await testDb.beginAvatarRefundIntent({ lockId: live.c.lockId, kind: 'PRE_DISPATCH_AUTO', sweep: { graceMs: 1 }, expectedAttempt: 1 });
+      const authLive = await testDb.authorizeAvatarDispatch(live.f, 'inst_live');
+      const dead = await buildBound('w1_t13_dead', 50);
+      advanceClock(11 * MIN);
+      const authDead = await testDb.authorizeAvatarDispatch(dead.f, 'inst_dead');
+      const sweepDead = await testDb.beginAvatarRefundIntent({ lockId: dead.c.lockId, kind: 'PRE_DISPATCH_AUTO', sweep: { graceMs: getGrace() }, expectedAttempt: 1 });
+      const authAfterSweep = await testDb.authorizeAvatarDispatch(dead.f, 'inst_dead2');
+      assert(
+        both === 0 &&
+          neither === 0 &&
+          inconsistent === 0 &&
+          authWins + refundWins === 50 &&
+          sweepLive.outcome === 'DENIED' &&
+          authLive.authorized === true &&
+          authDead.authorized === false &&
+          sweepDead.outcome === 'INTENT' &&
+          authAfterSweep.authorized === false,
+        `W1-13 T4 vs REFUND_INTENT: 50 random interleavings -> exactly one winner each (auth=${authWins}, refund=${refundWins}, both=${both}, neither=${neither}); sweeper only wins after lease expiry, leader only while lease is valid, old leader fenced after sweep`
+      );
+    }
 
-    // 17.2 Crash AFTER binding but BEFORE provider POST / BEFORE saving prediction id (windows 3 & 4)
-    __setServerTestDeps({ resetRateLimits: true });
-    resetMockWaveSpeedCounters();
-    const crashBoundId = await simulateCrashedLeader('idem_crash_bound_dispatching', 'BOUND_DISPATCHING', SIX_MIN_MS);
-    const balAfterBoundCrash = await custABalance();
-    const retryAfterBoundCrash = await postGenerate({
-      profileId: hardProfileId,
-      jobSessionId: 'job_crash_bound',
-      audioBase64: WAV_AUDIO_1,
-      audioRightsAcknowledged: true,
-      idempotencyKey: 'idem_crash_bound_dispatching'
-    });
-    const countsAfterBoundRetry = {
-      submit: wsCalls.submit,
-      uploadsTicket: wsCalls.uploadsTicket,
-      price: wsCalls.price
-    };
-    const advanceBoundRes = await fetch(`${baseUrl}/api/ai-avatar/jobs/${crashBoundId}`, { headers: authA }).then(
-      async (r) => ({ status: r.status, body: await r.json() })
-    );
-    const afterAdvanceBoundGen = await testDb.getGenerationAuthoritative(crashBoundId);
-    const retryAfterAdvanceRes = await postGenerate({
-      profileId: hardProfileId,
-      jobSessionId: 'job_crash_bound',
-      audioBase64: WAV_AUDIO_1,
-      audioRightsAcknowledged: true,
-      idempotencyKey: 'idem_crash_bound_dispatching'
-    });
-    console.log(
-      `[CRASH_BOUND_TEST] retry=${retryAfterBoundCrash.status} dedup=${retryAfterBoundCrash.body?.deduplicated} advanceStatus=${afterAdvanceBoundGen?.status} refundStatus=${afterAdvanceBoundGen?.refundStatus} retry2=${retryAfterAdvanceRes.status} submitPosts=${wsCalls.submit} uploads=${wsCalls.uploadsTicket} price=${wsCalls.price}`
-    );
-    assert(
-      retryAfterBoundCrash.status === 200 &&
-        retryAfterBoundCrash.body?.deduplicated === true &&
-        retryAfterBoundCrash.body?.generation?.id === crashBoundId &&
-        countsAfterBoundRetry.submit === 0 &&
-        countsAfterBoundRetry.uploadsTicket === 0 &&
-        countsAfterBoundRetry.price === 0 &&
-        (await custABalance()) === balAfterBoundCrash &&
-        reservationsForRefs([crashBoundId]) === 1,
-      '17.2a Retry after crash (bound, pre-POST/pre-prediction-id) returns the SAME generation: 0 new reservations, 0 uploads, 0 price calls, 0 provider POSTs'
-    );
-    assert(
-      advanceBoundRes.status === 200 &&
-        afterAdvanceBoundGen?.status === 'submission_unknown' &&
-        afterAdvanceBoundGen?.submissionState === 'SUBMISSION_UNKNOWN' &&
-        afterAdvanceBoundGen?.refundStatus !== 'refunded' &&
-        (await custABalance()) === balAfterBoundCrash &&
-        retryAfterAdvanceRes.status === 202 &&
-        retryAfterAdvanceRes.body?.submissionUnknown === true &&
-        wsCalls.submit === 0,
-      `17.2b Aged ambiguous DISPATCHING Avatar job becomes SUBMISSION_UNKNOWN: NO auto-refund, NO auto-resubmit, credits stay held for provider-history reconciliation (status=${afterAdvanceBoundGen?.status})`
-    );
+    // ---- W1-14 O3 never touches DISPATCH_AUTHORIZED / SUBMISSION_UNKNOWN ----
+    {
+      fresh();
+      const key = 'w1_t14';
+      const bal0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_authorize_before_post') });
+      const crashed = await genReq(key);
+      fresh();
+      const phases: string[] = [];
+      let anyRefund = 0;
+      for (const step of [11 * MIN, 49 * MIN, 24 * HOUR]) {
+        advanceClock(step);
+        await getJob(plannedId(key));
+        await getCreations();
+        await adminCall('POST', '/api/admin/ai-avatar/sweep', { userId: custA.user.id });
+        phases.push(String((await lockOf(key))?.phase));
+        anyRefund += refundTxs(plannedId(key)).length;
+      }
+      const g = await testDb.getGenerationAuthoritative(plannedId(key));
+      const g9 = await testDb.getGenerationAuthoritative(plannedId(KEY9));
+      const forced = await testDb.beginAvatarRefundIntent({ lockId: lockIdFor(key), kind: 'PRE_DISPATCH_AUTO', sweep: { graceMs: 1 }, expectedAttempt: 1 });
+      assert(
+        crashed.status === 500 &&
+          anyRefund === 0 &&
+          phases.every((p) => p === 'SUBMISSION_UNKNOWN') &&
+          g?.status === 'submission_unknown' &&
+          g9?.status === 'submission_unknown' &&
+          refundTxs(plannedId(KEY9)).length === 0 &&
+          forced.outcome === 'DENIED' &&
+          wsCalls.submit === 0 &&
+          bal0 - (await custABalance()) === 12,
+        `W1-14 Ambiguous jobs aged beyond grace/1h/24h: 0 refunds, 0 POSTs, never auto-refunded (phases=${phases.join('>')})`
+      );
+    }
 
-    // 17.3 Crash AFTER generation persisted but BEFORE lock binding (window 2)
-    __setServerTestDeps({ resetRateLimits: true });
-    resetMockWaveSpeedCounters();
-    const crashPersistedId = await simulateCrashedLeader('idem_crash_gen_persisted', 'GEN_PERSISTED', SIX_MIN_MS);
-    const balAfterPersistedCrash = await custABalance();
-    const retryAfterPersistedCrash = await postGenerate({
-      profileId: hardProfileId,
-      jobSessionId: 'job_crash_persisted',
-      audioBase64: WAV_AUDIO_1,
-      audioRightsAcknowledged: true,
-      idempotencyKey: 'idem_crash_gen_persisted'
-    });
-    await fetch(`${baseUrl}/api/ai-avatar/jobs/${crashPersistedId}`, { headers: authA }).then((r) => r.json());
-    const afterAdvancePersistedGen = await testDb.getGenerationAuthoritative(crashPersistedId);
-    const gensForPersistedKey = testDb
-      .getGenerations()
-      .filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === 'idem_crash_gen_persisted');
-    assert(
-      retryAfterPersistedCrash.status === 200 &&
-        retryAfterPersistedCrash.body?.deduplicated === true &&
-        retryAfterPersistedCrash.body?.generation?.id === crashPersistedId &&
-        gensForPersistedKey.length === 1 &&
-        wsCalls.submit === 0 &&
-        (await custABalance()) === balAfterPersistedCrash &&
-        afterAdvancePersistedGen?.status === 'submission_unknown' &&
-        afterAdvancePersistedGen?.refundStatus !== 'refunded',
-      '17.3 Retry after crash (generation persisted, lock unbound) reuses the SAME generation: 1 generation, 1 reservation, 0 provider POSTs, no premature refund'
-    );
+    // ---- W1-15 bounded, fenced lease renewal ----
+    {
+      fresh();
+      // (a) slow pre-work longer than the lease: renewal prevents a spurious takeover
+      const key = 'w1_t15a';
+      const bal0 = await custABalance();
+      const origRenew = testDb.renewAvatarLease.bind(testDb);
+      let renewCalls = 0;
+      (testDb as any).renewAvatarLease = async (...a: any[]) => {
+        renewCalls++;
+        return (origRenew as any)(...a);
+      };
+      __setServerTestDeps({ avatarIdempotencyLeaseMsOverride: 80 });
+      priceBehavior = { price: 0.1, discounted_price: 0.1, currency: 'USD', priceDelayMs: 320 };
+      const leaderP = genReq(key);
+      await new Promise((r) => setTimeout(r, 40));
+      const followerRes = await genReq(key);
+      const leaderRes = await leaderP;
+      (testDb as any).renewAvatarLease = origRenew;
+      const lkA = await lockOf(key);
+      __setServerTestDeps({ avatarIdempotencyLeaseMsOverride: null });
+      // (b) fenced + bounded + rejected after dispatch authorization
+      const kb = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: 'w1_t15b', leaseMs: 200 });
+      if (kb.outcome !== 'LEADER') throw new Error('expected LEADER');
+      const fb = { lockId: kb.lockId, lockToken: kb.lockToken, leaderEpoch: kb.leaderEpoch, attempt: kb.attempt };
+      const renewOk = await testDb.renewAvatarLease(fb, 200);
+      const renewWrongToken = await testDb.renewAvatarLease({ ...fb, lockToken: 'avlock_wrong' }, 200);
+      const ks = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: 'w1_t15s', leaseMs: 50 });
+      if (ks.outcome !== 'LEADER') throw new Error('expected LEADER');
+      const fOld = { lockId: ks.lockId, lockToken: ks.lockToken, leaderEpoch: ks.leaderEpoch, attempt: ks.attempt };
+      const kAuth = await buildBound('w1_t15d', 600_000);
+      const authOk = await testDb.authorizeAvatarDispatch(kAuth.f, 'inst_15');
+      const renewAfterAuth = await testDb.renewAvatarLease(kAuth.f, 200);
+      const kMax = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: 'w1_t15m', leaseMs: 60_000 });
+      if (kMax.outcome !== 'LEADER') throw new Error('expected LEADER');
+      const fMax = { lockId: kMax.lockId, lockToken: kMax.lockToken, leaderEpoch: kMax.leaderEpoch, attempt: kMax.attempt };
+      advanceClock(301_000);
+      const renewMax = await testDb.renewAvatarLease(fMax, 60_000);
+      const takeover = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: 'w1_t15s', leaseMs: 60_000 });
+      const renewStale = await testDb.renewAvatarLease(fOld, 60_000);
+      assert(
+        leaderRes.status === 200 &&
+          followerRes.status === 200 &&
+          wsCalls.submit === 1 &&
+          reserveTxs(plannedId(key)).length === 1 &&
+          renewCalls >= 2 &&
+          lkA?.leaderEpoch === 1 &&
+          bal0 - (await custABalance()) === 12 &&
+          renewOk.renewed === true &&
+          renewWrongToken.renewed === false &&
+          renewWrongToken.reason === 'FENCED_OUT' &&
+          authOk.authorized === true &&
+          renewAfterAuth.renewed === false &&
+          renewMax.renewed === false &&
+          renewMax.reason === 'MAX_LEASE_REACHED' &&
+          takeover.outcome === 'LEADER' &&
+          renewStale.renewed === false &&
+          renewStale.reason === 'FENCED_OUT',
+        `W1-15 Lease renewal: slow pre-work causes no takeover (renewals=${renewCalls}, epoch=${lkA?.leaderEpoch}, 1 POST); fenced (wrong token/stale epoch rejected), bounded at 300s, rejected after DISPATCH_AUTHORIZED`
+      );
+    }
 
-    // 17.4 Crash AFTER reservation but BEFORE generation persistence (window 1) -> OBSERVATION ONLY.
-    // This window is NOT modified by this PR: closing it needs a stable attempt-scoped generation id /
-    // reservation reference, i.e. a Wallet reservation-ordering change that requires Owner approval first.
-    __setServerTestDeps({ resetRateLimits: true });
-    resetMockWaveSpeedCounters();
-    const orphanReservationId = await simulateCrashedLeader('idem_crash_reserved_only', 'RESERVED_ONLY', 0);
-    const balBeforeWindow1Retry = await custABalance();
-    const retryAfterReservedCrash = await postGenerate({
-      profileId: hardProfileId,
-      jobSessionId: 'job_crash_reserved',
-      audioBase64: WAV_AUDIO_1,
-      audioRightsAcknowledged: true,
-      idempotencyKey: 'idem_crash_reserved_only'
-    });
-    const window1Gens = testDb
-      .getGenerations()
-      .filter((g) => g.userId === custA.user.id && (g as any).idempotencyKey === 'idem_crash_reserved_only');
-    const window1Reservations = reservationsForRefs([orphanReservationId, ...window1Gens.map((g) => g.id)]);
-    console.log(
-      `[CRASH_WINDOW_1_OBSERVATION] retryStatus=${retryAfterReservedCrash.status} generations=${window1Gens.length} reservationTransactions=${window1Reservations} additionalCreditsDeductedOnRetry=${balBeforeWindow1Retry - (await custABalance())} providerPosts=${wsCalls.submit} -> ${window1Reservations > 1 ? 'KNOWN_GAP_OPEN (orphan reservation, needs Owner-approved proposal)' : 'NO_GAP_OBSERVED'}`
-    );
-    assert(
-      wsCalls.submit <= 1,
-      '17.4 Window-1 retry never produces more than ONE provider POST (reservation gap documented separately, see docs/avatar-crash-window-proposal.md)'
-    );
+    // ---- W1-16 O1/O4 + legacy regression ----
+    {
+      fresh();
+      const ref = 'gen_av_unit_det_a1';
+      const bal0 = await custABalance();
+      const [r1, r2] = await Promise.all([
+        testDb.reserveCredits(custA.user.id, 5, 'det unit', ref, { deterministicTxId: true }),
+        testDb.reserveCredits(custA.user.id, 5, 'det unit', ref, { deterministicTxId: true })
+      ]);
+      const detRes = reserveTxs(ref);
+      const balAfterRes = await custABalance();
+      const [f1, f2] = await Promise.all([
+        testDb.refundCredits(custA.user.id, 5, 'det refund', ref, { deterministicTxId: true }),
+        testDb.refundCredits(custA.user.id, 5, 'det refund', ref, { deterministicTxId: true })
+      ]);
+      const detRef = refundTxs(ref);
+      const balAfterRefund = await custABalance();
+      await testDb.reserveCredits(custA.user.id, 5, 'det unit a2', 'gen_av_unit_det_a2', { deterministicTxId: true });
+      const distinctAttempt = reserveTxs('gen_av_unit_det_a2');
+      // legacy callers (FaceSwap / templates / Razorpay style) keep random tx ids and their old dedupe
+      const legacyRef = 'legacy_facesw_unit_1';
+      await testDb.reserveCredits(custA.user.id, 3, 'legacy reserve', legacyRef);
+      await testDb.reserveCredits(custA.user.id, 3, 'legacy reserve again', legacyRef);
+      const legacyTxs = reserveTxs(legacyRef);
+      await testDb.refundCredits(custA.user.id, 3, 'legacy refund', legacyRef);
+      await testDb.refundCredits(custA.user.id, 3, 'legacy refund again', legacyRef);
+      const legacyRefunds = refundTxs(legacyRef);
+
+      // O4: read-only, admin-only orphan-debit monitor
+      const orphanRef = 'gen_av_unit_orphan_a1';
+      await testDb.reserveCredits(custA.user.id, 12, 'orphan debit', orphanRef, { deterministicTxId: true });
+      const snap = async () =>
+        JSON.stringify({
+          bal: await custABalance(),
+          tx: testDb.getUserTransactions(custA.user.id).length,
+          gens: testDb.getGenerations().length,
+          locks: Object.keys((testDb as any).db?.avatarIdempotencyLocks || {}).length
+        });
+      const before = await snap();
+      const listed = await adminCall('GET', '/api/admin/ai-avatar/orphan-debits?minAgeMinutes=0&days=30');
+      const listedAgain = await adminCall('GET', '/api/admin/ai-avatar/orphan-debits?minAgeMinutes=0&days=30');
+      const after = await snap();
+      const nonAdmin = await fetch(`${baseUrl}/api/admin/ai-avatar/orphan-debits`, { headers: authA });
+      const items: any[] = listed.body?.items || [];
+      assert(
+        r1 === true &&
+          r2 === true &&
+          detRes.length === 1 &&
+          detRes[0].id === ProductionDatabase.deterministicWalletTxId('res', ref) &&
+          bal0 - balAfterRes === 5 &&
+          f1 === true &&
+          f2 === true &&
+          detRef.length === 1 &&
+          detRef[0].id === ProductionDatabase.deterministicWalletTxId('ref', ref) &&
+          balAfterRefund === bal0 &&
+          distinctAttempt.length === 1 &&
+          distinctAttempt[0].id !== detRes[0].id,
+        'W1-16a Deterministic attempt-scoped reservation/refund ids (O1/O7): concurrent same-reference calls -> 1 tx each, 1 deduction/1 refund; another attempt gets its own id'
+      );
+      assert(
+        legacyTxs.length === 1 &&
+          !String(legacyTxs[0].id).startsWith('res_') &&
+          legacyRefunds.length === 1 &&
+          !String(legacyRefunds[0].id).startsWith('ref_'),
+        `W1-16b Legacy Wallet callers unchanged: random tx ids and old reference de-duplication (reserveTx=${legacyTxs.length}, refundTx=${legacyRefunds.length})`
+      );
+      assert(
+        listed.status === 200 &&
+          listed.body?.readOnly === true &&
+          items.some((i) => i.referenceId === orphanRef) &&
+          !items.some((i) => i.referenceId === plannedId('w1_t10')) &&
+          before === after &&
+          listedAgain.status === 200 &&
+          nonAdmin.status === 403,
+        `W1-16c O4 orphan-debit monitor: lists a debit without Generation, excludes debits with Generation, read-only (state unchanged), admin-only (non-admin=${nonAdmin.status})`,
+        `list=${listed.status}/${listed.body?.readOnly} n=${items.length} has=${items.some((i) => i.referenceId === orphanRef)} same=${before === after} err=${JSON.stringify(listed.body).slice(0,120)}`
+      );
+    }
+
+    // ---- W1-17 (extra, Owner condition 1) refund only after verifying the EXACT original reservation ----
+    {
+      fresh();
+      // (a) amount mismatch between lock and ledger -> refund HELD, nothing refunded
+      const key = 'w1_t17a';
+      const c = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: key, leaseMs: 50 });
+      if (c.outcome !== 'LEADER') throw new Error('expected LEADER');
+      await testDb.reserveCredits(custA.user.id, 7, 'mismatch', c.plannedGenerationId, { deterministicTxId: true });
+      await testDb.markAvatarAttemptReserved({ lockId: c.lockId, lockToken: c.lockToken, leaderEpoch: c.leaderEpoch, attempt: c.attempt }, 12);
+      const balHeld = await custABalance();
+      advanceClock(11 * MIN);
+      await getCreations();
+      await getCreations();
+      const lkA = await lockOf(key);
+      // (b) a foreign transaction sharing the reference -> start refused, nothing charged
+      const keyB = 'w1_t17b';
+      const plannedB = plannedId(keyB);
+      await testDb.reserveCredits(custB.user.id, 12, 'foreign tx', plannedB, { deterministicTxId: true });
+      const balAbefore = await custABalance();
+      const refused = await genReq(keyB);
+      assert(
+        refundTxs(c.plannedGenerationId).length === 0 &&
+          lkA?.phase === 'REFUND_INTENT' &&
+          (await custABalance()) === balHeld &&
+          refused.status === 409 &&
+          refused.body?.code === 'RESERVATION_INTEGRITY_HOLD' &&
+          (await custABalance()) === balAbefore &&
+          wsCalls.submit === 0,
+        'W1-17 Exact-reservation verification: amount mismatch -> refund held (0 refund txs); foreign tx on the same reference -> start refused (0 charge, 0 POST)'
+      );
+    }
+
+    // ---- W1-18 (extra, O5) Admin risk-accepted refund: audited, exact-once, then a NEW charged attempt ----
+    {
+      fresh();
+      const adminId = adminSession.user.id;
+      const bal9 = await custABalance();
+      const ok = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(KEY9)}/risk-accepted-refund`, riskBody());
+      const replay = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(KEY9)}/risk-accepted-refund`, riskBody());
+      const g = await testDb.getGenerationAuthoritative(plannedId(KEY9));
+      const audit: any = g?.adminRiskRefund;
+      const retry = await genReq(KEY9);
+      assert(
+        ok.status === 200 &&
+          ok.body?.refunded === true &&
+          replay.status === 409 &&
+          refundTxs(plannedId(KEY9)).length === 1 &&
+          refundTxs(plannedId(KEY9))[0].id === ProductionDatabase.deterministicWalletTxId('ref', plannedId(KEY9)) &&
+          (await custABalance()) === bal9 &&
+          g?.status === 'failed' &&
+          g?.refundStatus === 'refunded' &&
+          g?.lateDispatchGuard === true &&
+          audit?.adminId === adminId &&
+          audit?.riskAcceptedLateProviderTask === true &&
+          typeof audit?.reason === 'string' &&
+          audit?.evidence?.matchingTaskFound === false &&
+          Boolean(audit?.dispatchQuietUntil) &&
+          audit?.holdMs >= 24 * HOUR &&
+          retry.status === 200 &&
+          retry.body?.generation?.id === plannedId(KEY9, 2),
+        'W1-18 O5 Admin risk-accepted refund: audit (admin id, reason, evidence, risk acceptance, quiet-until, hold >=24h), exact-once (replay=409, 1 refund tx), next retry is a NEW charged attempt'
+      );
+    }
+
+    // ---- W1-19 (extra, O3) automatic exact-once refund of provably unsent jobs via lazy sweeper ----
+    {
+      fresh();
+      const key = 'w1_t19';
+      const bal0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_bind_before_authorize') });
+      const crashed = await genReq(key);
+      fresh();
+      advanceClock(2 * MIN);
+      await getCreations();
+      const noRefundBeforeGrace = refundTxs(plannedId(key)).length === 0;
+      advanceClock(9 * MIN);
+      await getCreations();
+      const afterSweep = {
+        refunds: refundTxs(plannedId(key)).length,
+        bal: await custABalance(),
+        lk: await lockOf(key),
+        g: await testDb.getGenerationAuthoritative(plannedId(key))
+      };
+      for (let i = 0; i < 3; i++) {
+        await getCreations();
+        await getJob(plannedId(key));
+      }
+      const refundsAfterReplays = refundTxs(plannedId(key)).length;
+      const retry = await genReq(key);
+      const submitAfterRetry = wsCalls.submit;
+      // orphan reservation with NO Generation (crash right after reservation) is also refunded by the sweeper
+      const keyO = 'w1_t19o';
+      const balO0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_reserve_before_mark') });
+      await genReq(keyO);
+      fresh();
+      advanceClock(11 * MIN);
+      await getCreations();
+      assert(
+        crashed.status === 500 &&
+          noRefundBeforeGrace &&
+          afterSweep.refunds === 1 &&
+          afterSweep.bal === bal0 &&
+          afterSweep.lk?.phase === 'FAILED_REFUNDED' &&
+          afterSweep.g?.status === 'failed' &&
+          afterSweep.g?.refundStatus === 'refunded' &&
+          refundsAfterReplays === 1 &&
+          retry.status === 200 &&
+          retry.body?.generation?.id === plannedId(key, 2) &&
+          reserveTxs(plannedId(key, 2)).length === 1 &&
+          refundTxs(plannedId(keyO)).length === 1 &&
+          (await lockOf(keyO))?.phase === 'FAILED_REFUNDED' &&
+          (await custABalance()) === balO0 &&
+          submitAfterRetry === 1,
+        `W1-19 O3 lazy sweeper: no refund before 10-min grace; after grace exactly 1 deterministic refund (replays=${refundsAfterReplays}); retry = attempt 2 charged once; orphan reservation without Generation also refunded once`,
+        `crash=${crashed.status} nobefore=${noRefundBeforeGrace} refunds=${afterSweep.refunds} bal=${afterSweep.bal}/${bal0} phase=${afterSweep.lk?.phase} gen=${afterSweep.g?.status}/${afterSweep.g?.refundStatus} retry=${retry.status}/${retry.body?.generation?.id === plannedId(key, 2)} resv2=${reserveTxs(plannedId(key, 2)).length} orphanRefunds=${refundTxs(plannedId(keyO)).length} orphanPhase=${(await lockOf(keyO))?.phase} submit=${wsCalls.submit}`
+      );
+    }
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files
     if (prevAvatarEnabled === undefined) delete process.env.AI_AVATAR_ENABLED;

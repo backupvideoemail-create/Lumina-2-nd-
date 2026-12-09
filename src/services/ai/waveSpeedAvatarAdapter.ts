@@ -199,7 +199,8 @@ export type SubmissionUnknownReason =
   | 'TIMEOUT'
   | 'HTTP_5XX'
   | 'MISSING_PREDICTION_ID'
-  | 'UNREADABLE_RESPONSE';
+  | 'UNREADABLE_RESPONSE'
+  | 'DISPATCH_GUARD_BLOCKED';
 
 export type SubmitRejectCode =
   | 'MISSING_API_KEY'
@@ -253,6 +254,26 @@ async function submitPrediction(
     return { status: 'REJECTED', model, code: 'MISSING_API_KEY', message: 'WAVESPEED_API_KEY is not configured on the server.' };
   }
   const secrets = [apiKey];
+
+  // Window 1: last-instant dispatch-ownership guard. A blocked guard means NO request was sent.
+  if (deps.preSendGuard) {
+    let allowed = false;
+    try {
+      allowed = (await deps.preSendGuard()) === true;
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
+      return {
+        status: 'SUBMISSION_UNKNOWN',
+        model,
+        reason: 'DISPATCH_GUARD_BLOCKED',
+        requiresReconciliation: true,
+        doNotAutoRetry: true,
+        message: 'Dispatch ownership guard blocked the provider request. No request was sent by this process.'
+      };
+    }
+  }
 
   // The single POST. No loop, no retry, no fallback endpoint.
   const outcome = await fetchWithTimeout(

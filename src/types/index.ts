@@ -376,7 +376,20 @@ export interface Generation {
   providerLastPolledAt?: string;
   providerStatus?: string;
   idempotencyKey?: string;
-  submissionState?: 'NONE' | 'DISPATCHING' | 'SUBMITTED' | 'SUBMISSION_UNKNOWN' | 'RECONCILED_FAILED';
+  submissionState?:
+    | 'NONE'
+    | 'RESERVED_NOT_DISPATCHED'
+    | 'DISPATCHING'
+    | 'SUBMITTED'
+    | 'SUBMISSION_UNKNOWN'
+    | 'RECONCILED_FAILED';
+  /** AI Avatar attempt number (Window 1). Absent on legacy generations. */
+  idempotencyAttempt?: number;
+  /** Set after an Admin risk-accepted refund: any later provider result for this job is quarantined. */
+  lateDispatchGuard?: boolean;
+  adminRiskRefund?: AiAvatarAdminRiskRefundAudit;
+  /** Set when a provider task was detected for an already-refunded/terminal attempt (never delivered). */
+  orphanProviderJob?: { detectedAt: string; providerRequestId?: string; source: string };
   pollLeaseUntil?: string;
   pollLeaseOwner?: string;
   refundStatus?: 'none' | 'refund_pending' | 'refunded';
@@ -872,6 +885,22 @@ export interface AiAvatarDemoResult {
   errorMessage?: string;
 }
 
+/**
+ * Per-attempt phase of an AI Avatar generation (Window 1 design v2).
+ * DISPATCH_AUTHORIZED and SUBMISSION_UNKNOWN are AMBIGUOUS: they must NEVER be refunded automatically.
+ */
+export type AiAvatarAttemptPhase =
+  | 'CLAIMED'
+  | 'RESERVED'
+  | 'GENERATION_BOUND'
+  | 'DISPATCH_AUTHORIZED'
+  | 'SUBMITTED'
+  | 'SUBMISSION_UNKNOWN'
+  | 'REFUND_INTENT'
+  | 'FAILED_REFUNDED';
+
+export type AiAvatarRefundIntentKind = 'PRE_DISPATCH_AUTO' | 'ADMIN_RISK_ACCEPTED' | 'PROVIDER_DEFINITIVE_FAILURE';
+
 export interface AiAvatarIdempotencyLock {
   id: string;
   userId: string;
@@ -885,6 +914,33 @@ export interface AiAvatarIdempotencyLock {
   lastError?: string;
   failureHttpStatus?: number;
   failureCode?: string;
+  /** Charge identity. Increments only after FAILED_REFUNDED. Absent on legacy locks (= attempt 1, random ids). */
+  attempt?: number;
+  /** Deterministic per-attempt Generation id; also the reservation and refund reference. */
+  plannedGenerationId?: string;
+  /** Fencing counter: +1 on every claim/takeover. */
+  leaderEpoch?: number;
+  phase?: AiAvatarAttemptPhase;
+  leaseStartedAt?: string;
+  generationBoundAt?: string;
+  reservedCredits?: number;
+  dispatchEpoch?: number;
+  dispatchAuthorizedAt?: string;
+  dispatchDeadlineAt?: string;
+  dispatchInstanceId?: string;
+  refundIntentAt?: string;
+  refundIntentKind?: AiAvatarRefundIntentKind;
+  refundedAt?: string;
+}
+
+export interface AiAvatarAdminRiskRefundAudit {
+  adminId: string;
+  reason: string;
+  riskAcceptedLateProviderTask: true;
+  acceptedAt: string;
+  evidence: Record<string, unknown>;
+  dispatchQuietUntil: string;
+  holdMs: number;
 }
 
 

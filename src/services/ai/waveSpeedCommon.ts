@@ -22,6 +22,12 @@ export interface WaveSpeedDeps {
   fetchImpl?: FetchLike;
   /** Per-request timeout in ms. */
   timeoutMs?: number;
+  /**
+   * Window 1: evaluated IMMEDIATELY before the single submit POST. Returning false (or throwing) blocks the
+   * POST: nothing is sent and the adapter reports SUBMISSION_UNKNOWN (conservative; never an auto-refund).
+   * Submit only. Poll / quote / upload calls never use it.
+   */
+  preSendGuard?: () => Promise<boolean> | boolean;
 }
 
 export function resolveApiKey(deps: WaveSpeedDeps): string | null {
