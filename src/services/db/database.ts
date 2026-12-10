@@ -48,7 +48,7 @@ import type {
   AiAvatarAdminRiskRefundAudit
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
-import { getFirestore as getAdminFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore as getAdminFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../../firebase-applet-config.json';
 import { SEED_TEMPLATES } from '../../data/templatesData.ts';
@@ -696,10 +696,23 @@ export class InMemoryFirestoreMock {
       }
     });
 
-    const buildQuery = (filters: Array<{ field: string; op: string; val: any }>, sortField?: string, sortDir: 'asc' | 'desc' = 'asc', limitNum?: number): any => ({
-      where: (f: string, op: string, v: any) => buildQuery([...filters, { field: f, op, val: v }], sortField, sortDir, limitNum),
-      orderBy: (f: string, dir: 'asc' | 'desc' = 'asc') => buildQuery(filters, f, dir, limitNum),
-      limit: (n: number) => buildQuery(filters, sortField, sortDir, n),
+    // `more` = additional orderBy keys after the first (Firestore allows several); `cursor` = startAfter() values,
+    // aligned with [first order key, ...more]. A FieldPath.documentId() key is represented as '__name__' (doc id).
+    const buildQuery = (
+      filters: Array<{ field: string; op: string; val: any }>,
+      sortField?: string,
+      sortDir: 'asc' | 'desc' = 'asc',
+      limitNum?: number,
+      more: Array<{ field: string; dir: 'asc' | 'desc' }> = [],
+      cursor?: any[]
+    ): any => ({
+      where: (f: string, op: string, v: any) => buildQuery([...filters, { field: f, op, val: v }], sortField, sortDir, limitNum, more, cursor),
+      orderBy: (f: any, dir: 'asc' | 'desc' = 'asc') =>
+        sortField === undefined
+          ? buildQuery(filters, String(f), dir, limitNum, more, cursor)
+          : buildQuery(filters, sortField, sortDir, limitNum, [...more, { field: String(f), dir }], cursor),
+      startAfter: (...vals: any[]) => buildQuery(filters, sortField, sortDir, limitNum, more, vals),
+      limit: (n: number) => buildQuery(filters, sortField, sortDir, n, more, cursor),
       offset: (skip: number) => ({
         limit: (n: number) => ({
           get: async () => {
@@ -733,7 +746,28 @@ export class InMemoryFirestoreMock {
             return fieldVal === filter.val;
           });
         }
-        if (sortField) {
+        if (more.length > 0 || cursor !== undefined) {
+          // Firestore-faithful path: multi-key ordering (code-unit comparison) + startAfter keyset positioning.
+          const keys = [{ field: sortField as string, dir: sortDir }, ...more];
+          const valOf = (d: any, field: string) => (field === '__name__' ? d.id : d.data()[field] ?? '');
+          const cmp = (x: any, y: any) => (x < y ? -1 : x > y ? 1 : 0);
+          matching.sort((a, b) => {
+            for (const k of keys) {
+              const c = cmp(valOf(a, k.field), valOf(b, k.field));
+              if (c !== 0) return k.dir === 'desc' ? -c : c;
+            }
+            return 0;
+          });
+          if (cursor !== undefined) {
+            matching = matching.filter((d) => {
+              for (let i = 0; i < keys.length && i < cursor.length; i++) {
+                const c = cmp(valOf(d, keys[i].field), cursor[i]);
+                if (c !== 0) return keys[i].dir === 'desc' ? c < 0 : c > 0; // strictly after the cursor position
+              }
+              return false; // equal on every key == the cursor document itself
+            });
+          }
+        } else if (sortField) {
           matching.sort((a, b) => {
             const av = a.data()[sortField] ?? '';
             const bv = b.data()[sortField] ?? '';
@@ -8123,9 +8157,10 @@ export class ProductionDatabase {
 
   /**
    * READ-ONLY (O4). Avatar debits older than minAgeMs that have no matching Generation document.
-   * Oldest-first, cursor-paginated and bounded: each call scans at most `maxPages` pages of `pageSize`
-   * transactions (single-field createdAt range + orderBy, no composite index) and returns `nextCursor`
-   * until the window is exhausted, so no eligible old debit is silently skipped.
+   * Oldest-first, genuinely cursor-paginated and bounded: each call scans at most `maxPages` pages of `pageSize`
+   * transactions using Firestore keyset pagination (`where createdAt >= since`, `orderBy createdAt`, `orderBy documentId`,
+   * `startAfter(createdAt, docId)`, `limit(pageSize)`), so identical timestamps can neither hide nor repeat a document.
+   * Returns `nextCursor` until the window is exhausted. No over-fetch window and no in-memory filtering of a limited result.
    */
   public async listAvatarDebitsWithoutGeneration(p: {
     sinceIso: string;
@@ -8152,23 +8187,33 @@ export class ProductionDatabase {
       } catch {}
     }
     const fsDb = this.firestoreDb;
-    const fetchPage = async (from: { c: string; i: string } | null): Promise<CreditTransaction[]> => {
-      const startIso = from ? from.c : p.sinceIso;
-      let rows: CreditTransaction[] = [];
+    // Genuine Firestore keyset pagination: deterministic order (createdAt, document ID) + startAfter(createdAt, docId).
+    // No over-fetch and no in-memory re-filtering of a limited result: every page is exactly the next `pageSize`
+    // documents after the cursor, so identical timestamps can never hide or repeat a document.
+    const fetchPage = async (from: { c: string; i: string } | null): Promise<Array<{ tx: CreditTransaction; docId: string }>> => {
       if (fsDb) {
-        const snap = await fsDb
+        let q = fsDb
           .collection('transactions')
-          .where('createdAt', '>=', startIso)
+          .where('createdAt', '>=', p.sinceIso)
           .orderBy('createdAt', 'asc')
-          .limit(pageSize + (from ? 50 : 0))
-          .get();
-        snap.forEach((d: any) => rows.push(d.data() as CreditTransaction));
-      } else {
-        rows = (this.db.transactions || []).filter((t) => t.createdAt >= startIso);
+          .orderBy(FieldPath.documentId(), 'asc');
+        if (from) q = q.startAfter(from.c, from.i);
+        const snap = await q.limit(pageSize).get();
+        const out: Array<{ tx: CreditTransaction; docId: string }> = [];
+        snap.forEach((d: any) => out.push({ tx: d.data() as CreditTransaction, docId: String(d.id) }));
+        return out;
       }
-      rows.sort((a, b) => (a.createdAt === b.createdAt ? String(a.id).localeCompare(String(b.id)) : a.createdAt < b.createdAt ? -1 : 1));
-      if (from) rows = rows.filter((t) => t.createdAt > from.c || (t.createdAt === from.c && String(t.id) > from.i));
-      return rows.slice(0, pageSize);
+      // Local-file fallback (no Firestore): same (createdAt, id) keyset order over the in-process array.
+      const all = (this.db.transactions || [])
+        .filter((t) => t.createdAt >= p.sinceIso)
+        .map((t) => ({ tx: t, docId: String(t.id) }))
+        .sort((a, b) =>
+          a.tx.createdAt === b.tx.createdAt ? (a.docId < b.docId ? -1 : a.docId > b.docId ? 1 : 0) : a.tx.createdAt < b.tx.createdAt ? -1 : 1
+        );
+      const after = from
+        ? all.filter((r) => r.tx.createdAt > from.c || (r.tx.createdAt === from.c && r.docId > from.i))
+        : all;
+      return after.slice(0, pageSize);
     };
 
     const items: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }> = [];
@@ -8182,9 +8227,9 @@ export class ProductionDatabase {
         exhausted = true;
         break;
       }
-      for (const tx of rows) {
+      for (const { tx, docId } of rows) {
         scanned++;
-        lastSeen = { c: tx.createdAt, i: String(tx.id) };
+        lastSeen = { c: tx.createdAt, i: docId };
         const eligible =
           tx.type === 'generation' &&
           tx.amount < 0 &&

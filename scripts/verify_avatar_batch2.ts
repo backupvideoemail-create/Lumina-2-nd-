@@ -2593,6 +2593,73 @@ async function runSuite() {
       );
     }
 
+    // ---- W1-25b O4 monitor: genuine startAfter(createdAt, docId) keyset pagination over >300 IDENTICAL timestamps ----
+    {
+      fresh();
+      const T0 = new Date(ProductionDatabase.nowMs() - 3 * 86_400_000).toISOString();
+      const pad = (n: number) => String(n).padStart(3, '0');
+      const txCol = fsMock.collection('transactions');
+      const genCol = fsMock.collection('generations');
+      const ORPH = 130;
+      const orphanRefs = new Set<string>();
+      const base = { userId: custA.user.id, createdAt: T0 };
+      for (let i = 0; i < ORPH; i++) {
+        const ref = `gen_av_ts_${pad(i)}_a1`;
+        orphanRefs.add(ref);
+        // ids interleave lexicographically: ...a (orphan avatar debit), ...b (non-avatar), ...c (avatar debit WITH a Generation)
+        await txCol.doc(`tx_ts_${pad(i)}a`).set({ ...base, id: `tx_ts_${pad(i)}a`, amount: -12, type: 'generation', description: 'orphan', referenceId: ref });
+        await txCol.doc(`tx_ts_${pad(i)}b`).set({ ...base, id: `tx_ts_${pad(i)}b`, amount: -1, type: 'generation', description: 'noise', referenceId: `noise_ts_${pad(i)}` });
+        if (i % 13 === 0) {
+          const hg = `gen_av_ts_hasgen_${pad(i)}_a1`;
+          await genCol.doc(hg).set(mkGen(hg, `k_ts_${i}`));
+          await txCol.doc(`tx_ts_${pad(i)}c`).set({ ...base, id: `tx_ts_${pad(i)}c`, amount: -12, type: 'generation', description: 'has generation', referenceId: hg });
+        }
+        if (i % 6 === 0) {
+          await txCol.doc(`tx_ts_${pad(i)}d`).set({ ...base, id: `tx_ts_${pad(i)}d`, amount: 12, type: 'refund', description: 'refund not a debit', referenceId: `gen_av_ts_refund_${pad(i)}` });
+        }
+      }
+      const totalSameTs = (await txCol.where('createdAt', '==', T0).get()).size;
+      const countAll = async () => (await fsMock.collection('transactions').get()).size;
+      const before = JSON.stringify({ n: await countAll(), bal: await custABalance(), gens: (await genCol.get()).size });
+      const since = new Date(ProductionDatabase.nowMs() - 400 * 86_400_000).toISOString();
+      const collect = async (opts: { limit: number; pageSize: number; maxPages: number }) => {
+        const refs: string[] = [];
+        let cursor: string | undefined;
+        let calls = 0;
+        let exhausted = false;
+        let maxScanned = 0;
+        while (calls < 2000) {
+          const r = await testDb.listAvatarDebitsWithoutGeneration({ sinceIso: since, minAgeMs: 0, cursor, ...opts });
+          calls++;
+          maxScanned = Math.max(maxScanned, r.scanned);
+          refs.push(...r.items.map((i) => String(i.transaction.referenceId)).filter((x) => x.startsWith('gen_av_ts_')));
+          if (r.exhausted) {
+            exhausted = true;
+            break;
+          }
+          if (!r.nextCursor) break;
+          cursor = r.nextCursor;
+        }
+        return { refs, calls, exhausted, maxScanned };
+      };
+      const small = await collect({ limit: 7, pageSize: 10, maxPages: 1 }); // pages split inside the same timestamp, mid-page limit stops
+      const big = await collect({ limit: 200, pageSize: 25, maxPages: 3 }); // multi-page per call
+      const sameSet = (r: string[]) => r.length === ORPH && new Set(r).size === ORPH && r.every((x) => orphanRefs.has(x));
+      const after = JSON.stringify({ n: await countAll(), bal: await custABalance(), gens: (await genCol.get()).size });
+      assert(
+        totalSameTs > 250 && // far beyond the old "pageSize + 50" window (requirement: more than 50)
+          sameSet(small.refs) &&
+          sameSet(big.refs) &&
+          small.exhausted &&
+          big.exhausted &&
+          small.calls > 10 &&
+          small.maxScanned <= 10 &&
+          big.maxScanned <= 75 &&
+          before === after,
+        `W1-25b O4 startAfter(createdAt, docId) over ${totalSameTs} identical-timestamp txs (interleaved non-avatar, has-Generation and refund rows): small pages found ${new Set(small.refs).size}/${ORPH} in ${small.calls} calls (dups=${small.refs.length - new Set(small.refs).size}, exhausted=${small.exhausted}, maxScanned=${small.maxScanned}); multi-page found ${new Set(big.refs).size}/${ORPH} (exhausted=${big.exhausted}, maxScanned=${big.maxScanned}); read-only unchanged=${before === after}`
+      );
+    }
+
     // ---- W1-26 (finding 7) CI wiring is explicit (static check; real CI proof = the workflow run on the PR head) ----
     {
       const fs = await import('node:fs');
