@@ -135,6 +135,7 @@ import {
   resolveValidatedCustomOptionsForGeneration
 } from './src/services/validation/customOptionsHelper.ts';
 import { getKolkataDateKey } from './src/services/db/database.ts';
+import { normalizeFaceSwapCategoriesList } from './src/utils/templateCatalogFilter.ts';
 import type {
   Template,
   TemplateInputType,
@@ -7446,6 +7447,21 @@ app.get('/api/admin/faceswap/categories', requireAdmin, async (_req, res) => {
 app.post('/api/admin/faceswap/categories', requireAdmin, async (req, res) => {
   try {
     const adminUser = (req as any).user as UserProfile | undefined;
+    if (req.body?.action === 'reorder' || Array.isArray(req.body?.orderedCategories)) {
+      const ordered = req.body?.orderedCategories;
+      if (!Array.isArray(ordered) || ordered.length === 0) {
+        return res.status(400).json({
+          error: 'orderedCategories must be a non-empty array of category names.',
+          code: 'INVALID_CATEGORY_ORDER'
+        });
+      }
+      const savedOrder = await prodDb.reorderFaceSwapCategories(
+        ordered,
+        adminUser?.email || 'authorized_admin'
+      );
+      return res.json({ success: true, ...savedOrder });
+    }
+
     const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
     const cleaned = rawName.replace(/\s+/g, ' ').trim();
     if (cleaned.length < 2 || cleaned.length > 48) {
@@ -7463,7 +7479,30 @@ app.post('/api/admin/faceswap/categories', requireAdmin, async (req, res) => {
     if (err instanceof AuthoritativeDatabaseError) {
       return res.status(503).json({ error: err.message, code: err.code });
     }
-    return res.status(400).json({ error: err?.message || 'Failed to add custom FaceSwap category' });
+    return res.status(400).json({ error: err?.message || 'Failed to save FaceSwap category changes' });
+  }
+});
+
+app.put('/api/admin/faceswap/categories', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const ordered = req.body?.orderedCategories ?? req.body?.categories;
+    if (!Array.isArray(ordered) || ordered.length === 0) {
+      return res.status(400).json({
+        error: 'orderedCategories must be a non-empty array of category names.',
+        code: 'INVALID_CATEGORY_ORDER'
+      });
+    }
+    const savedOrder = await prodDb.reorderFaceSwapCategories(
+      ordered,
+      adminUser?.email || 'authorized_admin'
+    );
+    return res.json({ success: true, ...savedOrder });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(400).json({ error: err?.message || 'Failed to reorder FaceSwap categories' });
   }
 });
 
@@ -7482,7 +7521,8 @@ app.get('/api/faceswap/scenes', async (req, res) => {
   const scenes = includeAll
     ? rawScenes
     : rawScenes.filter((s) => validateFaceSwapSceneReadiness(s).ready);
-  res.json({ success: true, scenes });
+  const categoriesResult = prodDb.getFaceSwapCategories();
+  res.json({ success: true, scenes, categories: categoriesResult.categories });
 });
 
 app.get('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
@@ -7583,6 +7623,11 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
         ? Number(req.body.creditCost)
         : (sceneAutoRec?.indicativeCredits ?? 45);
 
+    const resolvedCategories = normalizeFaceSwapCategoriesList(
+      req.body.categories,
+      typeof category === 'string' && category.trim() ? category.trim() : 'Viral & Trending'
+    );
+
     const scene = await prodDb.createFaceSwapScene({
       id: `fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       title: title.trim(),
@@ -7593,7 +7638,8 @@ app.post('/api/admin/faceswap/scenes', requireAdmin, async (req, res) => {
       creditCost: resolvedSceneCredits,
       durationSeconds: sceneDuration,
       aspectRatio: aspectRatio as any,
-      category: (category || 'Viral & Trending').trim(),
+      category: resolvedCategories[0],
+      categories: resolvedCategories,
       tags: Array.isArray(tags) ? tags : String(tags).split(',').map(t => t.trim()).filter(Boolean),
       masterRecipePrompt: req.body.masterRecipePrompt ? String(req.body.masterRecipePrompt).trim() : undefined,
       coverSource: ['auto', 'original', 'after'].includes(coverSource) ? (coverSource as any) : 'auto',
@@ -7712,7 +7758,16 @@ app.put('/api/admin/faceswap/scenes/:id', requireAdmin, async (req, res) => {
     if (req.body.creditCost !== undefined) updates.creditCost = Number(req.body.creditCost) || 45;
     if (req.body.durationSeconds !== undefined) updates.durationSeconds = Number(req.body.durationSeconds) || 7;
     if (req.body.aspectRatio !== undefined) updates.aspectRatio = req.body.aspectRatio;
-    if (req.body.category !== undefined) updates.category = String(req.body.category).trim();
+    if (req.body.categories !== undefined) {
+      const resolvedCategories = normalizeFaceSwapCategoriesList(
+        req.body.categories,
+        req.body.category !== undefined ? String(req.body.category) : existing.category
+      );
+      updates.categories = resolvedCategories;
+      updates.category = resolvedCategories[0];
+    } else if (req.body.category !== undefined) {
+      updates.category = String(req.body.category).trim() || 'Viral & Trending';
+    }
     if (req.body.tags !== undefined) {
       updates.tags = Array.isArray(req.body.tags)
         ? req.body.tags

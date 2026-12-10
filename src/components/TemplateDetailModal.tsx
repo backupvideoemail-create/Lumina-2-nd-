@@ -2642,46 +2642,56 @@ export const TemplateDetailModal: React.FC = () => {
                 return (
                   <div
                     key={rel.id}
+                    tabIndex={0}
                     onClick={() => setSelectedTemplate(rel)}
-                    className={`w-28 sm:w-32 shrink-0 rounded-2xl overflow-hidden ${NEON_VIOLET_CARD_SURFACE} p-1 cursor-pointer transition-all active:scale-95 group`}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedTemplate(rel);
+                      }
+                    }}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="group w-28 sm:w-32 shrink-0 rounded-2xl p-[1.5px] luxury-irid-thin luxury-surface-card shadow-[0_12px_28px_-10px_rgba(0,0,0,0.85)] hover:shadow-[0_16px_34px_-8px_rgba(0,0,0,0.95),0_0_16px_rgba(212,175,55,0.28)] cursor-pointer transition-all active:scale-95 focus:outline-none select-none protected-media"
                   >
-                    <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-[#0a0612]">
-                      {relStillPoster ? (
-                        <img
-                          src={relStillPoster}
-                          alt={rel.title}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                        />
-                      ) : relIsVideo && relVideoUrl ? (
-                        <video
-                          src={relVideoUrl}
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                        />
-                      ) : (
-                        <img
-                          src={rel.cover}
-                          alt={rel.title}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                        />
-                      )}
-                      {relIsVideo && (
-                        <div className="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/80 border border-pink-400/50 text-[8px] font-extrabold text-pink-200 flex items-center gap-0.5 pointer-events-none">
-                          <VideoIcon className="w-2.5 h-2.5 text-pink-300" />
-                          <span>Video</span>
+                    <div className="w-full h-full rounded-[14.5px] overflow-hidden bg-[#12151D] p-1">
+                      <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-[#0a0612]">
+                        {relStillPoster ? (
+                          <img
+                            src={relStillPoster}
+                            alt={rel.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        ) : relIsVideo && relVideoUrl ? (
+                          <video
+                            src={relVideoUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        ) : (
+                          <img
+                            src={rel.cover}
+                            alt={rel.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        )}
+                        {relIsVideo && (
+                          <div className="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/80 border border-pink-400/50 text-[8px] font-extrabold text-pink-200 flex items-center gap-0.5 pointer-events-none">
+                            <VideoIcon className="w-2.5 h-2.5 text-pink-300" />
+                            <span>Video</span>
+                          </div>
+                        )}
+                        <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/85 text-[8px] font-bold text-amber-300">
+                          {rel.creditCost} ✦
                         </div>
-                      )}
-                      <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/85 text-[8px] font-bold text-amber-300">
-                        {rel.creditCost} ✦
                       </div>
+                      <h4 className="text-[10px] font-bold text-white truncate mt-1 px-0.5">
+                        {rel.title}
+                      </h4>
                     </div>
-                    <h4 className="text-[10px] font-bold text-white truncate mt-1 px-0.5">
-                      {rel.title}
-                    </h4>
                   </div>
                 );
               })}

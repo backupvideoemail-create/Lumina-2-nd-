@@ -196,6 +196,7 @@ interface AppContextType {
 
   // Face Swap Video
   faceSwapScenes: FaceSwapScene[];
+  faceSwapCategories: string[];
   setFaceSwapScenes: React.Dispatch<React.SetStateAction<FaceSwapScene[]>>;
   refreshFaceSwapScenes: () => Promise<void>;
   selectedFaceSwapScene: FaceSwapScene | null;
@@ -620,6 +621,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Face Swap Video state
   const [faceSwapScenes, setFaceSwapScenes] = useState<FaceSwapScene[]>(SEED_FACE_SWAP_SCENES);
+  const [faceSwapCategories, setFaceSwapCategories] = useState<string[]>([]);
   const [selectedFaceSwapScene, setSelectedFaceSwapScene] = useState<FaceSwapScene | null>(null);
   const [faceSwapModalOpen, setFaceSwapModalOpen] = useState(false);
   const [faceSwapInitialMode, setFaceSwapInitialMode] = useState<FaceSwapEntryMode>('upload');
@@ -901,8 +903,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         res = await fetch('/api/faceswap/scenes');
         parsed = await safeParseJsonResponse<any>(res);
       }
-      if (parsed.ok && parsed.data?.scenes && Array.isArray(parsed.data.scenes) && parsed.data.scenes.length > 0) {
-        setFaceSwapScenes(parsed.data.scenes);
+      if (parsed.ok && parsed.data) {
+        if (Array.isArray(parsed.data.categories)) {
+          setFaceSwapCategories(
+            parsed.data.categories.filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+          );
+        }
+        if (parsed.data.scenes && Array.isArray(parsed.data.scenes) && parsed.data.scenes.length > 0) {
+          setFaceSwapScenes(parsed.data.scenes);
+        }
       }
     } catch (err) {
       console.warn('[AppContext] Could not fetch face swap scenes:', err);
@@ -2412,6 +2421,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAvatarPreviewDemoMode,
         openAvatarStudio,
         faceSwapScenes,
+        faceSwapCategories,
         setFaceSwapScenes,
         refreshFaceSwapScenes: fetchFaceSwapScenes,
         selectedFaceSwapScene,

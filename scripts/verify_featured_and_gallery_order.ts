@@ -15,13 +15,17 @@ import {
 } from '../src/components/FaceSwapFeaturedCard.tsx';
 import {
   buildDiscoverableCatalog,
+  getFaceSwapSceneCategories,
+  groupPublishedFaceSwapScenesByCategory,
   isVideoTemplateItem,
+  mergeFaceSwapCategoryOrder,
+  normalizeFaceSwapCategoriesList,
   selectRelatedTemplates,
   sortTemplatesForCatalogDisplay
 } from '../src/utils/templateCatalogFilter.ts';
 import type { FaceSwapScene, Template } from '../src/types/index.ts';
 
-function run() {
+async function run() {
   // =========================================================================
   // PART 1 — Featured FaceSwap Card Helpers & Interaction Rules
   // =========================================================================
@@ -326,7 +330,6 @@ function run() {
     'src/views/ProfileView.tsx',
     'src/views/HomeView.tsx',
     'src/views/TemplatesView.tsx',
-    'src/components/FaceSwapSceneGallery.tsx',
     'src/views/CreationsView.tsx'
   ];
   for (const relPath of neonFilesMustHaveCardOrPanel) {
@@ -334,11 +337,50 @@ function run() {
     assert.ok(content.includes('NEON_VIOLET_'), `${relPath} uses shared NEON_VIOLET_* surface tokens`);
   }
 
-  // Verify protected gold CTAs & Suite 51 tokens remain untouched
+  // Verify protected gold CTAs, Gold Outer Template Card rings & Suite 51 tokens remain intact
   const tplCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TemplateCard.tsx'), 'utf8');
   assert.ok(
     tplCardSrc.includes('luxury-surface-card') && tplCardSrc.includes('luxury-irid-thin') && !tplCardSrc.includes('NEON_VIOLET_'),
-    'TemplateCard.tsx preserved untouched'
+    'TemplateCard.tsx preserved untouched with gold outer ring'
+  );
+  assert.ok(
+    gallerySrc.includes('luxury-irid-thin') &&
+      gallerySrc.includes('luxury-surface-card') &&
+      gallerySrc.includes('luxury-irid-thin-selected') &&
+      gallerySrc.includes('faceswap-card-selected-glow') &&
+      !gallerySrc.includes('NEON_VIOLET_'),
+    'FaceSwapSceneGallery.tsx restored Gold Outer Ring & 3D look with zero NEON_VIOLET_* outer borders'
+  );
+  assert.ok(
+    tplDetailSrc.includes('luxury-irid-thin luxury-surface-card') &&
+      tplDetailSrc.includes('p-[1.5px] luxury-irid-thin luxury-surface-card') &&
+      tplDetailSrc.includes('rounded-[14.5px] overflow-hidden bg-[#12151D]'),
+    'TemplateDetailModal.tsx related template mini-cards restore Gold Outer Ring with 1.5px chassis'
+  );
+  const indexCssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  const surfaceIdx = indexCssSrc.indexOf('.luxury-surface-card {');
+  const iridIdx = indexCssSrc.indexOf('.luxury-irid-thin {');
+  assert.ok(
+    surfaceIdx > 0 && iridIdx > surfaceIdx,
+    'src/index.css declares .luxury-surface-card BEFORE .luxury-irid-thin so combined cards keep 1.5px golden outline and spin'
+  );
+  assert.ok(
+    indexCssSrc.includes('.luxury-irid-thin:hover,\n.luxury-irid-thin:active,\n.luxury-irid-thin:focus-within') &&
+      indexCssSrc.includes('.luxury-irid-thin-selected.faceswap-card-selected-glow'),
+    'src/index.css preserves active/focus-within light spin & selected card spin'
+  );
+  assert.ok(
+    gallerySrc.includes('p-[1.5px]') &&
+      gallerySrc.includes('rounded-[22.5px] overflow-hidden bg-[#12151D]') &&
+      gallerySrc.includes('tabIndex={0}'),
+    'FaceSwapSceneGallery.tsx matches Photo TemplateCard two-layer 1.5px golden outline & press/hold spin'
+  );
+  const featuredCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/FaceSwapFeaturedCard.tsx'), 'utf8');
+  assert.ok(
+    featuredCardSrc.includes('p-[1.5px] luxury-irid-thin') &&
+      featuredCardSrc.includes('rounded-[18.5px] overflow-hidden bg-[#12151D]') &&
+      featuredCardSrc.includes('tabIndex={0}'),
+    'FaceSwapFeaturedCard.tsx uses two-layer 1.5px golden outline & press/hold spin chassis'
   );
   const faceSwapModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/FaceSwapModal.tsx'), 'utf8');
   assert.ok(
@@ -348,7 +390,306 @@ function run() {
   const topUpSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TopUpModal.tsx'), 'utf8');
   assert.ok(topUpSrc.includes('gold-button'), 'TopUpModal preserves gold-button CTA');
 
-  console.log('ALL PART 1, 2, 3, 4, AND 5 VERIFICATION CHECKS PASSED.');
+  // =========================================================================
+  // PART 6 — FaceSwap Multi-Category Rows, Admin Row Ordering & Legacy Compat
+  // =========================================================================
+  const legacySingleCatScene: FaceSwapScene = {
+    id: 'fsv_legacy_single',
+    title: 'Legacy Dance Video',
+    description: 'Legacy scene without categories[]',
+    sourceVideoPreview: '/api/media/legacy_dance.mp4',
+    resultVideoPreview: '/api/media/legacy_dance_out.mp4',
+    creditCost: 45,
+    durationSeconds: 7,
+    aspectRatio: '9:16',
+    category: 'Dance & Viral',
+    tags: ['Dance'],
+    isActive: true,
+    status: 'published',
+    order: 2
+  };
+
+  const multiCatScene: FaceSwapScene = {
+    id: 'fsv_multi_cat',
+    title: 'Dual Category Scene',
+    description: 'Belongs to Trending and Cinematic',
+    sourceVideoPreview: '/api/media/dual_cat.mp4',
+    resultVideoPreview: '/api/media/dual_cat_out.mp4',
+    creditCost: 50,
+    durationSeconds: 8,
+    aspectRatio: '9:16',
+    category: 'Trending',
+    categories: ['Trending', 'Cinematic', 'trending'], // includes case-variant duplicate intentionally
+    tags: ['Trending', 'Cinematic'],
+    isActive: true,
+    status: 'published',
+    order: 0
+  };
+
+  const cinematicSecondScene: FaceSwapScene = {
+    id: 'fsv_cinema_second',
+    title: 'Cinematic Order 1',
+    description: 'Higher order number than fsv_multi_cat',
+    sourceVideoPreview: '/api/media/cinema_1.mp4',
+    creditCost: 45,
+    durationSeconds: 7,
+    aspectRatio: '9:16',
+    category: 'Cinematic',
+    categories: ['Cinematic'],
+    tags: ['Cinematic'],
+    isActive: true,
+    status: 'published',
+    order: 1
+  };
+
+  const draftExcludedScene: FaceSwapScene = {
+    id: 'fsv_draft_only',
+    title: 'Draft Luxury Scene',
+    description: 'Must stay hidden on Home',
+    sourceVideoPreview: '/api/media/draft_luxury.mp4',
+    creditCost: 45,
+    durationSeconds: 7,
+    aspectRatio: '9:16',
+    category: 'Luxury',
+    categories: ['Luxury'],
+    tags: [],
+    isActive: true,
+    status: 'draft',
+    order: 0
+  };
+
+  const inactiveExcludedScene: FaceSwapScene = {
+    id: 'fsv_inactive_only',
+    title: 'Inactive Couple Scene',
+    description: 'Must stay hidden on Home',
+    sourceVideoPreview: '/api/media/inactive_couple.mp4',
+    creditCost: 45,
+    durationSeconds: 7,
+    aspectRatio: '9:16',
+    category: 'Couple',
+    tags: [],
+    isActive: false,
+    status: 'published',
+    order: 0
+  };
+
+  // Backward-compatible helper resolution & deduplication
+  assert.deepEqual(getFaceSwapSceneCategories(legacySingleCatScene), ['Dance & Viral']);
+  assert.deepEqual(getFaceSwapSceneCategories(multiCatScene), ['Trending', 'Cinematic']);
+  assert.deepEqual(normalizeFaceSwapCategoriesList([' ', 'Couple', 'couple'], 'Trending'), ['Couple']);
+  assert.deepEqual(normalizeFaceSwapCategoriesList([' ', ''], 'Trending'), ['Trending']);
+
+  // Empty categories ('Luxury', 'Couple', 'Sci-Fi') produce ZERO rows; admin order dictates row order
+  const adminCategoryOrder1 = ['Luxury', 'Cinematic', 'Dance & Viral', 'Couple', 'Trending'];
+  const grouped1 = groupPublishedFaceSwapScenesByCategory(
+    [legacySingleCatScene, cinematicSecondScene, multiCatScene, draftExcludedScene, inactiveExcludedScene],
+    adminCategoryOrder1
+  );
+  assert.deepEqual(
+    grouped1.map((r) => r.category),
+    ['Cinematic', 'Dance & Viral', 'Trending'],
+    'Only non-empty categories render, strictly in Admin Category Order'
+  );
+  assert.deepEqual(
+    grouped1[0].scenes.map((s) => s.id),
+    ['fsv_multi_cat', 'fsv_cinema_second'],
+    'Per-row scene.order preserved (order 0 before order 1) with zero duplicates'
+  );
+  assert.deepEqual(
+    grouped1[1].scenes.map((s) => s.id),
+    ['fsv_legacy_single'],
+    'Legacy single-category scene renders cleanly in its category row'
+  );
+  assert.deepEqual(
+    grouped1[2].scenes.map((s) => s.id),
+    ['fsv_multi_cat'],
+    'Multi-category scene appears in all assigned non-empty rows'
+  );
+
+  // Changing Admin Category Row Order reorders rows WITHOUT altering scene.order inside rows
+  const adminCategoryOrder2 = ['Trending', 'Dance & Viral', 'Cinematic'];
+  const grouped2 = groupPublishedFaceSwapScenesByCategory(
+    [legacySingleCatScene, cinematicSecondScene, multiCatScene],
+    adminCategoryOrder2
+  );
+  assert.deepEqual(
+    grouped2.map((r) => r.category),
+    ['Trending', 'Dance & Viral', 'Cinematic']
+  );
+  assert.deepEqual(
+    grouped2[2].scenes.map((s) => s.id),
+    ['fsv_multi_cat', 'fsv_cinema_second'],
+    'Reordering category rows preserves independent per-row scene.order'
+  );
+
+  // Merge helper preserves configured order and appends new/unlisted categories
+  const mergedOrder = mergeFaceSwapCategoryOrder(['Cinematic', 'Trending'], [legacySingleCatScene]);
+  assert.deepEqual(mergedOrder, ['Cinematic', 'Trending', 'Dance & Viral']);
+
+  // Database & Firestore mock persistence check (reusing config/faceswap_categories, no new collection)
+  const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
+  const mockFs = new InMemoryFirestoreMock();
+  const testDb = new ProductionDatabase(undefined, { firestoreOverride: mockFs, persistToDisk: false });
+  await testDb.addCustomFaceSwapCategory('Festive Specials', 'ai.prime.studio.pro@gmail.com');
+  const beforeReorder = testDb.getFaceSwapCategories().categories;
+  assert.ok(beforeReorder.length > 2, 'Default FaceSwap categories loaded');
+
+  const reorderedResult = await testDb.reorderFaceSwapCategories(
+    ['High Fashion', 'Festive Specials', ...beforeReorder],
+    'ai.prime.studio.pro@gmail.com'
+  );
+  assert.equal(reorderedResult.categories[0], 'High Fashion');
+  assert.equal(reorderedResult.categories[1], 'Festive Specials');
+  assert.ok(reorderedResult.customCategories.includes('Festive Specials'), 'Custom categories preserved during reorder');
+
+  // Verify cold-start reload reads exact categoryOrder from config/faceswap_categories
+  const coldDb = new ProductionDatabase(undefined, { firestoreOverride: mockFs, persistToDisk: false });
+  const coldCats = await coldDb.getFaceSwapCategoriesAuthoritative();
+  assert.equal(coldCats.categories[0], 'High Fashion');
+  assert.equal(coldCats.categories[1], 'Festive Specials');
+
+  const createdMulti = await testDb.createFaceSwapScene({
+    id: 'fsv_test_db_multi',
+    title: 'DB Multi Cat Test',
+    description: 'DB persistence check',
+    sourceVideoPreview: '/api/media/db_multi.mp4',
+    creditCost: 45,
+    durationSeconds: 7,
+    aspectRatio: '9:16',
+    category: 'High Fashion',
+    categories: ['High Fashion', 'Viral & Trending'],
+    tags: ['Face Swap'],
+    isActive: true,
+    status: 'published',
+    order: 0
+  });
+  assert.equal(createdMulti.category, 'High Fashion');
+  assert.deepEqual(createdMulti.categories, ['High Fashion', 'Viral & Trending']);
+
+  // Gallery source contracts for multi-row autoplay & distinct coordinator keys
+  assert.ok(
+    gallerySrc.includes('groupPublishedFaceSwapScenesByCategory(faceSwapScenes, faceSwapCategories)') &&
+      gallerySrc.includes('`${row.category}::${scene.id}`') &&
+      gallerySrc.includes('data-faceswap-category={row.category}'),
+    'FaceSwapSceneGallery groups by category with unique per-row instance keys for video autoplay'
+  );
+
+  const tplMgrSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TemplateManagerModal.tsx'), 'utf8');
+  assert.ok(
+    tplMgrSrc.includes('handleToggleSceneCategory') &&
+      tplMgrSrc.includes('handleMoveFaceSwapCategory') &&
+      tplMgrSrc.includes('/api/admin/faceswap/categories'),
+    'TemplateManagerModal implements multi-select scene categories and Up/Down category ordering'
+  );
+
+  // HTTP Integration Check: PUT /api/admin/faceswap/categories + POST /api/admin/faceswap/scenes + GET /api/faceswap/scenes
+  process.env.DISABLE_AUTO_START_SERVER = 'true';
+  const httpMod = await import('node:http');
+  const { app: serverApp, __setServerTestDeps } = await import('../server.ts');
+  const adminUserHttp = {
+    id: 'usr_admin_cat_test',
+    name: 'Admin',
+    email: 'ai.prime.studio.pro@gmail.com',
+    role: 'admin' as const,
+    avatar: '',
+    onboarded: true,
+    generationCount: 0,
+    createdAt: new Date().toISOString()
+  };
+  const customerUserHttp = {
+    id: 'usr_cust_cat_test',
+    name: 'Customer',
+    email: 'customer.test@gmail.com',
+    role: 'user' as const,
+    avatar: '',
+    onboarded: true,
+    generationCount: 0,
+    createdAt: new Date().toISOString()
+  };
+  await testDb.saveUser(adminUserHttp);
+  await testDb.saveUser(customerUserHttp);
+  const httpDbProxy = new Proxy(testDb as any, {
+    get(target, prop) {
+      if (prop === 'getUserByTokenAsyncWithStatus') {
+        return async (tok: string) => {
+          if (tok === 'tok_admin_cat') return { status: 'found', user: adminUserHttp };
+          if (tok === 'tok_cust_cat') return { status: 'found', user: customerUserHttp };
+          return { status: 'not_found', user: null };
+        };
+      }
+      if (prop === 'getUserByToken') {
+        return (tok: string) => {
+          if (tok === 'tok_admin_cat') return adminUserHttp;
+          if (tok === 'tok_cust_cat') return customerUserHttp;
+          return null;
+        };
+      }
+      const val = target[prop];
+      return typeof val === 'function' ? val.bind(target) : val;
+    }
+  });
+  __setServerTestDeps({ db: httpDbProxy });
+  const srv = httpMod.createServer(serverApp);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = srv.address() as any;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Non-admin blocked from reordering categories
+    const custReorderRes = await fetch(`${baseUrl}/api/admin/faceswap/categories`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_cust_cat' },
+      body: JSON.stringify({ orderedCategories: ['Couples & Romance', 'High Fashion'] })
+    });
+    assert.equal(custReorderRes.status, 403, 'Non-admin blocked from PUT /api/admin/faceswap/categories');
+
+    // Admin reorders categories
+    const adminReorderRes = await fetch(`${baseUrl}/api/admin/faceswap/categories`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_admin_cat' },
+      body: JSON.stringify({ orderedCategories: ['Couples & Romance', 'High Fashion', 'Viral & Trending'] })
+    });
+    assert.equal(adminReorderRes.status, 200, 'Admin PUT /api/admin/faceswap/categories succeeds');
+    const adminReorderJson = await adminReorderRes.json();
+    assert.equal(adminReorderJson.categories[0], 'Couples & Romance');
+    assert.equal(adminReorderJson.categories[1], 'High Fashion');
+
+    // Admin creates multi-category scene via POST /api/admin/faceswap/scenes
+    const createSceneRes = await fetch(`${baseUrl}/api/admin/faceswap/scenes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_admin_cat' },
+      body: JSON.stringify({
+        title: 'HTTP Multi Category Scene',
+        description: 'Testing multi-category HTTP save',
+        sourceVideoPreview: 'https://cdn.example.com/public_scene.mp4',
+        categories: ['High Fashion', 'Couples & Romance'],
+        isActive: true,
+        status: 'published'
+      })
+    });
+    assert.equal(createSceneRes.status, 200, 'POST /api/admin/faceswap/scenes creates multi-category scene');
+    const createSceneJson = await createSceneRes.json();
+    assert.equal(createSceneJson.scene.category, 'High Fashion');
+    assert.deepEqual(createSceneJson.scene.categories, ['High Fashion', 'Couples & Romance']);
+
+    // Public GET /api/faceswap/scenes returns ordered categories alongside scenes
+    const publicRes = await fetch(`${baseUrl}/api/faceswap/scenes`);
+    assert.equal(publicRes.status, 200);
+    const publicJson = await publicRes.json();
+    assert.equal(publicJson.categories[0], 'Couples & Romance');
+    assert.equal(publicJson.categories[1], 'High Fashion');
+    const createdInPublic = publicJson.scenes.find((s: any) => s.id === createSceneJson.scene.id);
+    assert.ok(createdInPublic, 'Published multi-category scene returned by GET /api/faceswap/scenes');
+    assert.deepEqual(createdInPublic.categories, ['High Fashion', 'Couples & Romance']);
+  } finally {
+    __setServerTestDeps({});
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+
+  console.log('ALL PART 1, 2, 3, 4, 5, AND 6 VERIFICATION CHECKS PASSED.');
 }
 
-run();
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

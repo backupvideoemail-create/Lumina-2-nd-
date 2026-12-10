@@ -54,6 +54,11 @@ import { SEED_FACE_SWAP_SCENES } from '../../data/faceSwapData.ts';
 import { DEFAULT_CATEGORY_PROMPTS } from '../../config/categoryPromptsConfig.ts';
 import { AUTHORIZED_ADMIN_EMAILS, isAuthorizedAdminEmail } from '../../config/adminConfig.ts';
 import { isSubscriptionEntitled } from '../../utils/subscriptionEntitlement.ts';
+import {
+  getFaceSwapSceneCategories,
+  mergeFaceSwapCategoryOrder,
+  normalizeFaceSwapCategoriesList
+} from '../../utils/templateCatalogFilter.ts';
 
 // Authoritative Firebase Admin instances for server persistence & cryptographic auth
 let adminFirestoreDb: any = null;
@@ -1039,6 +1044,7 @@ export interface ProductionDatabaseSchema {
   ownerOmniTests?: OwnerOmniTestRecord[];
   generationGate?: CustomerGenerationGateConfig;
   customFaceSwapCategories?: string[];
+  faceSwapCategoryOrder?: string[];
   customerFeedback?: CustomerFeedback[];
   faceSwapTutorial?: FaceSwapTutorialVideoConfig;
   tutorialsByPlacement?: TutorialsByPlacement;
@@ -1602,6 +1608,7 @@ export class ProductionDatabase {
         fxCache: null,
         ownerOmniTests: [],
         customFaceSwapCategories: [],
+        faceSwapCategoryOrder: [],
         customerFeedback: [],
         faceSwapTutorial: undefined,
         tutorialsByPlacement: createEmptyTutorialsByPlacement(),
@@ -1909,11 +1916,19 @@ export class ProductionDatabase {
         this.catalogRevision = metaDoc.data()!.revision;
       }
 
-      // 15. Hydrate Custom FaceSwap Categories & Customer Feedback
-      if (faceSwapCatsDoc?.exists && Array.isArray(faceSwapCatsDoc.data()?.categories)) {
-        this.db.customFaceSwapCategories = faceSwapCatsDoc.data()!.categories.filter(
-          (c: any) => typeof c === 'string' && c.trim().length > 0
-        );
+      // 15. Hydrate Custom FaceSwap Categories, Category Order & Customer Feedback
+      if (faceSwapCatsDoc?.exists) {
+        const fsCatsData = faceSwapCatsDoc.data() || {};
+        if (Array.isArray(fsCatsData.categories)) {
+          this.db.customFaceSwapCategories = fsCatsData.categories.filter(
+            (c: any) => typeof c === 'string' && c.trim().length > 0
+          );
+        }
+        if (Array.isArray(fsCatsData.categoryOrder)) {
+          this.db.faceSwapCategoryOrder = fsCatsData.categoryOrder
+            .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+            .map((c: string) => c.trim());
+        }
       }
       if (feedbackSnap && !feedbackSnap.empty) {
         const loadedFeedback: CustomerFeedback[] = [];
@@ -2100,11 +2115,27 @@ export class ProductionDatabase {
           ...promptsDoc.data().prompts
         };
       }
-      // 7. Catalog Metadata Revision
+      // 7. Catalog Metadata Revision & FaceSwap Categories Order
       try {
         const metaDoc = await adminFirestoreDb.collection('config').doc('catalog_metadata').get();
         if (metaDoc.exists && typeof metaDoc.data()?.revision === 'number') {
           this.catalogRevision = metaDoc.data()!.revision;
+        }
+      } catch {}
+      try {
+        const faceSwapCatsDoc = await adminFirestoreDb.collection('config').doc('faceswap_categories').get();
+        if (faceSwapCatsDoc.exists && faceSwapCatsDoc.data()) {
+          const fsCatsData = faceSwapCatsDoc.data()!;
+          if (Array.isArray(fsCatsData.categories)) {
+            this.db.customFaceSwapCategories = fsCatsData.categories
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
+          if (Array.isArray(fsCatsData.categoryOrder)) {
+            this.db.faceSwapCategoryOrder = fsCatsData.categoryOrder
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
         }
       } catch {}
     } catch (cfgErr: any) {
@@ -2189,6 +2220,7 @@ export class ProductionDatabase {
         parsed.fxCache = parsed.fxCache || null;
         parsed.ownerOmniTests = parsed.ownerOmniTests || [];
         parsed.customFaceSwapCategories = Array.isArray(parsed.customFaceSwapCategories) ? parsed.customFaceSwapCategories : [];
+        parsed.faceSwapCategoryOrder = Array.isArray(parsed.faceSwapCategoryOrder) ? parsed.faceSwapCategoryOrder : [];
         parsed.customerFeedback = Array.isArray(parsed.customerFeedback) ? parsed.customerFeedback : [];
         parsed.faceSwapTutorial = parsed.faceSwapTutorial || undefined;
         parsed.tutorialsByPlacement = normalizeTutorialsByPlacement(parsed.tutorialsByPlacement, parsed.faceSwapTutorial);
@@ -2232,6 +2264,7 @@ export class ProductionDatabase {
       fxCache: null,
       ownerOmniTests: [],
       customFaceSwapCategories: [],
+      faceSwapCategoryOrder: [],
       customerFeedback: [],
       faceSwapTutorial: undefined,
       avatarProfiles: {},
@@ -5296,8 +5329,15 @@ export class ProductionDatabase {
     if (!this.db.faceSwapScenes) {
       this.db.faceSwapScenes = [];
     }
+    const normalizedCats =
+      Array.isArray(sceneData.categories) && sceneData.categories.length > 0
+        ? normalizeFaceSwapCategoriesList(sceneData.categories, sceneData.category)
+        : undefined;
     const newScene: FaceSwapScene = {
       ...sceneData,
+      ...(normalizedCats
+        ? { category: normalizedCats[0], categories: normalizedCats }
+        : {}),
       id: sceneData.id || `fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       isActive: sceneData.isActive !== false,
       status: sceneData.status || 'published',
@@ -5338,7 +5378,17 @@ export class ProductionDatabase {
     const scene = this.db.faceSwapScenes.find(s => s.id === id);
     if (!scene) return null;
 
-    const proposedScene = { ...scene, ...updates, updatedAt: new Date().toISOString() };
+    const normalizedUpdates: Partial<FaceSwapScene> = { ...updates };
+    if (updates.categories !== undefined) {
+      const normalized = normalizeFaceSwapCategoriesList(
+        updates.categories,
+        updates.category ?? scene.category
+      );
+      normalizedUpdates.categories = normalized;
+      normalizedUpdates.category = normalized[0];
+    }
+
+    const proposedScene = { ...scene, ...normalizedUpdates, updatedAt: new Date().toISOString() };
     const proposedScenes = this.db.faceSwapScenes.map(s => s.id === id ? proposedScene : s);
 
     if (!adminFirestoreDb) {
@@ -5362,7 +5412,7 @@ export class ProductionDatabase {
       }
     }
 
-    Object.assign(scene, updates, { updatedAt: new Date().toISOString() });
+    Object.assign(scene, normalizedUpdates, { updatedAt: new Date().toISOString() });
     this.save();
     return scene;
   }
@@ -6446,7 +6496,7 @@ export class ProductionDatabase {
   }
 
   /* =========================================================================
-     CUSTOM FACESWAP CATEGORIES (Admin Create-Only, Firestore Authoritative)
+     CUSTOM FACESWAP CATEGORIES (Admin Create & Order, Firestore Authoritative)
   ========================================================================= */
   public getFaceSwapCategories(): {
     categories: string[];
@@ -6454,21 +6504,14 @@ export class ProductionDatabase {
     defaultCategories: string[];
   } {
     const custom = Array.isArray(this.db.customFaceSwapCategories) ? this.db.customFaceSwapCategories : [];
-    const sceneCats = (this.db.faceSwapScenes || [])
-      .map((s) => (s.category || '').trim())
-      .filter(Boolean);
+    const explicitOrder = Array.isArray(this.db.faceSwapCategoryOrder) ? this.db.faceSwapCategoryOrder : [];
+    const scenes = this.db.faceSwapScenes || [];
 
-    const seen = new Set<string>();
-    const merged: string[] = [];
-    for (const raw of [...DEFAULT_FACESWAP_CATEGORIES, ...custom, ...sceneCats]) {
-      const clean = raw.trim();
-      if (!clean) continue;
-      const key = clean.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(clean);
-      }
-    }
+    const merged = mergeFaceSwapCategoryOrder(
+      explicitOrder,
+      scenes,
+      [...DEFAULT_FACESWAP_CATEGORIES, ...custom]
+    );
     return {
       categories: merged,
       customCategories: [...custom],
@@ -6485,11 +6528,18 @@ export class ProductionDatabase {
     if (fsDb) {
       try {
         const docSnap = await fsDb.collection('config').doc('faceswap_categories').get();
-        if (docSnap?.exists && Array.isArray(docSnap.data()?.categories)) {
-          this.db.customFaceSwapCategories = docSnap
-            .data()!
-            .categories.filter((c: any) => typeof c === 'string' && c.trim().length > 0)
-            .map((c: string) => c.trim());
+        if (docSnap?.exists) {
+          const data = docSnap.data() || {};
+          if (Array.isArray(data.categories)) {
+            this.db.customFaceSwapCategories = data.categories
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
+          if (Array.isArray(data.categoryOrder)) {
+            this.db.faceSwapCategoryOrder = data.categoryOrder
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
         }
       } catch (err: any) {
         console.warn('[Database] getFaceSwapCategoriesAuthoritative note:', err?.message || err);
@@ -6517,15 +6567,22 @@ export class ProductionDatabase {
       throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to save custom FaceSwap category.');
     }
 
-    // Hydrate latest custom categories first if Firestore is active
+    // Hydrate latest custom categories & order first if Firestore is active
     if (fsDb) {
       try {
         const existingDoc = await fsDb.collection('config').doc('faceswap_categories').get();
-        if (existingDoc?.exists && Array.isArray(existingDoc.data()?.categories)) {
-          this.db.customFaceSwapCategories = existingDoc
-            .data()!
-            .categories.filter((c: any) => typeof c === 'string' && c.trim().length > 0)
-            .map((c: string) => c.trim());
+        if (existingDoc?.exists) {
+          const data = existingDoc.data() || {};
+          if (Array.isArray(data.categories)) {
+            this.db.customFaceSwapCategories = data.categories
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
+          if (Array.isArray(data.categoryOrder)) {
+            this.db.faceSwapCategoryOrder = data.categoryOrder
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
         }
       } catch (err: any) {
         throw new AuthoritativeDatabaseError(`Failed to read FaceSwap categories from Firestore: ${err?.message || err}`);
@@ -6548,12 +6605,21 @@ export class ProductionDatabase {
     const nextCustom = Array.from(
       new Set([...(this.db.customFaceSwapCategories || []), cleaned])
     );
+    const hasExplicitOrder = Array.isArray(this.db.faceSwapCategoryOrder) && this.db.faceSwapCategoryOrder.length > 0;
+    const nextOrder = hasExplicitOrder
+      ? mergeFaceSwapCategoryOrder(
+          [...(this.db.faceSwapCategoryOrder || []), cleaned],
+          this.db.faceSwapScenes || [],
+          [...DEFAULT_FACESWAP_CATEGORIES, ...nextCustom]
+        )
+      : undefined;
 
     if (fsDb) {
       await fsDb.collection('config').doc('faceswap_categories').set(
         JSON.parse(
           JSON.stringify({
             categories: nextCustom,
+            ...(nextOrder ? { categoryOrder: nextOrder } : {}),
             updatedAt: new Date().toISOString(),
             updatedBy: actorEmail || 'authorized_admin'
           })
@@ -6565,6 +6631,9 @@ export class ProductionDatabase {
     }
 
     this.db.customFaceSwapCategories = nextCustom;
+    if (nextOrder) {
+      this.db.faceSwapCategoryOrder = nextOrder;
+    }
     this.save();
     const updated = this.getFaceSwapCategories();
     return {
@@ -6573,6 +6642,72 @@ export class ProductionDatabase {
       categories: updated.categories,
       customCategories: updated.customCategories
     };
+  }
+
+  public async reorderFaceSwapCategories(
+    orderedCategories: string[],
+    actorEmail?: string
+  ): Promise<{
+    categories: string[];
+    customCategories: string[];
+    defaultCategories: string[];
+  }> {
+    if (!Array.isArray(orderedCategories) || orderedCategories.length === 0) {
+      throw new Error('orderedCategories must be a non-empty array of category names.');
+    }
+
+    const fsDb = this.firestoreDb;
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to save FaceSwap category order.');
+    }
+
+    // Hydrate latest custom categories first so we never clobber existing custom categories
+    if (fsDb) {
+      try {
+        const existingDoc = await fsDb.collection('config').doc('faceswap_categories').get();
+        if (existingDoc?.exists) {
+          const data = existingDoc.data() || {};
+          if (Array.isArray(data.categories)) {
+            this.db.customFaceSwapCategories = data.categories
+              .filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+              .map((c: string) => c.trim());
+          }
+        }
+      } catch (err: any) {
+        throw new AuthoritativeDatabaseError(`Failed to read FaceSwap categories from Firestore: ${err?.message || err}`);
+      }
+    }
+
+    const custom = Array.isArray(this.db.customFaceSwapCategories) ? this.db.customFaceSwapCategories : [];
+    const nextOrder = mergeFaceSwapCategoryOrder(
+      orderedCategories,
+      this.db.faceSwapScenes || [],
+      [...DEFAULT_FACESWAP_CATEGORIES, ...custom]
+    );
+
+    if (fsDb) {
+      await fsDb.collection('config').doc('faceswap_categories').set(
+        JSON.parse(
+          JSON.stringify({
+            categories: custom,
+            categoryOrder: nextOrder,
+            updatedAt: new Date().toISOString(),
+            updatedBy: actorEmail || 'authorized_admin'
+          })
+        ),
+        { merge: true }
+      );
+      const verifyDoc = await fsDb.collection('config').doc('faceswap_categories').get();
+      if (!verifyDoc.exists || !Array.isArray(verifyDoc.data()?.categoryOrder)) {
+        throw new Error('Firestore read-back verification failed for faceswap_categories categoryOrder.');
+      }
+    } else if (!isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database connection is required to persist FaceSwap category order.');
+    }
+
+    this.db.faceSwapCategoryOrder = nextOrder;
+    this.save();
+    return this.getFaceSwapCategories();
   }
 
   /* =========================================================================

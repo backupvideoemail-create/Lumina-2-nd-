@@ -274,8 +274,8 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
     large: 'h-[440px] sm:h-[480px] w-full'
   };
 
-  const handleCardClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleCardClick = (e?: React.SyntheticEvent) => {
+    e?.stopPropagation();
     // TemplateDetailModal is the sole authoritative owner of HD downloads upon photo/video template opening.
     // FaceSwap cards launch the dedicated FaceSwapModal workflow directly with the matching scene.
     if (template.isFaceSwap) {
@@ -295,12 +295,19 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
   return (
     <motion.div
       ref={cardRef}
+      tabIndex={0}
       whileHover={{ y: -4, scale: 1.015 }}
       whileTap={{ scale: 0.97 }}
       transition={{ type: 'spring', stiffness: 400, damping: 25 }}
       onClick={handleCardClick}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleCardClick();
+        }
+      }}
       onContextMenu={(e) => e.preventDefault()}
-      className={`group relative rounded-[24px] p-[1.5px] cursor-pointer transition-all duration-300 luxury-irid-thin ${
+      className={`group relative rounded-[24px] p-[1.5px] cursor-pointer transition-all duration-300 luxury-irid-thin focus:outline-none ${
         template.isFeatured ? 'ring-1 ring-[#f5d77f]/35' : 'luxury-surface-card'
       } shadow-[0_16px_36px_-10px_rgba(0,0,0,0.85)] hover:shadow-[0_22px_45px_-8px_rgba(0,0,0,0.95),0_0_20px_rgba(212,175,55,0.25)] select-none protected-media gpu-accelerated ${heightClasses[size]}`}
     >
