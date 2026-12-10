@@ -1,5 +1,6 @@
 import type { AspectRatio, FaceSwapScene, Template } from '../types';
 import { isVideoMedia } from './mediaUtils';
+import { isRealVideoMediaRef } from '../services/validation/templateReadiness';
 
 export const isVideoTemplateItem = (tpl: Partial<Template>): boolean =>
   Boolean(
@@ -64,8 +65,15 @@ export function buildDiscoverableCatalog(
       (scene.resultVideoPreview && !isVideoMedia(scene.resultVideoPreview) ? scene.resultVideoPreview : '') ||
       (scene.sourceVideoPreview && !isVideoMedia(scene.sourceVideoPreview) ? scene.sourceVideoPreview : '') ||
       undefined;
+    const sceneCats = getFaceSwapSceneCategories(scene);
     const mergedTags = Array.from(
-      new Set([...(Array.isArray(scene.tags) ? scene.tags : []), 'FaceSwap', 'Face Swap', 'Video'])
+      new Set([
+        ...(Array.isArray(scene.tags) ? scene.tags : []),
+        ...sceneCats,
+        'FaceSwap',
+        'Face Swap',
+        'Video'
+      ])
     );
 
     const resolvedPosterWebp = scene.posterWebpUrl || scene.posterUrl || resultPosterUrl;
@@ -270,4 +278,142 @@ export function selectRelatedTemplates(
   }
 
   return result;
+}
+
+/**
+ * Normalizes and deduplicates a category list (case-insensitively while preserving order).
+ * Falls back to `fallbackCategory` (or 'Viral & Trending') if empty.
+ */
+export function normalizeFaceSwapCategoriesList(
+  rawCategories: unknown,
+  fallbackCategory?: string
+): string[] {
+  const candidates: string[] = [];
+  if (Array.isArray(rawCategories)) {
+    for (const item of rawCategories) {
+      if (typeof item === 'string') {
+        const clean = item.replace(/\s+/g, ' ').trim();
+        if (clean) candidates.push(clean);
+      }
+    }
+  }
+  if (candidates.length === 0 && typeof fallbackCategory === 'string') {
+    const cleanFallback = fallbackCategory.replace(/\s+/g, ' ').trim();
+    if (cleanFallback) candidates.push(cleanFallback);
+  }
+
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const cat of candidates) {
+    const key = cat.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(cat);
+    }
+  }
+  return deduped.length > 0 ? deduped : ['Viral & Trending'];
+}
+
+/**
+ * Resolves all assigned categories for a FaceSwapScene in a backward-compatible way.
+ * - New multi-category scenes return `scene.categories` (+ `scene.category` if missing).
+ * - Legacy scenes without `categories` safely resolve to `[scene.category]`.
+ */
+export function getFaceSwapSceneCategories(
+  scene: Pick<FaceSwapScene, 'category' | 'categories'> | null | undefined
+): string[] {
+  if (!scene) return ['Viral & Trending'];
+  const list = Array.isArray(scene.categories) && scene.categories.length > 0
+    ? scene.categories
+    : [];
+  return normalizeFaceSwapCategoriesList(list, scene.category);
+}
+
+/**
+ * Merges an explicit Admin-ordered category list with any remaining default or scene categories.
+ */
+export function mergeFaceSwapCategoryOrder(
+  configuredOrder: string[] = [],
+  scenes: Array<Pick<FaceSwapScene, 'category' | 'categories'>> = [],
+  fallbackCategories: string[] = []
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const pushUnique = (raw: string) => {
+    const clean = (raw || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      ordered.push(clean);
+    }
+  };
+
+  for (const cat of configuredOrder) {
+    pushUnique(cat);
+  }
+  for (const cat of fallbackCategories) {
+    pushUnique(cat);
+  }
+  for (const scene of scenes) {
+    for (const cat of getFaceSwapSceneCategories(scene)) {
+      pushUnique(cat);
+    }
+  }
+  return ordered;
+}
+
+export interface FaceSwapCategoryRow {
+  category: string;
+  scenes: FaceSwapScene[];
+}
+
+/**
+ * Groups active, published FaceSwap real-video scenes into ordered category rows:
+ * - Excludes draft/inactive/non-video scenes.
+ * - Multi-category scenes appear in each assigned category row.
+ * - A scene is never duplicated inside the same category row.
+ * - Empty categories are omitted completely.
+ * - Category rows follow Admin's `orderedCategories` order; scenes within each row preserve `scene.order`.
+ */
+export function groupPublishedFaceSwapScenesByCategory(
+  scenes: FaceSwapScene[],
+  orderedCategories: string[] = []
+): FaceSwapCategoryRow[] {
+  const eligible = (scenes || [])
+    .filter(
+      (s) =>
+        Boolean(s && s.id) &&
+        s.isActive !== false &&
+        s.status !== 'draft' &&
+        isRealVideoMediaRef(s.sourceVideoPreview)
+    )
+    .sort((a, b) => (a.order ?? 999999) - (b.order ?? 999999));
+
+  if (eligible.length === 0) return [];
+
+  const allCategories = mergeFaceSwapCategoryOrder(orderedCategories, eligible);
+  const rows: FaceSwapCategoryRow[] = [];
+
+  for (const catLabel of allCategories) {
+    const catKey = catLabel.toLowerCase();
+    const seenIds = new Set<string>();
+    const rowScenes: FaceSwapScene[] = [];
+
+    for (const scene of eligible) {
+      if (!scene.id || seenIds.has(scene.id)) continue;
+      const sceneCatKeys = getFaceSwapSceneCategories(scene).map((c) => c.toLowerCase());
+      if (sceneCatKeys.includes(catKey)) {
+        seenIds.add(scene.id);
+        rowScenes.push(scene);
+      }
+    }
+
+    if (rowScenes.length > 0) {
+      rowScenes.sort((a, b) => (a.order ?? 999999) - (b.order ?? 999999));
+      rows.push({ category: catLabel, scenes: rowScenes });
+    }
+  }
+
+  return rows;
 }

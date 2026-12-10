@@ -539,10 +539,13 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     <div ref={containerRef} id="face-swap-featured-card" className="relative w-full max-w-5xl mx-auto px-0.5 sm:px-3 mt-0.5 mb-1">
       {/* Liquid-Glass Outer Frame with Gold Ambient Glow */}
       <motion.div
+        tabIndex={0}
         whileHover={{ y: -2 }}
         transition={{ type: 'spring', stiffness: 350, damping: 25 }}
-        className="relative rounded-[20px] overflow-hidden luxury-irid-thin shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.18)] group"
+        onContextMenu={(e) => e.preventDefault()}
+        className="relative rounded-[20px] p-[1.5px] luxury-irid-thin shadow-[0_12px_32px_rgba(0,0,0,0.85),0_0_24px_rgba(212,175,55,0.18)] group focus:outline-none select-none"
       >
+        <div className="relative w-full h-full rounded-[18.5px] overflow-hidden bg-[#12151D]">
         {/* Warm golden ambient wash (static, no animation) */}
         <div className="absolute inset-0 bg-gradient-to-br from-[#d4af37]/22 via-[#8a6a1c]/10 to-[#d4af37]/14 pointer-events-none z-0" aria-hidden="true" />
         {/* Top reflection sweep */}
@@ -783,6 +786,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               );
             })}
           </div>
+        </div>
         </div>
       </motion.div>
     </div>

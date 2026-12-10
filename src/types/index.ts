@@ -559,6 +559,7 @@ export interface FaceSwapScene {
   durationSeconds: number;
   aspectRatio: AspectRatio;
   category: string;
+  categories?: string[];
   tags: string[];
   demoVideoUrl?: string;
   posterWebpUrl?: string;

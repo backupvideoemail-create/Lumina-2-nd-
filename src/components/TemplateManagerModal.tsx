@@ -74,7 +74,12 @@ import {
   requiresCustomerPhotoPersonalization,
   supportsOptionalPartner
 } from '../services/validation/templateReadiness';
-import { isVideoTemplateItem } from '../utils/templateCatalogFilter';
+import {
+  getFaceSwapSceneCategories,
+  isVideoTemplateItem,
+  mergeFaceSwapCategoryOrder,
+  normalizeFaceSwapCategoriesList
+} from '../utils/templateCatalogFilter';
 import {
   HomeBannerItem,
   DEFAULT_BANNER_DURATION_SECONDS,
@@ -170,6 +175,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [sceneTitle, setSceneTitle] = useState('');
   const [sceneDescription, setSceneDescription] = useState('');
   const [sceneCategory, setSceneCategory] = useState('Viral & Trending');
+  const [sceneCategories, setSceneCategories] = useState<string[]>(['Viral & Trending']);
   const [faceSwapCategoryOptions, setFaceSwapCategoryOptions] = useState<string[]>([
     'Viral & Trending',
     'Dance & Viral',
@@ -186,6 +192,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [showNewFaceSwapCategoryInput, setShowNewFaceSwapCategoryInput] = useState(false);
   const [newFaceSwapCategoryName, setNewFaceSwapCategoryName] = useState('');
   const [isCreatingFaceSwapCategory, setIsCreatingFaceSwapCategory] = useState(false);
+  const [showFaceSwapCategoryOrderPanel, setShowFaceSwapCategoryOrderPanel] = useState(false);
+  const [isReorderingFaceSwapCategories, setIsReorderingFaceSwapCategories] = useState(false);
   const [sceneTags, setSceneTags] = useState('Face Swap, Viral, Reels');
   const [sceneCreditCost, setSceneCreditCost] = useState<number>(45);
   const [sceneDurationSeconds, setSceneDurationSeconds] = useState<number>(8);
@@ -3390,18 +3398,85 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         setFaceSwapCategoryOptions(data.categories);
       }
       const chosen = data.category || cleaned;
-      setSceneCategory(chosen);
+      setSceneCategories((prev) => {
+        const next = normalizeFaceSwapCategoriesList([...prev, chosen], chosen);
+        setSceneCategory(next[0]);
+        return next;
+      });
       setNewFaceSwapCategoryName('');
       setShowNewFaceSwapCategoryInput(false);
       showNotification(
         data.alreadyExisted
-          ? `Category "${chosen}" selected`
-          : `Custom category "${chosen}" created & saved`
+          ? `Category "${chosen}" added to selection`
+          : `Custom category "${chosen}" created & selected`
       );
     } catch (err: any) {
       showNotification(err?.message || 'Network error saving category', 'error');
     } finally {
       setIsCreatingFaceSwapCategory(false);
+    }
+  };
+
+  const handleToggleSceneCategory = (cat: string) => {
+    const clean = (cat || '').trim();
+    if (!clean) return;
+    setSceneCategories((prev) => {
+      const exists = prev.some((c) => c.toLowerCase() === clean.toLowerCase());
+      if (exists) {
+        if (prev.length <= 1) {
+          showNotification('Select at least 1 category for this scene', 'error');
+          return prev;
+        }
+        const next = prev.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+        setSceneCategory(next[0]);
+        return next;
+      }
+      const next = normalizeFaceSwapCategoriesList([...prev, clean], prev[0]);
+      setSceneCategory(next[0]);
+      return next;
+    });
+  };
+
+  const handleMoveFaceSwapCategory = async (categoryName: string, direction: 'up' | 'down') => {
+    const sceneList = adminFaceSwapScenes.length > 0 ? adminFaceSwapScenes : faceSwapScenes;
+    const currentOrder = mergeFaceSwapCategoryOrder(faceSwapCategoryOptions, sceneList);
+    const currentIndex = currentOrder.findIndex(
+      (c) => c.toLowerCase() === categoryName.toLowerCase()
+    );
+    if (currentIndex === -1) return;
+    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+    if (targetIndex < 0 || targetIndex >= currentOrder.length) return;
+
+    const nextOrder = [...currentOrder];
+    const [moved] = nextOrder.splice(currentIndex, 1);
+    nextOrder.splice(targetIndex, 0, moved);
+
+    setFaceSwapCategoryOptions(nextOrder);
+    setIsReorderingFaceSwapCategories(true);
+    try {
+      const res = await fetch('/api/admin/faceswap/categories', {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ orderedCategories: nextOrder })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        if (Array.isArray(data.categories)) {
+          setFaceSwapCategoryOptions(data.categories);
+        }
+        showNotification('FaceSwap category row order saved!');
+        if (refreshFaceSwapScenes) {
+          await refreshFaceSwapScenes();
+        }
+      } else {
+        showNotification(data?.error || 'Failed to save category row order', 'error');
+        await fetchAdminFaceSwapScenes();
+      }
+    } catch (err: any) {
+      showNotification(err?.message || 'Network error saving category order', 'error');
+      await fetchAdminFaceSwapScenes();
+    } finally {
+      setIsReorderingFaceSwapCategories(false);
     }
   };
 
@@ -3573,10 +3648,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   };
 
   const handleNewScene = () => {
+    const defaultCat = faceSwapCategoryOptions[0] || 'Viral & Trending';
     setEditingScene(null);
     setSceneTitle('');
     setSceneDescription('');
-    setSceneCategory('Viral & Trending');
+    setSceneCategory(defaultCat);
+    setSceneCategories([defaultCat]);
     setSceneTags('Face Swap, Viral, Reels');
     setSceneCreditCost(45);
     setSceneDurationSeconds(7);
@@ -3608,10 +3685,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   };
 
   const handleEditScene = (scene: FaceSwapScene) => {
+    const resolvedCats = getFaceSwapSceneCategories(scene);
     setEditingScene(scene);
     setSceneTitle(scene.title || '');
     setSceneDescription(scene.description || '');
-    setSceneCategory(scene.category || 'Viral & Trending');
+    setSceneCategory(resolvedCats[0] || scene.category || 'Viral & Trending');
+    setSceneCategories(resolvedCats);
     setSceneTags(Array.isArray(scene.tags) ? scene.tags.join(', ') : 'Face Swap, Viral');
     setSceneCreditCost(scene.creditCost || 45);
     setSceneDurationSeconds(scene.durationSeconds || 7);
@@ -3945,10 +4024,15 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       // STAGE 4: SAVE SCENE RECORD (DATABASE METADATA)
       // ========================================================
       setUploadStageInfo({ step: 'Step 4 of 4', message: 'Saving Face Swap Scene record to database...' });
+      const resolvedCategories = normalizeFaceSwapCategoriesList(
+        sceneCategories,
+        sceneCategory || 'Viral & Trending'
+      );
       const payload = {
         title: sceneTitle.trim(),
         description: (sceneDescription || sceneTitle).trim(),
-        category: (sceneCategory || 'Viral & Trending').trim(),
+        category: resolvedCategories[0],
+        categories: resolvedCategories,
         tags: sceneTags.split(',').map((t) => t.trim()).filter(Boolean),
         creditCost: Number(sceneCreditCost) || 45,
         durationSeconds: Number(sceneDurationSeconds) || 7,
@@ -8114,15 +8198,114 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                           Manage each scene's Sample Face, Before Video, and Swapped After Video.
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleNewScene}
-                        className="px-3.5 py-1.5 rounded-xl bg-[#ff9f00] text-black text-xs font-black flex items-center gap-1.5 shadow-md hover:brightness-110 active:scale-95 transition-all cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>New Scene</span>
-                      </button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setShowFaceSwapCategoryOrderPanel((prev) => !prev)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                            showFaceSwapCategoryOrderPanel
+                              ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                              : 'bg-white/5 text-stone-200 border-white/15 hover:bg-white/10'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Category Row Order</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleNewScene}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#ff9f00] text-black text-xs font-black flex items-center gap-1.5 shadow-md hover:brightness-110 active:scale-95 transition-all cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>New Scene</span>
+                        </button>
+                      </div>
                     </div>
+
+                    {showFaceSwapCategoryOrderPanel && (() => {
+                      const sceneListForCats = adminFaceSwapScenes.length > 0 ? adminFaceSwapScenes : faceSwapScenes;
+                      const orderedCategoryRows = mergeFaceSwapCategoryOrder(
+                        faceSwapCategoryOptions,
+                        sceneListForCats
+                      );
+                      return (
+                        <div className="p-3 rounded-2xl bg-stone-950/85 border border-amber-500/30 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div>
+                              <h5 className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+                                <Layers className="w-3.5 h-3.5 text-amber-400" />
+                                <span>Home Video Category Row Order</span>
+                              </h5>
+                              <p className="text-[10px] text-stone-400">
+                                Move categories Up / Down to set their horizontal row order on Home. Empty categories stay hidden from customers.
+                              </p>
+                            </div>
+                            {isReorderingFaceSwapCategories && (
+                              <span className="text-[10px] font-bold text-amber-300 animate-pulse">
+                                Saving order...
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                            {orderedCategoryRows.map((catName, catIdx) => {
+                              const activeCount = sceneListForCats.filter((s) => {
+                                if (s.isActive === false || s.status === 'draft') return false;
+                                return getFaceSwapSceneCategories(s).some(
+                                  (c) => c.toLowerCase() === catName.toLowerCase()
+                                );
+                              }).length;
+
+                              return (
+                                <div
+                                  key={catName}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-stone-900/90 border border-white/10"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-[10px] font-mono text-stone-500 w-5 shrink-0">
+                                      #{catIdx + 1}
+                                    </span>
+                                    <span className="text-xs font-bold text-white truncate">
+                                      {catName}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                                        activeCount > 0
+                                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                          : 'bg-stone-800 text-stone-400 border border-white/10'
+                                      }`}
+                                    >
+                                      {activeCount > 0 ? `${activeCount} Live` : 'Empty (Hidden)'}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={catIdx === 0 || isReorderingFaceSwapCategories}
+                                      onClick={() => handleMoveFaceSwapCategory(catName, 'up')}
+                                      className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-stone-200 disabled:opacity-25 cursor-pointer"
+                                      title={`Move "${catName}" Up`}
+                                    >
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={catIdx === orderedCategoryRows.length - 1 || isReorderingFaceSwapCategories}
+                                      onClick={() => handleMoveFaceSwapCategory(catName, 'down')}
+                                      className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-stone-200 disabled:opacity-25 cursor-pointer"
+                                      title={`Move "${catName}" Down`}
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="space-y-2.5">
                       {(() => {
@@ -8249,9 +8432,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               >
                                 {sceneNorm.adminDisplayStatus}
                               </span>
-                              <span className="px-2 py-0.5 rounded-full bg-white/10 text-[9.5px] font-semibold text-stone-300">
-                                {scene.category || 'General'}
-                              </span>
+                              {getFaceSwapSceneCategories(scene).map((catLabel) => (
+                                <span
+                                  key={catLabel}
+                                  className="px-2 py-0.5 rounded-full bg-white/10 text-[9.5px] font-semibold text-stone-300"
+                                >
+                                  {catLabel}
+                                </span>
+                              ))}
                               <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-[9.5px] font-bold text-amber-300 border border-amber-500/30">
                                 {scene.creditCost || 45} Credits
                               </span>
@@ -8792,11 +8980,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         </p>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <label className="text-[11px] font-bold text-stone-300">
-                              Category
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2">
+                          <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                            <label className="text-[11px] font-bold text-stone-300 flex items-center gap-2">
+                              <span>Categories (Multi-Select)</span>
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9.5px] font-bold">
+                                {sceneCategories.length} Selected
+                              </span>
                             </label>
                             <button
                               type="button"
@@ -8806,23 +8997,36 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               {showNewFaceSwapCategoryInput ? 'Cancel' : '+ Add New Custom Category'}
                             </button>
                           </div>
-                          <select
-                            value={sceneCategory}
-                            onChange={(e) => setSceneCategory(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-stone-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
-                          >
-                            {Array.from(
-                              new Set([
-                                ...faceSwapCategoryOptions,
-                                ...adminFaceSwapScenes.map((s) => (s.category || '').trim()).filter(Boolean),
-                                ...(sceneCategory ? [sceneCategory.trim()] : [])
-                              ])
-                            ).map((cat) => (
-                              <option key={cat} value={cat} className="bg-stone-900 text-white">
-                                {cat}
-                              </option>
-                            ))}
-                          </select>
+
+                          <div className="p-2.5 rounded-xl bg-stone-900/90 border border-white/15 flex flex-wrap gap-1.5">
+                            {mergeFaceSwapCategoryOrder(
+                              faceSwapCategoryOptions,
+                              adminFaceSwapScenes,
+                              sceneCategories
+                            ).map((cat) => {
+                              const isChecked = sceneCategories.some(
+                                (c) => c.toLowerCase() === cat.toLowerCase()
+                              );
+                              return (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => handleToggleSceneCategory(cat)}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                                    isChecked
+                                      ? 'bg-amber-400 text-stone-950 border-amber-300 shadow-sm'
+                                      : 'bg-stone-800/80 text-stone-300 border-white/10 hover:border-white/25 hover:text-white'
+                                  }`}
+                                >
+                                  {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                                  <span>{cat}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[10px] text-stone-400 mt-1">
+                            एक scene को एक से ज़्यादा categories में चुन सकते हैं (Home पर सभी चुनी हुई Category Rows में दिखेगा)।
+                          </p>
 
                           {showNewFaceSwapCategoryInput && (
                             <div className="mt-2 flex items-center gap-1.5">
