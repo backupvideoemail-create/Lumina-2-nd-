@@ -907,6 +907,9 @@ export interface AiAvatarIdempotencyLock {
   idempotencyKey: string;
   state: 'IN_PROGRESS' | 'BOUND' | 'FAILED_RELEASED';
   lockToken: string;
+  /** Durable O5 audit + late-result guard, written atomically with an ADMIN_RISK_ACCEPTED REFUND_INTENT. */
+  adminRiskAudit?: AiAvatarAdminRiskRefundAudit;
+  lateDispatchGuard?: boolean;
   generationId?: string;
   leaseExpiresAt: string;
   createdAt: string;

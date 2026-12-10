@@ -7701,7 +7701,8 @@ export class ProductionDatabase {
         plannedGenerationId,
         leaderEpoch,
         phase: keptPhase,
-        leaseStartedAt: nowIso,
+        // Same-attempt takeover keeps the ORIGINAL start so the 300s total renewal bound can never be restarted.
+        leaseStartedAt: sameAttemptTakeover && lock?.leaseStartedAt ? lock.leaseStartedAt : nowIso,
         ...(sameAttemptTakeover && lock?.reservedCredits ? { reservedCredits: lock.reservedCredits } : {}),
         ...(sameAttemptTakeover && lock?.generationBoundAt ? { generationBoundAt: lock.generationBoundAt } : {}),
         ...(sameAttemptTakeover && lock?.generationId ? { generationId: lock.generationId } : {})
@@ -7716,7 +7717,7 @@ export class ProductionDatabase {
           leaderEpoch,
           plannedGenerationId,
           phase: keptPhase,
-          leaseStartedAt: nowIso,
+          leaseStartedAt: nextLock.leaseStartedAt!,
           ...(staleTakeover ? { staleTakeover: true } : {})
         },
         lock: nextLock
@@ -7848,12 +7849,14 @@ export class ProductionDatabase {
   /** Pre-send guard read: is this dispatch authorization still the live one? */
   public async verifyAvatarDispatchOwnership(p: {
     lockId: string;
+    lockToken: string;
     attempt: number;
     dispatchEpoch: number;
   }): Promise<{ ok: boolean; reason?: string }> {
     return await this.avatarAttemptTxn<any>(p.lockId, {}, ({ lock }) => {
       if (
         lock &&
+        lock.lockToken === p.lockToken &&
         lock.attempt === p.attempt &&
         lock.dispatchEpoch === p.dispatchEpoch &&
         lock.phase === 'DISPATCH_AUTHORIZED'
@@ -8032,7 +8035,18 @@ export class ProductionDatabase {
       if (!Number.isFinite(quietUntilMs) || nowMs < quietUntilMs + holdMs) {
         return { result: { outcome: 'DENIED' as const, reason: 'HOLD_PERIOD_NOT_ELAPSED' } };
       }
-      return { result: { outcome: 'INTENT' as const, lock: intentBase }, lock: intentBase };
+      // The audit and the late-result guard are written in the SAME transaction as the intent, so a crash can
+      // never leave an Admin refund recoverable as a generic refund.
+      const adminIntent: AiAvatarIdempotencyLock = {
+        ...intentBase,
+        adminRiskAudit: JSON.parse(JSON.stringify(p.adminAudit)),
+        lateDispatchGuard: true
+      };
+      return {
+        result: { outcome: 'INTENT' as const, lock: adminIntent },
+        lock: adminIntent,
+        patchGen: { lateDispatchGuard: true, adminRiskRefund: adminIntent.adminRiskAudit }
+      };
     });
   }
 
@@ -8107,40 +8121,95 @@ export class ProductionDatabase {
     );
   }
 
-  /** READ-ONLY (O4). Avatar debits older than minAgeMs that have no matching Generation document. */
+  /**
+   * READ-ONLY (O4). Avatar debits older than minAgeMs that have no matching Generation document.
+   * Oldest-first, cursor-paginated and bounded: each call scans at most `maxPages` pages of `pageSize`
+   * transactions (single-field createdAt range + orderBy, no composite index) and returns `nextCursor`
+   * until the window is exhausted, so no eligible old debit is silently skipped.
+   */
   public async listAvatarDebitsWithoutGeneration(p: {
     sinceIso: string;
     minAgeMs: number;
     limit: number;
-  }): Promise<Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }>> {
-    const limit = Math.max(1, Math.min(500, p.limit));
+    cursor?: string;
+    pageSize?: number;
+    maxPages?: number;
+  }): Promise<{
+    items: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }>;
+    nextCursor: string | null;
+    scanned: number;
+    exhausted: boolean;
+  }> {
+    const limit = Math.max(1, Math.min(200, p.limit));
+    const pageSize = Math.max(10, Math.min(500, p.pageSize ?? 200));
+    const maxPages = Math.max(1, Math.min(20, p.maxPages ?? 10));
     const nowMs = ProductionDatabase.nowMs();
-    let candidates: CreditTransaction[] = [];
+    let cur: { c: string; i: string } | null = null;
+    if (p.cursor) {
+      try {
+        const d = JSON.parse(Buffer.from(p.cursor, 'base64url').toString('utf8'));
+        if (typeof d?.c === 'string' && typeof d?.i === 'string') cur = { c: d.c, i: d.i };
+      } catch {}
+    }
     const fsDb = this.firestoreDb;
-    if (fsDb) {
-      const snap = await fsDb.collection('transactions').where('createdAt', '>=', p.sinceIso).limit(limit * 4).get();
-      snap.forEach((d: any) => candidates.push(d.data() as CreditTransaction));
-    } else {
-      candidates = (this.db.transactions || []).filter((t) => t.createdAt >= p.sinceIso);
+    const fetchPage = async (from: { c: string; i: string } | null): Promise<CreditTransaction[]> => {
+      const startIso = from ? from.c : p.sinceIso;
+      let rows: CreditTransaction[] = [];
+      if (fsDb) {
+        const snap = await fsDb
+          .collection('transactions')
+          .where('createdAt', '>=', startIso)
+          .orderBy('createdAt', 'asc')
+          .limit(pageSize + (from ? 50 : 0))
+          .get();
+        snap.forEach((d: any) => rows.push(d.data() as CreditTransaction));
+      } else {
+        rows = (this.db.transactions || []).filter((t) => t.createdAt >= startIso);
+      }
+      rows.sort((a, b) => (a.createdAt === b.createdAt ? String(a.id).localeCompare(String(b.id)) : a.createdAt < b.createdAt ? -1 : 1));
+      if (from) rows = rows.filter((t) => t.createdAt > from.c || (t.createdAt === from.c && String(t.id) > from.i));
+      return rows.slice(0, pageSize);
+    };
+
+    const items: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }> = [];
+    let scanned = 0;
+    let exhausted = false;
+    let lastSeen: { c: string; i: string } | null = cur;
+    let resumeAfter: { c: string; i: string } | null = cur;
+    for (let page = 0; page < maxPages && items.length < limit; page++) {
+      const rows = await fetchPage(lastSeen);
+      if (rows.length === 0) {
+        exhausted = true;
+        break;
+      }
+      for (const tx of rows) {
+        scanned++;
+        lastSeen = { c: tx.createdAt, i: String(tx.id) };
+        const eligible =
+          tx.type === 'generation' &&
+          tx.amount < 0 &&
+          typeof tx.referenceId === 'string' &&
+          tx.referenceId.startsWith('gen_av_') &&
+          nowMs - Date.parse(tx.createdAt) >= p.minAgeMs;
+        if (eligible) {
+          const gen = await this.getGenerationAuthoritative(tx.referenceId!);
+          if (!gen) {
+            const userLocks = await this.listAvatarLocksForUser(tx.userId);
+            const match = userLocks.find((l) => l.plannedGenerationId === tx.referenceId);
+            items.push({ transaction: tx, lockPhase: match?.phase, attempt: match?.attempt });
+          }
+        }
+        resumeAfter = lastSeen;
+        if (items.length >= limit) break;
+      }
+      if (rows.length < pageSize) {
+        exhausted = true;
+        break;
+      }
     }
-    candidates = candidates.filter(
-      (t) =>
-        t.type === 'generation' &&
-        t.amount < 0 &&
-        typeof t.referenceId === 'string' &&
-        t.referenceId.startsWith('gen_av_') &&
-        nowMs - Date.parse(t.createdAt) >= p.minAgeMs
-    );
-    const out: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }> = [];
-    for (const tx of candidates) {
-      if (out.length >= limit) break;
-      const gen = await this.getGenerationAuthoritative(tx.referenceId!);
-      if (gen) continue;
-      const userLocks = await this.listAvatarLocksForUser(tx.userId);
-      const match = userLocks.find((l) => l.plannedGenerationId === tx.referenceId);
-      out.push({ transaction: tx, lockPhase: match?.phase, attempt: match?.attempt });
-    }
-    return out;
+    const nextCursor =
+      !exhausted && resumeAfter ? Buffer.from(JSON.stringify(resumeAfter), 'utf8').toString('base64url') : null;
+    return { items, nextCursor, scanned, exhausted };
   }
 
   private async listAvatarLocksForUser(userId: string): Promise<AiAvatarIdempotencyLock[]> {

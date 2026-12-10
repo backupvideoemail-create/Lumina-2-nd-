@@ -14,7 +14,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "pretest": "node scripts/ensure_canonical_firebase_config.mjs",
-    "test": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_system_fixes.ts"
+    "test": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_system_fixes.ts",
+    "test:avatar": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_batch2.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1146.0",

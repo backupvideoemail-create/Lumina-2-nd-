@@ -2372,6 +2372,237 @@ async function runSuite() {
         `crash=${crashed.status} nobefore=${noRefundBeforeGrace} refunds=${afterSweep.refunds} bal=${afterSweep.bal}/${bal0} phase=${afterSweep.lk?.phase} gen=${afterSweep.g?.status}/${afterSweep.g?.refundStatus} retry=${retry.status}/${retry.body?.generation?.id === plannedId(key, 2)} resv2=${reserveTxs(plannedId(key, 2)).length} orphanRefunds=${refundTxs(plannedId(keyO)).length} orphanPhase=${(await lockOf(keyO))?.phase} submit=${wsCalls.submit}`
       );
     }
+    // ======================= PR #7 hardening: regression tests for the seven review findings =======================
+    // ---- W1-20 (finding 1) takeover preserves the ORIGINAL leaseStartedAt: the 300s bound is never restarted ----
+    {
+      fresh();
+      const key = 'w1_t20';
+      const c1 = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: key, leaseMs: 50 });
+      if (c1.outcome !== 'LEADER') throw new Error('expected LEADER');
+      advanceClock(2 * MIN);
+      const c2 = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: key, leaseMs: 60_000 });
+      if (c2.outcome !== 'LEADER') throw new Error('expected LEADER');
+      const lk = await lockOf(key);
+      advanceClock(181_000); // 301s after the ORIGINAL start, only 181s after the takeover
+      const renew = await testDb.renewAvatarLease({ lockId: c2.lockId, lockToken: c2.lockToken, leaderEpoch: c2.leaderEpoch, attempt: c2.attempt }, 60_000);
+      assert(
+        c2.leaseStartedAt === c1.leaseStartedAt &&
+          lk?.leaseStartedAt === c1.leaseStartedAt &&
+          c2.leaderEpoch === 2 &&
+          renew.renewed === false &&
+          renew.reason === 'MAX_LEASE_REACHED',
+        `W1-20 Same-attempt takeover keeps the original leaseStartedAt (${c2.leaseStartedAt === c1.leaseStartedAt}); renewal stops at 300s measured from the original start (${renew.reason})`
+      );
+    }
+
+    // ---- W1-21 (finding 2) stored reservation vs fresh authoritative quote ----
+    {
+      fresh();
+      const key = 'w1_t21';
+      const bal0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_reserve_before_mark') });
+      await genReq(key); // reserves 12, then "crashes"
+      advanceClock(5 * MIN);
+      fresh();
+      priceBehavior = { price: 0.2, discounted_price: 0.2, currency: 'USD' }; // fresh quote = 24 credits
+      const retry = await genReq(key, { confirmedCreditCost: 12 });
+      const lk = await lockOf(key);
+      const balAfterReprice = await custABalance();
+      const submitAfterReprice = wsCalls.submit;
+      const confirmed = await genReq(key, { confirmedCreditCost: 24 });
+      // unproven stored reservation (ledger 7 vs lock 12): integrity hold, NO refund, NO dispatch
+      fresh();
+      const keyH = 'w1_t21h';
+      const c = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: keyH, leaseMs: 50 });
+      if (c.outcome !== 'LEADER') throw new Error('expected LEADER');
+      await testDb.reserveCredits(custA.user.id, 7, 'tampered', c.plannedGenerationId, { deterministicTxId: true });
+      await testDb.markAvatarAttemptReserved({ lockId: c.lockId, lockToken: c.lockToken, leaderEpoch: c.leaderEpoch, attempt: c.attempt }, 12);
+      advanceClock(5 * MIN);
+      const balH = await custABalance();
+      const held = await genReq(keyH);
+      assert(
+        retry.status === 409 &&
+          retry.body?.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' &&
+          retry.body?.priceIncrease?.previousCredits === 12 &&
+          retry.body?.priceIncrease?.newRequiredCredits === 24 &&
+          refundTxs(plannedId(key)).length === 1 &&
+          balAfterReprice === bal0 &&
+          submitAfterReprice === 0 &&
+          lk?.phase === 'FAILED_REFUNDED' &&
+          confirmed.status === 200 &&
+          confirmed.body?.generation?.id === plannedId(key, 2) &&
+          reserveTxs(plannedId(key, 2)).length === 1 &&
+          Math.abs(reserveTxs(plannedId(key, 2))[0].amount) === 24 &&
+          held.status === 409 &&
+          held.body?.code === 'RESERVATION_INTEGRITY_HOLD' &&
+          refundTxs(c.plannedGenerationId).length === 0 &&
+          (await custABalance()) === balH &&
+          wsCalls.submit === 0,
+        `W1-21 Stale reservation vs new quote: no dispatch at the old amount, exact reservation refunded once, 409 reprice flow, confirmed retry = attempt 2 at 24 credits; unproven reservation -> integrity hold (0 refund, 0 POST) | retry=${retry.status}/${retry.body?.code} refunds=${refundTxs(plannedId(key)).length} bal=${balAfterReprice}/${bal0} submit=${submitAfterReprice} phase=${lk?.phase} confirmed=${confirmed.status} held=${held.status}/${held.body?.code}`
+      );
+    }
+
+    // ---- W1-22 (finding 3) existing refund is reconciled, never duplicated; mismatches fail closed ----
+    {
+      fresh();
+      const key = 'w1_t22';
+      const bal0 = await custABalance();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_bind_before_authorize') });
+      await genReq(key);
+      advanceClock(11 * MIN);
+      fresh();
+      // persistent fault (every sweep in this request "crashes" before finalize): refund booked, lock must stay REFUND_INTENT
+      __setServerTestDeps({
+        avatarFaultHook: async (pt: string) => {
+          if (pt === 'after_refund_before_finalize') throw { __avatarSimulatedCrash: true };
+        }
+      });
+      await getCreations();
+      const mid = { refunds: refundTxs(plannedId(key)).length, phase: (await lockOf(key))?.phase };
+      fresh();
+      await getCreations();
+      await getCreations();
+      const done = { refunds: refundTxs(plannedId(key)).length, phase: (await lockOf(key))?.phase, bal: await custABalance() };
+      // mismatched pre-existing refund (wrong amount) -> integrity hold, no second refund
+      const keyM = 'w1_t22m';
+      __setServerTestDeps({ avatarFaultHook: DIE('after_bind_before_authorize') });
+      await genReq(keyM);
+      fresh();
+      await testDb.refundCredits(custA.user.id, 5, 'tampered refund', plannedId(keyM), { deterministicTxId: true });
+      advanceClock(11 * MIN);
+      await getCreations();
+      await getCreations();
+      const lkM = await lockOf(keyM);
+      assert(
+        mid.refunds === 1 &&
+          mid.phase === 'REFUND_INTENT' &&
+          done.refunds === 1 &&
+          done.phase === 'FAILED_REFUNDED' &&
+          done.bal === bal0 &&
+          refundTxs(plannedId(keyM)).length === 1 &&
+          lkM?.phase === 'REFUND_INTENT',
+        `W1-22 Existing refund reconciled (1 refund tx after replays, finalize completes); mismatched refund -> integrity hold (still 1 tx, lock stays REFUND_INTENT) | mid=${JSON.stringify(mid)} done=${JSON.stringify(done)} mismatchRefunds=${refundTxs(plannedId(keyM)).length} mPhase=${lkM?.phase}`
+      );
+    }
+
+    // ---- W1-23 (finding 4) Admin audit + late guard are durable with the intent; crash recovery keeps them ----
+    {
+      fresh();
+      const key = 'w1_t23';
+      __setServerTestDeps({ avatarFaultHook: DIE('after_authorize_before_post') });
+      await genReq(key);
+      advanceClock(25 * HOUR);
+      fresh();
+      __setServerTestDeps({ avatarFaultHook: DIE('after_refund_intent_before_refund') });
+      const crashedAdmin = await adminCall('POST', `/api/admin/ai-avatar/generations/${plannedId(key)}/risk-accepted-refund`, riskBody());
+      const lkMid = await lockOf(key);
+      const gMid = await testDb.getGenerationAuthoritative(plannedId(key));
+      fresh();
+      await getJob(plannedId(key)); // generic recovery path (poll) finishes the refund
+      const gEnd = await testDb.getGenerationAuthoritative(plannedId(key));
+      const lkEnd = await lockOf(key);
+      assert(
+        crashedAdmin.status === 500 &&
+          lkMid?.phase === 'REFUND_INTENT' &&
+          lkMid?.refundIntentKind === 'ADMIN_RISK_ACCEPTED' &&
+          lkMid?.adminRiskAudit?.adminId === adminSession.user.id &&
+          lkMid?.lateDispatchGuard === true &&
+          gMid?.lateDispatchGuard === true &&
+          refundTxs(plannedId(key)).length === 1 &&
+          lkEnd?.phase === 'FAILED_REFUNDED' &&
+          gEnd?.status === 'failed' &&
+          gEnd?.refundStatus === 'refunded' &&
+          gEnd?.lateDispatchGuard === true &&
+          (gEnd as any)?.adminRiskRefund?.adminId === adminSession.user.id &&
+          (gEnd as any)?.adminRiskRefund?.evidence?.matchingTaskFound === false &&
+          (gEnd as any)?.adminRiskRefund?.riskAcceptedLateProviderTask === true,
+        'W1-23 Admin intent persists audit + lateDispatchGuard atomically; after a crash, recovery completes the refund keeping the SAME audit and quarantine guard (1 refund tx)'
+      );
+    }
+
+    // ---- W1-24 (finding 5) pre-send ownership check also binds lockToken ----
+    {
+      fresh();
+      const { c, f } = await buildBound('w1_t24', 600_000);
+      const auth = await testDb.authorizeAvatarDispatch(f, 'inst_24');
+      const base = { lockId: c.lockId, lockToken: f.lockToken, attempt: f.attempt, dispatchEpoch: auth.dispatchEpoch! };
+      const good = await testDb.verifyAvatarDispatchOwnership(base);
+      const badToken = await testDb.verifyAvatarDispatchOwnership({ ...base, lockToken: 'avlock_other' });
+      const badEpoch = await testDb.verifyAvatarDispatchOwnership({ ...base, dispatchEpoch: base.dispatchEpoch + 1 });
+      const badAttempt = await testDb.verifyAvatarDispatchOwnership({ ...base, attempt: base.attempt + 1 });
+      assert(
+        auth.authorized === true && good.ok === true && badToken.ok === false && badEpoch.ok === false && badAttempt.ok === false,
+        'W1-24 Pre-send ownership = lockToken + attempt + dispatchEpoch + phase (wrong token/epoch/attempt all blocked)'
+      );
+    }
+
+    // ---- W1-25 (finding 6) O4 monitor: cursor-paginated, bounded, no eligible old debit skipped, read-only ----
+    {
+      fresh();
+      const N = 30;
+      for (let i = 0; i < N; i++) {
+        await testDb.reserveCredits(custA.user.id, 1, `pg debit ${i}`, `gen_av_pg_${String(i).padStart(2, '0')}_a1`, { deterministicTxId: true });
+      }
+      // 40 newer non-avatar noise transactions must not hide the old avatar debits
+      for (let i = 0; i < 40; i++) await testDb.reserveCredits(custA.user.id, 1, `noise ${i}`, `noise_pg_${i}`);
+      const snap = async () =>
+        JSON.stringify({
+          bal: await custABalance(),
+          tx: testDb.getUserTransactions(custA.user.id).length,
+          gens: testDb.getGenerations().length,
+          locks: Object.keys((testDb as any).db?.avatarIdempotencyLocks || {}).length
+        });
+      const before = await snap();
+      const refs: string[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      let exhausted = false;
+      let maxScannedPerCall = 0;
+      while (pages < 100) {
+        const r = await testDb.listAvatarDebitsWithoutGeneration({
+          sinceIso: new Date(ProductionDatabase.nowMs() - 400 * 86_400_000).toISOString(),
+          minAgeMs: 0,
+          limit: 5,
+          cursor,
+          pageSize: 10,
+          maxPages: 1
+        });
+        maxScannedPerCall = Math.max(maxScannedPerCall, r.scanned);
+        refs.push(...r.items.map((i) => String(i.transaction.referenceId)).filter((x) => x.startsWith('gen_av_pg_')));
+        pages++;
+        if (r.exhausted || !r.nextCursor) {
+          exhausted = r.exhausted;
+          break;
+        }
+        cursor = r.nextCursor;
+      }
+      const after = await snap();
+      const http = await adminCall('GET', '/api/admin/ai-avatar/orphan-debits?minAgeMinutes=0&days=400&limit=5');
+      assert(
+        new Set(refs).size === N &&
+          refs.length === N &&
+          exhausted &&
+          pages > 1 &&
+          maxScannedPerCall <= 10 &&
+          before === after &&
+          http.status === 200 &&
+          http.body?.readOnly === true &&
+          'nextCursor' in http.body &&
+          'exhausted' in http.body,
+        `W1-25 O4 monitor paginates (pages=${pages}, <=10 scanned per call), finds all ${N} old avatar debits without duplicates despite newer noise, read-only unchanged, HTTP exposes nextCursor/exhausted (found=${new Set(refs).size})`
+      );
+    }
+
+    // ---- W1-26 (finding 7) CI wiring is explicit (static check; real CI proof = the workflow run on the PR head) ----
+    {
+      const fs = await import('node:fs');
+      const wf = fs.readFileSync('.github/workflows/android-build.yml', 'utf8');
+      const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+      assert(
+        wf.includes('npm run test:avatar') && String(pkg.scripts?.['test:avatar'] || '').includes('verify_avatar_batch2.ts'),
+        'W1-26 CI workflow step runs `npm run test:avatar`, which executes scripts/verify_avatar_batch2.ts (static wiring check only)'
+      );
+    }
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files
     if (prevAvatarEnabled === undefined) delete process.env.AI_AVATAR_ENABLED;

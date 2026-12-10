@@ -39,6 +39,9 @@ jobs:
       - name: Razorpay Focused Verification
         run: NODE_ENV=test IS_ISOLATED_TEST=true npx tsx scripts/verify_razorpay_focused.ts
 
+      - name: AI Avatar Window 1 Verification (isolated mocks, no live provider)
+        run: npm run test:avatar
+
       - name: Web Build & Provenance
         env:
           COMMIT_SHA: ${{ github.sha }}

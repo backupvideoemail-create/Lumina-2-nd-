@@ -5407,12 +5407,19 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     }
 
     // Repricing protection: fail cleanly with HTTP 409 if credits increased beyond customer-confirmed cost
-    if (
+    const confirmedExceeded =
       confirmedCreditCost !== undefined &&
       confirmedCreditCost !== null &&
       Number.isFinite(Number(confirmedCreditCost)) &&
-      authoritativeQuote.creditsRequired > Number(confirmedCreditCost)
-    ) {
+      authoritativeQuote.creditsRequired > Number(confirmedCreditCost);
+    // If an earlier leader of this attempt already reserved credits, this early exit must NOT just release the lock
+    // (that would strand the debit and falsely say nothing was deducted). T2 below refunds that exact reservation first.
+    const earlyReservationLookup =
+      confirmedExceeded && activeLeaderLock
+        ? await prodDb.getReservationByReference(user.id, activeLeaderLock.plannedGenerationId)
+        : null;
+    const hasPriorReservation = !!earlyReservationLookup && (!!earlyReservationLookup.reservation || earlyReservationLookup.refunds.length > 0);
+    if (confirmedExceeded && !hasPriorReservation) {
       const incMsg = `Price increased from ${Number(confirmedCreditCost)} to ${authoritativeQuote.creditsRequired} credits. Please confirm the updated price to continue.`;
       await releasePreSubmitLockIfNeeded(409, 'PRICE_INCREASE_CONFIRMATION_REQUIRED', incMsg);
       return res.status(409).json({
@@ -5474,10 +5481,62 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     }
 
     let requiredCredits = authoritativeQuote.creditsRequired;
+    const leaderLockSnapshotReserved = (await prodDb.getAvatarLockById(leader.lockId))?.reservedCredits;
     if (priorReservation.reservation) {
-      // An earlier leader of THIS attempt already reserved. Reuse that exact reservation (never charge twice).
-      requiredCredits = Math.abs(priorReservation.reservation.amount);
+      // An earlier leader of THIS attempt already reserved. Reuse it ONLY if it equals the fresh authoritative quote.
+      const storedAmount = Math.abs(priorReservation.reservation.amount);
       reserveReached = true;
+      if (storedAmount !== requiredCredits || confirmedExceeded) {
+        const exact =
+          priorReservation.reservation.userId === user.id &&
+          priorReservation.reservation.type === 'generation' &&
+          priorReservation.reservation.referenceId === genId &&
+          priorReservation.reservation.amount < 0 &&
+          (leaderLockSnapshotReserved === undefined || leaderLockSnapshotReserved === storedAmount);
+        if (!exact) {
+          emitAvatarLedgerEvent(
+            'AVATAR_RESERVATION_INTEGRITY_HOLD',
+            'CRITICAL',
+            `Stored reservation for ${genId} is not provably exact. Nothing dispatched, nothing refunded.`,
+            genId,
+            'Inspect wallet transactions for this reference.'
+          );
+          return res.status(409).json({
+            error: 'This request cannot start safely. Please contact support.',
+            code: 'RESERVATION_INTEGRITY_HOLD',
+            waveSpeedCallsMade: 0
+          });
+        }
+        // Proven exact but stale: pre-dispatch refund intent (fenced), then the existing reprice confirmation flow.
+        const begun = await prodDb.beginAvatarRefundIntent({
+          lockId: leader.lockId,
+          kind: 'PRE_DISPATCH_AUTO',
+          fence: { lockToken: leader.lockToken, leaderEpoch: leader.leaderEpoch, attempt: leader.attempt },
+          expectedAttempt: leader.attempt
+        });
+        stopHeartbeat();
+        if (begun.outcome !== 'INTENT') return await respondFencedOut();
+        const rr = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: price changed before AI Avatar dispatch (customer must confirm the new quote)',
+          errorMsg: 'Price changed before the job was sent. Credits were refunded; please confirm the new price.'
+        });
+        const previousCredits = storedAmount !== requiredCredits ? storedAmount : Number(confirmedCreditCost);
+        const repriceMsg = `Price changed from ${previousCredits} to ${requiredCredits} credits. Please confirm the updated price to continue.`;
+        return res.status(409).json({
+          error: repriceMsg,
+          code: requiredCredits > previousCredits ? 'PRICE_INCREASE_CONFIRMATION_REQUIRED' : 'PRICE_CHANGED_CONFIRMATION_REQUIRED',
+          zeroCreditsDeducted: rr.refunded || rr.refundStatus === 'none',
+          refundStatus: rr.refundStatus,
+          waveSpeedCallsMade: 0,
+          priceIncrease: {
+            previousCredits,
+            newRequiredCredits: requiredCredits,
+            deltaCredits: requiredCredits - previousCredits,
+            quote: authoritativeQuote
+          }
+        });
+      }
     } else {
       const walletCheck = await prodDb.getWalletAuthoritative(user.id);
       if (walletCheck.balance < requiredCredits) {
@@ -5676,7 +5735,12 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         if (ProductionDatabase.nowMs() >= dispatchDeadlineMs) return false;
         if (performance.now() - monoStart >= AVATAR_DISPATCH_DEADLINE_MS) return false;
       }
-      const own = await prodDb.verifyAvatarDispatchOwnership({ lockId: leader.lockId, attempt: leader.attempt, dispatchEpoch });
+      const own = await prodDb.verifyAvatarDispatchOwnership({
+        lockId: leader.lockId,
+        lockToken: leader.lockToken,
+        attempt: leader.attempt,
+        dispatchEpoch
+      });
       return own.ok;
     };
 
@@ -10014,7 +10078,6 @@ async function completeAvatarAttemptRefund(params: {
   reason?: string;
   errorMsg?: string;
   providerStatus?: string;
-  extraGenPatch?: Partial<Generation>;
 }): Promise<AvatarRefundResult> {
   const lock = await prodDb.getAvatarLockById(params.lockId);
   if (!lock || !lock.plannedGenerationId || lock.attempt === undefined) {
@@ -10069,7 +10132,15 @@ async function completeAvatarAttemptRefund(params: {
   if (found.duplicateReservations > 0 || found.unrelated.length > 0) {
     return await holdIntegrity('duplicate or unrelated transactions share this reference');
   }
+  // An Admin risk-accepted intent MUST carry its durable audit; never finish it as a generic refund.
+  if (kind === 'ADMIN_RISK_ACCEPTED' && (!lock.adminRiskAudit || lock.lateDispatchGuard !== true)) {
+    return await holdIntegrity('Admin risk-accepted intent has no durable audit / late-result guard');
+  }
   let refundAmount = 0;
+  let refundAlreadyBooked = false;
+  if (found.refunds.length > 0 && !found.reservation) {
+    return await holdIntegrity('a refund exists for this reference without an original reservation');
+  }
   if (found.reservation) {
     const r = found.reservation;
     const amount = Math.abs(r.amount);
@@ -10083,10 +10154,23 @@ async function completeAvatarAttemptRefund(params: {
       (lock.reservedCredits === undefined || lock.reservedCredits === amount);
     if (!matches) return await holdIntegrity('reservation does not match user/attempt/reference/type/amount');
     refundAmount = amount;
+    // Reconcile an already-booked refund: exactly one, exact, deterministic -> never refund twice.
+    if (found.refunds.length > 1) return await holdIntegrity('duplicate refund transactions share this reference');
+    if (found.refunds.length === 1) {
+      const rf = found.refunds[0];
+      const exact =
+        rf.userId === lock.userId &&
+        rf.referenceId === genId &&
+        rf.type === 'refund' &&
+        rf.amount === amount &&
+        rf.id === ProductionDatabase.deterministicWalletTxId('ref', genId);
+      if (!exact) return await holdIntegrity('existing refund does not match the reservation (user/reference/type/amount/id)');
+      refundAlreadyBooked = true;
+    }
   }
 
   await avatarFaultPoint('after_refund_intent_before_refund');
-  if (refundAmount > 0) {
+  if (refundAmount > 0 && !refundAlreadyBooked) {
     try {
       await prodDb.refundCredits(lock.userId, refundAmount, reason, genId, { deterministicTxId: true });
     } catch (refundErr: any) {
@@ -10115,7 +10199,14 @@ async function completeAvatarAttemptRefund(params: {
       ...(refundAmount > 0 ? { chargeStatus: 'refunded' as const } : {}),
       refundError: '',
       ...(params.providerStatus ? { providerStatus: params.providerStatus } : {}),
-      ...(params.extraGenPatch || {})
+      ...(kind === 'ADMIN_RISK_ACCEPTED'
+        ? {
+            lateDispatchGuard: true,
+            adminRiskRefund: lock.adminRiskAudit,
+            submissionState: 'RECONCILED_FAILED' as const,
+            providerStatus: 'admin_risk_accepted_refund'
+          }
+        : {})
     }
   });
   const finalGen = await prodDb.getGenerationAuthoritative(genId);
@@ -13258,16 +13349,20 @@ app.get('/api/admin/ai-avatar/orphan-debits', requireAdmin, async (req, res) => 
   try {
     const days = Math.max(1, Math.min(30, Number(req.query.days) || 7));
     const minAgeMs = Math.max(0, Number(req.query.minAgeMinutes ?? 15) * 60_000);
-    const items = await prodDb.listAvatarDebitsWithoutGeneration({
+    const page = await prodDb.listAvatarDebitsWithoutGeneration({
       sinceIso: new Date(ProductionDatabase.nowMs() - days * 86_400_000).toISOString(),
       minAgeMs,
-      limit: Math.max(1, Math.min(200, Number(req.query.limit) || 100))
+      limit: Math.max(1, Math.min(200, Number(req.query.limit) || 100)),
+      cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined
     });
     return res.json({
       success: true,
       readOnly: true,
-      total: items.length,
-      items: items.map((i) => ({
+      total: page.items.length,
+      scanned: page.scanned,
+      exhausted: page.exhausted,
+      nextCursor: page.nextCursor,
+      items: page.items.map((i) => ({
         transactionId: i.transaction.id,
         userId: i.transaction.userId,
         referenceId: i.transaction.referenceId,
@@ -13359,15 +13454,8 @@ app.post('/api/admin/ai-avatar/generations/:id/risk-accepted-refund', requireAdm
         reason: begun.reason
       });
     }
-    const outcome = await completeAvatarAttemptRefund({
-      lockId,
-      extraGenPatch: {
-        lateDispatchGuard: true,
-        adminRiskRefund: audit,
-        submissionState: 'RECONCILED_FAILED',
-        providerStatus: 'admin_risk_accepted_refund'
-      }
-    });
+    // The audit + late-result guard were persisted atomically with the intent; recovery reuses them.
+    const outcome = await completeAvatarAttemptRefund({ lockId });
     emitAvatarLedgerEvent(
       'ADMIN_RISK_ACCEPTED_REFUND',
       'WARNING',
