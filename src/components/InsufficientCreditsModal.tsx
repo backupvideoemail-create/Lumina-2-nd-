@@ -3,6 +3,11 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, X, ArrowRight, ShieldCheck, Zap } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 export const InsufficientCreditsModal: React.FC = () => {
   const {
@@ -42,7 +47,7 @@ export const InsufficientCreditsModal: React.FC = () => {
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: '100%', opacity: 0 }}
         transition={{ type: 'spring', damping: 28, stiffness: 350 }}
-        className="relative w-full max-w-md bg-[#121217] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl p-6 sm:p-8 shadow-2xl z-10 space-y-6"
+        className={`relative w-full max-w-md ${NEON_VIOLET_PANEL_SURFACE} rounded-t-3xl sm:rounded-3xl p-6 sm:p-8 shadow-2xl z-10 space-y-6`}
       >
         {/* Close Button */}
         <button
@@ -67,8 +72,8 @@ export const InsufficientCreditsModal: React.FC = () => {
         </div>
 
         {/* Ledger Balance Comparison */}
-        <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-stone-900/80 border border-white/10">
-          <div className="text-center p-2 rounded-xl bg-white/5">
+        <div className={`grid grid-cols-2 gap-3 p-3.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE}`}>
+          <div className={`text-center p-2 rounded-xl ${NEON_VIOLET_OPTION_SURFACE}`}>
             <span className="text-[11px] uppercase tracking-wider text-stone-400 font-semibold block">
               Required
             </span>
@@ -76,7 +81,7 @@ export const InsufficientCreditsModal: React.FC = () => {
               {requiredCredits} ✦
             </span>
           </div>
-          <div className="text-center p-2 rounded-xl bg-white/5">
+          <div className={`text-center p-2 rounded-xl ${NEON_VIOLET_OPTION_SURFACE}`}>
             <span className="text-[11px] uppercase tracking-wider text-stone-400 font-semibold block">
               Your Balance
             </span>
@@ -89,7 +94,7 @@ export const InsufficientCreditsModal: React.FC = () => {
         {/* Call to action */}
         <div className="space-y-3">
           {isPlayStoreTWA() ? (
-            <div className="p-4 rounded-xl bg-stone-900/90 border border-stone-800 text-center space-y-1">
+            <div className={`p-4 rounded-xl ${NEON_VIOLET_PANEL_SURFACE} text-center space-y-1`}>
               <p className="text-xs text-amber-200/90 font-medium">
                 Purchases are currently unavailable in this app. Existing credits can still be used.
               </p>

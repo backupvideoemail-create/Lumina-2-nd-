@@ -192,7 +192,13 @@ export class GeminiAdapter {
     }
 
     const isCoupleMode = Boolean(params.isCouple);
-    if (isCoupleMode && rawUserImages.length < 2) {
+    const optionalPartnerMode = Boolean((params as any).optionalPartner === true && isCoupleMode);
+    const targetRefCandidate = params.sampleResultUrl || params.referenceImageUrl;
+    const isSinglePersonOptionalPartner = Boolean(
+      optionalPartnerMode && rawUserImages.length === 1 && targetRefCandidate
+    );
+
+    if (isCoupleMode && rawUserImages.length < 2 && !isSinglePersonOptionalPartner) {
       throw new Error('INVALID_COUPLE_SLOTS: Couple template requires both Person A and Person B customer photos.');
     }
     if (isCoupleMode && structuredInputMeta.length > 0) {
@@ -210,7 +216,7 @@ export class GeminiAdapter {
           m?.slotId === 'partner_2' ||
           m?.slotId === 'slot_2'
       );
-      if (!hasPersonA || !hasPersonB) {
+      if (!hasPersonA || (!hasPersonB && !isSinglePersonOptionalPartner)) {
         throw new Error('INVALID_COUPLE_SLOTS: Couple template requires distinct Person A and Person B input roles.');
       }
     }
@@ -313,6 +319,11 @@ export class GeminiAdapter {
                 `Modify ONLY the explicitly requested attributes in the customer's instructions while keeping Person A (IMAGE 1) and Person B (IMAGE 2) facial identities, pose, lighting, and all unmentioned accessories/clothing/background details unchanged. Never return IMAGE ${refIdx} unchanged.`
               : `IMAGE ${refIdx} — PREVIOUS_GENERATED_OUTPUT (ITERATIVE EDIT BASE): ` +
                 `Modify ONLY the explicitly requested attributes in the customer's instructions while keeping the customer's recognizable facial identity from IMAGE 1 (CUSTOMER_SOURCE_PHOTO), pose, framing, lighting, and all unmentioned accessories/clothing/background details unchanged. Never return IMAGE ${refIdx} unchanged.`
+            : isCoupleMode && isSinglePersonOptionalPartner
+            ? `IMAGE ${refIdx} — TEMPLATE_AFTER_REFERENCE (TARGET COUPLE SCENE — REPLACE ONLY PERSON A, KEEP ORIGINAL PARTNER B): ` +
+              `Recreate this exact scene, background, lighting, framing, pose, attire (subject to wardrobe rules), sunglasses/eyewear, watches, jewelry, accessories, color grade, and text/emoji overlays faithfully by default unless custom instructions explicitly ask to change them. ` +
+              `Replace ONLY Person A in this reference image with the real customer from IMAGE 1 (${resolvedUserPayloads[0]?.role || 'CUSTOMER_SOURCE_PHOTO_PERSON_A'}), adapted naturally to IMAGE 1's gender and appearance. ` +
+              `PRESERVE the original Partner / Person B's face, expression, pose, and appearance from IMAGE ${refIdx} unchanged (no partner photo was uploaded). NEVER duplicate IMAGE 1's face onto Person B.`
             : isCoupleMode
             ? `IMAGE ${refIdx} — TEMPLATE_AFTER_REFERENCE (TARGET COUPLE SCENE, POSE, STYLING, ACCESSORIES & COMPOSITION): ` +
               `Recreate this exact scene, background, lighting, framing, pose, attire (subject to wardrobe rules), sunglasses/eyewear, watches, jewelry, accessories, color grade, and text/emoji overlays faithfully by default unless custom instructions explicitly ask to change them, ` +
@@ -351,17 +362,26 @@ export class GeminiAdapter {
 
     // 3. Construct authoritative execution prompt referencing the strictly labeled image parts
     const coupleMappingInstructions = isCoupleMode
-      ? `\n\n--- CRITICAL DUAL-IDENTITY MAPPING (COUPLE TEMPLATE) ---\n` +
-        `- IMAGE 1 represents Person A (Primary Customer). Accurately preserve Person A's exact facial features, bone structure, and identity for the primary subject in the couple scene.\n` +
-        `- IMAGE 2 represents Person B (Partner). Accurately preserve Person B's exact facial features, bone structure, and identity for the partner subject in the couple scene.\n` +
-        `- Strictly maintain two distinct, authentic identities. NEVER blend, average, or cross-fuse Person A and Person B's faces into one.`
+      ? isSinglePersonOptionalPartner
+        ? `\n\n--- OPTIONAL PARTNER MODE (PERSON A ONLY — KEEP ORIGINAL PARTNER B) ---\n` +
+          `- IMAGE 1 represents Person A (Primary Customer). Accurately preserve Person A's exact facial features, bone structure, and identity for Person A in the couple scene.\n` +
+          `- No Person B photo was uploaded. KEEP Partner B's original face, expression, and likeness from IMAGE ${attachedUserCount + 1} (TEMPLATE_AFTER_REFERENCE) unchanged.\n` +
+          `- NEVER duplicate, mirror, or blend Person A's face onto Partner B.`
+        : `\n\n--- CRITICAL DUAL-IDENTITY MAPPING (COUPLE TEMPLATE) ---\n` +
+          `- IMAGE 1 represents Person A (Primary Customer). Accurately preserve Person A's exact facial features, bone structure, and identity for the primary subject in the couple scene.\n` +
+          `- IMAGE 2 represents Person B (Partner). Accurately preserve Person B's exact facial features, bone structure, and identity for the partner subject in the couple scene.\n` +
+          `- Strictly maintain two distinct, authentic identities. NEVER blend, average, or cross-fuse Person A and Person B's faces into one.`
       : '';
 
     const identityReplacementDirective = hasReferenceImage
       ? params.isIterativeEdit
-        ? isCoupleMode
+        ? isCoupleMode && isSinglePersonOptionalPartner
+          ? `FINAL EXECUTION DIRECTIVE (ITERATIVE EDIT): Apply ONLY the customer's explicitly requested changes to IMAGE ${attachedUserCount + 1} (PREVIOUS_GENERATED_OUTPUT) while keeping Person A (IMAGE 1), Partner B, and all unmentioned scene, pose, attire, sunglasses/accessories, and lighting details unchanged. NEVER return PREVIOUS_GENERATED_OUTPUT unchanged.`
+          : isCoupleMode
           ? `FINAL EXECUTION DIRECTIVE (ITERATIVE EDIT): Apply ONLY the customer's explicitly requested changes to IMAGE ${attachedUserCount + 1} (PREVIOUS_GENERATED_OUTPUT) while keeping Person A (IMAGE 1) and Person B (IMAGE 2) recognizable identities and all unmentioned scene, pose, attire, sunglasses/accessories, and lighting details unchanged. NEVER return PREVIOUS_GENERATED_OUTPUT unchanged.`
           : `FINAL EXECUTION DIRECTIVE (ITERATIVE EDIT): Apply ONLY the customer's explicitly requested changes to IMAGE ${attachedUserCount + 1} (PREVIOUS_GENERATED_OUTPUT) while keeping the customer's recognizable identity from IMAGE 1 (CUSTOMER_SOURCE_PHOTO) and all unmentioned scene, pose, attire, sunglasses/accessories, and lighting details unchanged. NEVER return PREVIOUS_GENERATED_OUTPUT unchanged.`
+        : isCoupleMode && isSinglePersonOptionalPartner
+        ? `FINAL EXECUTION DIRECTIVE: Generate a brand new photorealistic image starring Person A (IMAGE 1) alongside the ORIGINAL Partner B preserved from IMAGE ${attachedUserCount + 1} (TEMPLATE_AFTER_REFERENCE) inside the exact scene, pose, lighting, outfit, sunglasses/eyewear, watches, jewelry, and styling of TEMPLATE_AFTER_REFERENCE. Preserve all template accessories, sunglasses, styling, and Partner B's original face unchanged; replace ONLY Person A's face with IMAGE 1 adapted naturally to their gender and appearance. NEVER duplicate IMAGE 1 onto Partner B and NEVER return TEMPLATE_AFTER_REFERENCE unchanged.`
         : isCoupleMode
         ? `FINAL EXECUTION DIRECTIVE: Generate a brand new photorealistic image starring Person A (IMAGE 1) and Person B (IMAGE 2) inside the scene, pose, lighting, outfit, sunglasses/eyewear, watches, jewelry, and styling of IMAGE ${attachedUserCount + 1} (TEMPLATE_AFTER_REFERENCE). Preserve all template accessories, sunglasses, and styling by default unless customer instructions request changes; replace the reference models' faces completely with Person A and Person B adapted naturally to their genders and appearances. NEVER copy the template models' faces and NEVER return TEMPLATE_AFTER_REFERENCE unchanged.`
         : `FINAL EXECUTION DIRECTIVE: Completely replace the template model's face/head with the customer from IMAGE 1 (CUSTOMER_SOURCE_PHOTO), starring them inside the scene, pose, lighting, outfit, sunglasses/eyewear, watches, jewelry, styling, and text/typography layout of IMAGE ${attachedUserCount + 1} (TEMPLATE_AFTER_REFERENCE). Preserve ALL visible template sunglasses, accessories, clothing design/colors, and styling by default unless customer instructions explicitly ask to remove or change them, while adapting naturally to IMAGE 1's real facial identity and gender presentation. NEVER copy the template person's face and NEVER return any reference image unchanged.`
@@ -373,7 +393,9 @@ export class GeminiAdapter {
         ? 'PREVIOUS_GENERATED_OUTPUT (Editing base — keep unmentioned details unchanged)'
         : 'TEMPLATE_AFTER_REFERENCE (Target scene, pose, attire, sunglasses/accessories, atmosphere, text/overlays, and composition — replace sample face(s) with customer identity)';
       promptText = `${params.prompt}${coupleMappingInstructions}\n\nSupplied Multimodal Inputs:\n${
-        isCoupleMode
+        isCoupleMode && isSinglePersonOptionalPartner
+          ? `- IMAGE 1: CUSTOMER_SOURCE_PHOTO (Person A — replace Person A only)${hasReferenceImage ? `\n- IMAGE 2: ${refLabel}` : ''}`
+          : isCoupleMode
           ? `- IMAGE 1: CUSTOMER_SOURCE_PHOTO (Person A)\n- IMAGE 2: CUSTOMER_SOURCE_PHOTO (Person B Partner)${hasReferenceImage ? `\n- IMAGE 3: ${refLabel}` : ''}`
           : `- IMAGE 1: CUSTOMER_SOURCE_PHOTO (Authoritative customer facial identity — must star in the output)${hasReferenceImage ? `\n- IMAGE 2: ${refLabel}` : ''}`
       }\n\n${identityReplacementDirective}\n\nAspect ratio: ${params.aspectRatio || '9:16'}.`;
@@ -382,10 +404,12 @@ export class GeminiAdapter {
         params.prompt && params.prompt.trim() ? params.prompt.trim() : 'Place the customer into the target template scene and style.',
         coupleMappingInstructions,
         `\nMultimodal Input Instructions:`,
-        isCoupleMode
+        isCoupleMode && isSinglePersonOptionalPartner
+          ? `- IMAGE 1 (CUSTOMER_SOURCE_PHOTO Person A): Preserve Person A's authentic facial identity, structure, skin tone, and likeness. Partner B must remain unchanged from IMAGE ${attachedUserCount + 1}.`
+          : isCoupleMode
           ? `- IMAGE 1 (CUSTOMER_SOURCE_PHOTO Person A): Preserve Person A's authentic facial identity, structure, skin tone, and likeness.\n- IMAGE 2 (CUSTOMER_SOURCE_PHOTO Person B): Preserve Person B's authentic facial identity, structure, skin tone, and likeness.`
           : `- IMAGE 1 (CUSTOMER_SOURCE_PHOTO): Preserve this customer's authentic facial identity, facial structure, eyes, skin tone, and likeness as the starring subject.`,
-        `- IMAGE ${attachedUserCount + 1} (TEMPLATE_AFTER_REFERENCE): Recreate this exact artistic scene, pose, wardrobe, lighting setup, color grade, typography, and background atmosphere, replacing the sample person with the customer from IMAGE 1.`,
+        `- IMAGE ${attachedUserCount + 1} (TEMPLATE_AFTER_REFERENCE): Recreate this exact artistic scene, pose, wardrobe, lighting setup, color grade, typography, and background atmosphere, replacing ${isCoupleMode && isSinglePersonOptionalPartner ? 'ONLY Person A with IMAGE 1 while preserving Partner B' : 'the sample person with the customer from IMAGE 1'}.`,
         identityReplacementDirective,
         `Aspect ratio: ${params.aspectRatio || '9:16'}.`
       ];

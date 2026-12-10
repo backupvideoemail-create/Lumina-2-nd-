@@ -7,8 +7,13 @@ export const isVideoTemplateItem = (tpl: Partial<Template>): boolean =>
     tpl.mediaType === 'video' ||
     tpl.isFaceSwap ||
     tpl.coverVideo ||
+    Boolean(tpl.preview480Url) ||
+    Boolean(tpl.playbackMasterUrl) ||
+    Boolean(tpl.drivingVideoUrl) ||
     isVideoMedia(tpl.cover) ||
-    isVideoMedia(tpl.preview)
+    isVideoMedia(tpl.preview) ||
+    isVideoMedia(tpl.sampleResult) ||
+    isVideoMedia(tpl.sampleAfter)
   );
 
 /**
@@ -81,6 +86,7 @@ export function buildDiscoverableCatalog(
       preview: resolvedPreview480 || previewMedia || resolvedPosterWebp || '',
       sampleFaceThumbnail: scene.sampleFace || undefined,
       sampleResult: scene.resultVideoPreview || undefined,
+      sampleAfter: scene.resultVideoPreview || undefined,
       sampleBefore: scene.sourceVideoPreview || undefined,
       posterWebpUrl: resolvedPosterWebp,
       posterUrl: scene.posterUrl || resolvedPosterWebp,
@@ -102,14 +108,16 @@ export function buildDiscoverableCatalog(
       creditCost: scene.creditCost || 45,
       durationSeconds: scene.durationSeconds || 8,
       engine: 'AI_GENERATION',
-      model: 'hf_mult_motion_control_flash',
-      workflow: 'MOTION_TRANSFER',
+      provider: scene.provider || 'higgsfield',
+      adapter: scene.adapter || 'faceSwapAdapter',
+      model: scene.model || 'hf_mult_motion_control_flash',
+      workflow: scene.workflow || 'MOTION_TRANSFER',
       sortOrder: typeof scene.order === 'number' ? scene.order + 100 : 100,
       isFeatured: Boolean(scene.isFeatured),
       isActive: true,
       tags: mergedTags,
       likesCount: scene.isFeatured ? 8500 : 4200,
-      resolutionLabel: '480p AI',
+      resolutionLabel: scene.resolution || '480p AI',
       isFaceSwap: true,
       faceSwapSceneId: scene.id,
       badge: 'Face Swap'
@@ -144,4 +152,122 @@ export function matchesTemplateSearchQuery(tpl: Template, rawQuery: string): boo
   const matchType = typeLabel.includes(q);
 
   return Boolean(matchTitle || matchId || matchSceneId || matchCategory || matchDesc || matchTag || matchType);
+}
+
+export type TemplateCatalogSortBy = 'trending' | 'cost_asc' | 'cost_desc';
+
+export function compareTemplatesWithinMediaGroup(
+  a: Template,
+  b: Template,
+  sortBy: TemplateCatalogSortBy
+): number {
+  if (sortBy === 'cost_asc') {
+    return (
+      (a.creditCost || 0) - (b.creditCost || 0) ||
+      (b.likesCount || 0) - (a.likesCount || 0) ||
+      (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
+    );
+  }
+  if (sortBy === 'cost_desc') {
+    return (
+      (b.creditCost || 0) - (a.creditCost || 0) ||
+      (b.likesCount || 0) - (a.likesCount || 0) ||
+      (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
+    );
+  }
+  return (
+    (b.likesCount || 0) - (a.likesCount || 0) ||
+    (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
+  );
+}
+
+/**
+ * Sorts templates for TemplatesView:
+ * - When filterType === 'all': Video templates FIRST (sorted within Videos),
+ *   then Photo templates BELOW (sorted within Photos). Cost sorting never mixes groups.
+ * - When 'photo' or 'video': sorts within the single selected media format.
+ */
+export function sortTemplatesForCatalogDisplay(
+  items: Template[],
+  filterType: 'all' | 'photo' | 'video',
+  sortBy: TemplateCatalogSortBy
+): Template[] {
+  if (filterType !== 'all') {
+    return [...items].sort((a, b) => compareTemplatesWithinMediaGroup(a, b, sortBy));
+  }
+  const videos = items
+    .filter((t) => isVideoTemplateItem(t))
+    .sort((a, b) => compareTemplatesWithinMediaGroup(a, b, sortBy));
+  const photos = items
+    .filter((t) => !isVideoTemplateItem(t))
+    .sort((a, b) => compareTemplatesWithinMediaGroup(a, b, sortBy));
+  return [...videos, ...photos];
+}
+
+/**
+ * Selects up to `maxCount` related active/published templates for TemplateDetailModal.
+ * Recognizes media type via `isVideoTemplateItem`, prioritizes same-category templates,
+ * ensures both Photo and Video templates are represented when available, and prevents duplicate IDs.
+ */
+export function selectRelatedTemplates(
+  currentTemplate: Template | null | undefined,
+  allTemplates: Template[],
+  maxCount = 8
+): Template[] {
+  if (!currentTemplate || !Array.isArray(allTemplates) || maxCount <= 0) return [];
+
+  const currentCat = (currentTemplate.category || '').trim().toLowerCase();
+  const excludedIds = new Set<string>([currentTemplate.id]);
+  if (currentTemplate.faceSwapSceneId) {
+    excludedIds.add(currentTemplate.faceSwapSceneId);
+  }
+  const seenIds = new Set<string>();
+  const eligible: Template[] = [];
+
+  for (const t of allTemplates) {
+    if (!t || !t.id || excludedIds.has(t.id)) continue;
+    if (t.faceSwapSceneId && excludedIds.has(t.faceSwapSceneId)) continue;
+    if (t.isActive === false || (t as any).status === 'draft') continue;
+    if (seenIds.has(t.id)) continue;
+    seenIds.add(t.id);
+    eligible.push(t);
+  }
+
+  const rankWithinModality = (a: Template, b: Template): number => {
+    const aSameCat = (a.category || '').trim().toLowerCase() === currentCat ? 1 : 0;
+    const bSameCat = (b.category || '').trim().toLowerCase() === currentCat ? 1 : 0;
+    if (aSameCat !== bSameCat) return bSameCat - aSameCat;
+    return (
+      (b.likesCount || 0) - (a.likesCount || 0) ||
+      (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
+    );
+  };
+
+  const videos = eligible.filter((t) => isVideoTemplateItem(t)).sort(rankWithinModality);
+  const photos = eligible.filter((t) => !isVideoTemplateItem(t)).sort(rankWithinModality);
+
+  // Interleave video & photo candidates so neither format monopolizes all slots,
+  // while starting with the modality that has the higher-priority (same-category) top item
+  const currentIsVideo = isVideoTemplateItem(currentTemplate);
+  const topVideoSameCat = videos[0] ? (videos[0].category || '').trim().toLowerCase() === currentCat : false;
+  const topPhotoSameCat = photos[0] ? (photos[0].category || '').trim().toLowerCase() === currentCat : false;
+  const preferVideoFirst =
+    topVideoSameCat !== topPhotoSameCat ? topVideoSameCat : currentIsVideo;
+
+  const firstList = preferVideoFirst ? videos : photos;
+  const secondList = preferVideoFirst ? photos : videos;
+
+  const result: Template[] = [];
+  let i = 0;
+  let j = 0;
+  while (result.length < maxCount && (i < firstList.length || j < secondList.length)) {
+    if (i < firstList.length && result.length < maxCount) {
+      result.push(firstList[i++]);
+    }
+    if (j < secondList.length && result.length < maxCount) {
+      result.push(secondList[j++]);
+    }
+  }
+
+  return result;
 }

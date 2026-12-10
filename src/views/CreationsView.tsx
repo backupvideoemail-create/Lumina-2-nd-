@@ -17,6 +17,10 @@ import { useApp } from '../context/AppContext';
 import { Generation } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { useAuthorizedMedia, downloadAuthorizedMedia } from '../utils/authorizedMediaResolver';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 const CreationMediaThumbnail: React.FC<{
   gen: Generation;
@@ -208,7 +212,7 @@ export const CreationsView: React.FC = () => {
         </div>
 
         {/* Filter Tabs */}
-        <div className="max-w-4xl mx-auto flex items-center p-1 rounded-xl bg-stone-900 border border-white/5 mt-3">
+        <div className={`max-w-4xl mx-auto flex items-center p-1 rounded-xl ${NEON_VIOLET_PANEL_SURFACE} mt-3`}>
           {(['all', 'processing', 'completed', 'failed'] as const).map((tab) => (
             <button
               key={tab}
@@ -245,7 +249,7 @@ export const CreationsView: React.FC = () => {
 
         {filteredGenerations.length === 0 ? (
           <div className="py-20 text-center space-y-4">
-            <div className="w-16 h-16 mx-auto rounded-3xl bg-stone-900 border border-white/10 flex items-center justify-center">
+            <div className={`w-16 h-16 mx-auto rounded-3xl ${NEON_VIOLET_CARD_SURFACE} flex items-center justify-center`}>
               <Clapperboard className="w-8 h-8 text-stone-500" />
             </div>
             <div>
@@ -277,7 +281,7 @@ export const CreationsView: React.FC = () => {
                 <div
                   key={gen.id}
                   onClick={() => setActiveGeneration(gen)}
-                  className="group relative rounded-2xl overflow-hidden bg-stone-900/90 border border-white/10 shadow-lg cursor-pointer transition-all hover:border-[#d4af37]/50"
+                  className={`group relative rounded-2xl overflow-hidden ${NEON_VIOLET_CARD_SURFACE} shadow-lg cursor-pointer transition-all hover:border-[#d4af37]/50`}
                 >
                   {/* Thumbnail */}
                   <div className="relative aspect-[4/5] w-full bg-black overflow-hidden">

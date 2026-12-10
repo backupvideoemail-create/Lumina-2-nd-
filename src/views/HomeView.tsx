@@ -43,6 +43,11 @@ import {
 import { Template } from '../types';
 import { queueHdDownload, protectMediaUrl, unprotectMediaUrl } from '../services/media/hdDownloadQueue';
 import { mediaCacheStorage } from '../services/media/mediaCacheStorage';
+import {
+  NEON_VIOLET_CARD_SURFACE,
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE
+} from '../utils/neonSurfaceClasses';
 import { isVideoMedia } from '../utils/mediaUtils';
 import {
   getNetworkPlaybackProfile,
@@ -55,9 +60,10 @@ import {
 const HERO_POSTERS_CACHE_KEY = 'lumina_hero_posters_v1';
 
 const resolveBannerMedia = (banner: HomeBannerItem, templatesList: Template[]) => {
+  const targetId = banner.linkedTemplateId || banner.targetTemplateId;
   const linkedTpl =
-    banner.type === 'LINKED_TEMPLATE' && banner.targetTemplateId
-      ? templatesList.find((t) => t.id === banner.targetTemplateId)
+    banner.type === 'LINKED_TEMPLATE' && targetId
+      ? templatesList.find((t) => t.id === targetId && t.isActive !== false && (t as any).status !== 'draft')
       : null;
 
   const effectiveVideoUrl =
@@ -962,7 +968,7 @@ export const HomeView: React.FC = () => {
 
       {/* 4. OVERLAPPING SEARCH BAR WITH SLIDER FILTER */}
       <section className="px-3 pt-1 pb-0.5 max-w-4xl mx-auto">
-        <div className="relative flex items-center rounded-2xl luxury-surface-card luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_20px_-4px_rgba(245,215,127,0.36)]">
+        <div className={`relative flex items-center rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_20px_-4px_rgba(245,215,127,0.36)]`}>
           {/* Amber Magnifying Glass */}
           <div className="w-8 h-8 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] flex items-center justify-center ml-1 text-black shadow-md shrink-0">
             <Search className="w-4 h-4 stroke-[3]" />
@@ -1041,7 +1047,7 @@ export const HomeView: React.FC = () => {
                   className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 cursor-pointer ${
                     isSelected
                       ? 'bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black font-bold shadow-[0_0_12px_rgba(255,159,0,0.35)]'
-                      : 'bg-[#14131c] text-stone-300 hover:bg-[#1d1b29] hover:text-white border border-white/10'
+                      : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                   }`}
                 >
                   {cat}
@@ -1065,7 +1071,7 @@ export const HomeView: React.FC = () => {
 
           return (
             <div className="w-full max-w-5xl mx-auto px-0.5 sm:px-3">
-              <div className="rounded-2xl bg-[#12151D] border border-purple-500/30 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+              <div className={`rounded-2xl ${NEON_VIOLET_CARD_SURFACE} p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg`}>
                 <div className="flex items-start sm:items-center gap-3 min-w-0">
                   <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-purple-500/25 to-pink-500/25 border border-purple-400/40 flex items-center justify-center shrink-0">
                     <UserRound className="w-5 h-5 text-pink-300" />
@@ -1101,7 +1107,7 @@ export const HomeView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openAvatarStudio(true)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1B1F29] hover:bg-[#242937] border border-purple-400/45 text-purple-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-all whitespace-nowrap"
+                    className={`min-h-[44px] px-4 py-2.5 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-purple-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-all whitespace-nowrap`}
                   >
                     <Lock className="w-3.5 h-3.5 text-pink-300 shrink-0" />
                     <span>Create AI Avatar (Preview Shell)</span>
@@ -1403,7 +1409,9 @@ export const HomeView: React.FC = () => {
                 {(() => {
                   const isShowcaseOnly = fullVideoBanner.type === 'SHOWCASE_ONLY';
                   const targetId = fullVideoBanner.linkedTemplateId || fullVideoBanner.targetTemplateId;
-                  const targetTpl = targetId ? templates.find((t) => t.id === targetId) : null;
+                  const targetTpl = targetId
+                    ? templates.find((t) => t.id === targetId && t.isActive !== false && (t as any).status !== 'draft')
+                    : null;
 
                   if (isShowcaseOnly || !targetTpl) {
                     return (

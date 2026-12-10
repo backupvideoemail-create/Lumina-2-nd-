@@ -11,8 +11,13 @@ import { isVideoMedia } from '../utils/mediaUtils';
 import {
   buildDiscoverableCatalog,
   isVideoTemplateItem,
-  matchesTemplateSearchQuery
+  matchesTemplateSearchQuery,
+  sortTemplatesForCatalogDisplay
 } from '../utils/templateCatalogFilter';
+import {
+  NEON_VIOLET_PANEL_SURFACE,
+  NEON_VIOLET_OPTION_SURFACE
+} from '../utils/neonSurfaceClasses';
 
 const PREFERRED_RATIO_ORDER: AspectRatio[] = ['9:16', '4:5', '1:1', '16:9'];
 
@@ -168,7 +173,7 @@ export const TemplatesView: React.FC = () => {
     }
   }, [aspectFilter, availableRatios]);
 
-  // 4. Final display list with aspect filter & sort
+  // 4. Final display list with aspect filter & sort (All = Videos first, Photos below; separate sorting per media group)
   const displayList = React.useMemo(() => {
     const filtered = templatesBeforeAspect.filter((tpl) => {
       if (aspectFilter !== 'all' && tpl.aspectRatio !== aspectFilter) {
@@ -177,18 +182,8 @@ export const TemplatesView: React.FC = () => {
       return true;
     });
 
-    if (sortBy === 'cost_asc') {
-      return [...filtered].sort((a, b) => (a.creditCost || 0) - (b.creditCost || 0));
-    }
-    if (sortBy === 'cost_desc') {
-      return [...filtered].sort((a, b) => (b.creditCost || 0) - (a.creditCost || 0));
-    }
-    return [...filtered].sort(
-      (a, b) =>
-        (b.likesCount || 0) - (a.likesCount || 0) ||
-        (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
-    );
-  }, [templatesBeforeAspect, aspectFilter, sortBy]);
+    return sortTemplatesForCatalogDisplay(filtered, filterType, sortBy);
+  }, [templatesBeforeAspect, aspectFilter, filterType, sortBy]);
 
   const hasDistinctCosts = React.useMemo(() => {
     const costs = new Set(displayList.map((t) => t.creditCost || 0));
@@ -291,7 +286,7 @@ export const TemplatesView: React.FC = () => {
 
             {/* Quick Segmented Control for All / Photos / Videos (Only shown when both photo & video templates exist) */}
             {hasMultipleFormats && (
-              <div className="flex items-center p-1 rounded-xl bg-stone-900 border border-white/10">
+              <div className={`flex items-center p-1 rounded-xl ${NEON_VIOLET_PANEL_SURFACE}`}>
                 <button
                   onClick={() => setFilterType('all')}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
@@ -329,7 +324,7 @@ export const TemplatesView: React.FC = () => {
 
         {/* Search Bar */}
         <div className="max-w-4xl mx-auto mt-3">
-          <div className="relative flex items-center rounded-xl luxury-surface-card luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_18px_-4px_rgba(245,215,127,0.36)]">
+          <div className={`relative flex items-center rounded-xl ${NEON_VIOLET_PANEL_SURFACE} luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_18px_-4px_rgba(245,215,127,0.36)]`}>
             <Search className="w-4 h-4 text-stone-400 ml-2.5" />
             <input
               type="text"
@@ -361,7 +356,7 @@ export const TemplatesView: React.FC = () => {
               className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 videoSubFilter === 'all_videos'
                   ? 'bg-amber-400/20 text-amber-200 border border-amber-400/50'
-                  : 'bg-white/5 text-stone-300 hover:bg-white/10 border border-white/10'
+                  : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
               }`}
             >
               All Videos ({videoCount})
@@ -372,7 +367,7 @@ export const TemplatesView: React.FC = () => {
               className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
                 videoSubFilter === 'faceswap'
                   ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold shadow'
-                  : 'bg-white/5 text-amber-200 hover:bg-white/10 border border-amber-500/25'
+                  : `${NEON_VIOLET_OPTION_SURFACE} text-amber-200 hover:text-amber-100`
               }`}
             >
               <Sparkles className="w-3 h-3" />
@@ -389,7 +384,7 @@ export const TemplatesView: React.FC = () => {
               className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                 effectiveSelectedCategories.length === 0
                   ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold shadow-[0_0_15px_rgba(212,175,55,0.4)]'
-                  : 'bg-white/5 text-stone-300 hover:bg-white/10 hover:text-white border border-white/5'
+                  : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
               }`}
             >
               <span>All Categories</span>
@@ -404,7 +399,7 @@ export const TemplatesView: React.FC = () => {
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                     isSelected
                       ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold shadow-[0_0_15px_rgba(212,175,55,0.4)]'
-                      : 'bg-white/5 text-stone-300 hover:bg-white/10 hover:text-white border border-white/5'
+                      : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
                   }`}
                 >
                   {cat === 'Dance' && <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />}
@@ -488,7 +483,7 @@ export const TemplatesView: React.FC = () => {
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as any)}
-                  className="bg-stone-900 border border-white/10 rounded-lg px-2 py-1 text-xs text-stone-300 focus:outline-none cursor-pointer"
+                  className={`${NEON_VIOLET_OPTION_SURFACE} rounded-lg px-2 py-1 text-xs text-stone-200 focus:outline-none cursor-pointer`}
                 >
                   <option value="trending">Trending (Popular)</option>
                   {hasDistinctCosts && <option value="cost_asc">Cost: Low to High</option>}

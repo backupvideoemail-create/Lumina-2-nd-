@@ -207,6 +207,11 @@ SLOT A / Person A: Person A slot image is strictly Person A's identity.
 SLOT B / Person B: Person B slot image is strictly Person B's identity.
 Keep Person A and Person B distinct; never blend, swap, or average their faces across the scene.`;
 
+export const COUPLE_OPTIONAL_PARTNER_PHOTO_MAPPING = `COUPLE INPUT MAPPING (OPTIONAL PARTNER — PRESERVE ORIGINAL PARTNER):
+SLOT A / Person A (IMAGE 1): Customer Person A photo replaces ONLY Person A's face and recognizable identity in TEMPLATE_AFTER_REFERENCE.
+SLOT B / Person B (SKIPPED): Customer did not upload a Partner photo. PRESERVE the original Partner / Person B's face, expression, pose, and appearance from TEMPLATE_AFTER_REFERENCE unchanged.
+Never duplicate Person A's face onto Person B, never blend their faces, and never remove Partner B.`;
+
 export const COUPLE_VIDEO_MAPPING = `COUPLE VIDEO IDENTITY MAPPING:
 SLOT A / Person A: Customer Person A reference image maps strictly to Subject A in the scene.
 SLOT B / Person B: Customer Person B reference image maps strictly to Subject B in the scene.
@@ -248,6 +253,8 @@ export interface PromptAssemblyOptions {
   workflow?: string;
   hasDrivingVideo?: boolean;
   isCouple?: boolean;
+  optionalPartner?: boolean;
+  hasPersonB?: boolean;
   wardrobeSource?: 'auto' | 'my_photo' | 'template';
   wardrobeSourceA?: 'auto' | 'my_photo' | 'template';
   wardrobeSourceB?: 'auto' | 'my_photo' | 'template';
@@ -265,7 +272,11 @@ export function buildUnifiedGenerationPrompt(options: PromptAssemblyOptions): st
   if (options.outputType === 'photo') {
     sections.push(PHOTO_GLOBAL_PROMPT);
     if (options.isCouple) {
-      sections.push(COUPLE_PHOTO_MAPPING);
+      if (options.optionalPartner && options.hasPersonB === false) {
+        sections.push(COUPLE_OPTIONAL_PARTNER_PHOTO_MAPPING);
+      } else {
+        sections.push(COUPLE_PHOTO_MAPPING);
+      }
     }
   } else if (options.outputType === 'video') {
     if (options.workflow === 'MOTION_TRANSFER') {
@@ -313,8 +324,12 @@ export function buildUnifiedGenerationPrompt(options: PromptAssemblyOptions): st
   // 4. Wardrobe Rules
   if (options.isCouple && (options.wardrobeSourceA || options.wardrobeSourceB)) {
     const wardA = getWardrobePrompt(options.wardrobeSourceA || 'auto').replace('WARDROBE SELECTION', 'PERSON A WARDROBE');
-    const wardB = getWardrobePrompt(options.wardrobeSourceB || 'auto').replace('WARDROBE SELECTION', 'PERSON B WARDROBE');
-    sections.push(`--- COUPLE INDEPENDENT WARDROBE ---\n${wardA}\n${wardB}`);
+    if (options.optionalPartner && options.hasPersonB === false) {
+      sections.push(`--- COUPLE INDEPENDENT WARDROBE ---\n${wardA}\nPERSON B WARDROBE: Strictly preserve original Partner B outfit from TEMPLATE_AFTER_REFERENCE.`);
+    } else {
+      const wardB = getWardrobePrompt(options.wardrobeSourceB || 'auto').replace('WARDROBE SELECTION', 'PERSON B WARDROBE');
+      sections.push(`--- COUPLE INDEPENDENT WARDROBE ---\n${wardA}\n${wardB}`);
+    }
   } else if (options.wardrobeSource) {
     sections.push(getWardrobePrompt(options.wardrobeSource));
   }

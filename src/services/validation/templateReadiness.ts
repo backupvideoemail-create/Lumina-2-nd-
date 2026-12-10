@@ -58,6 +58,70 @@ export function isExplicitCoupleTemplate(tpl: Partial<Template> | null | undefin
   return Boolean(tpl.isCouple === true || tpl.category === 'Couple');
 }
 
+export function isOptionalPartnerTemplate(tpl: Partial<Template> | null | undefined): boolean {
+  if (!isExplicitCoupleTemplate(tpl)) return false;
+  return Boolean((tpl as any)?.optionalPartner === true || (tpl as any)?.recipe?.optionalPartner === true);
+}
+
+export interface OptionalPartnerSupportResult {
+  supported: boolean;
+  reason: string;
+}
+
+/**
+ * Capability gate for Couple Mode Optional Partner (skipping Partner B while preserving
+ * the original Partner B from TEMPLATE_AFTER_REFERENCE).
+ * Fails closed unless the configured provider, adapter, model, and workflow verify single-person
+ * selective replacement while preserving an unreplaced partner in the reference image.
+ */
+export function supportsOptionalPartner(
+  tpl: Partial<Template> | null | undefined
+): OptionalPartnerSupportResult {
+  if (!tpl || typeof tpl !== 'object') {
+    return { supported: false, reason: 'Template configuration is missing.' };
+  }
+  const cap = resolveTemplateCapability(tpl);
+  if (cap.isSmartCanvas || cap.engine === 'SMART_TEMPLATE') {
+    return {
+      supported: false,
+      reason: 'Smart Canvas templates require both Person A and Person B photos.'
+    };
+  }
+  if (tpl.type === 'video') {
+    return {
+      supported: false,
+      reason: `Video workflow '${cap.workflow || 'VIDEO'}' (${cap.provider}) does not support skipping Partner B safely.`
+    };
+  }
+  const providerOk = cap.provider === 'gemini';
+  const adapterOk = cap.adapter === 'geminiAdapter';
+  const wfUpper = String(cap.workflow || '').trim().toUpperCase();
+  const isReservedVideoWf = [
+    'MOTION_TRANSFER',
+    'VIDEO_FACE_REPLACEMENT',
+    'OBJECT_SWAP',
+    'VIDEO_EDIT',
+    'IMAGE_TO_VIDEO',
+    'AVATAR_LIP_SYNC',
+    'AVATAR_SPEAK_SCRIPT'
+  ].includes(wfUpper);
+  const workflowOk =
+    wfUpper === 'PHOTO_GENERATION' ||
+    wfUpper === 'PHOTO_EDIT' ||
+    (Boolean(cap.modelEntry?.allowCustomStyleWorkflows) && !isReservedVideoWf);
+
+  if (!providerOk || !adapterOk || !workflowOk) {
+    return {
+      supported: false,
+      reason: `Provider '${cap.provider}' / workflow '${cap.workflow || 'unset'}' is not verified to preserve original Partner B.`
+    };
+  }
+  return {
+    supported: true,
+    reason: 'Supported by Gemini Photo reference editing (preserves original Partner B from TEMPLATE_AFTER_REFERENCE).'
+  };
+}
+
 function normalizeSlotRole(
   rawRole: unknown,
   slotId: string,
@@ -119,20 +183,36 @@ export function resolveTemplateInputSlots(tpl: Partial<Template> | null | undefi
     ? tpl.recipe!.requiredInputs!
     : [];
 
+  const optionalPartnerOn = isOptionalPartnerTemplate(tpl);
   if (rawList.length > 0) {
     return rawList
       .filter((s) => s && (s.type === 'image' || s.type === 'video'))
       .map((slot, idx) => {
         const slotId = String(slot.slotId || slot.id || `slot_${idx + 1}`).trim();
         const type: 'image' | 'video' = slot.type === 'video' ? 'video' : 'image';
+        const role = normalizeSlotRole(slot.role, slotId, type, isCouple, idx);
+        const isPersonBSlot =
+          isCouple &&
+          (role === 'CUSTOMER_SOURCE_PHOTO_PERSON_B' ||
+            slotId === 'partner_2' ||
+            slotId === 'slot_2');
+        const isRequired = isPersonBSlot ? !optionalPartnerOn : slot.isRequired !== false;
+        const description =
+          isPersonBSlot && optionalPartnerOn
+            ? 'Upload Partner Photo (Optional). Skip to keep the original partner.'
+            : slot.description;
+        const label =
+          isPersonBSlot && optionalPartnerOn
+            ? 'Partner Photo (Optional)'
+            : String(slot.label || (isCouple ? (idx === 0 ? 'Person A Photo' : 'Person B Photo') : 'Customer Input')).trim();
         return {
           id: String(slot.id || slotId).trim(),
           slotId,
-          label: String(slot.label || (isCouple ? (idx === 0 ? 'Person A Photo' : 'Person B Photo') : 'Customer Input')).trim(),
+          label,
           type,
-          role: normalizeSlotRole(slot.role, slotId, type, isCouple, idx),
-          isRequired: slot.isRequired !== false,
-          description: slot.description
+          role,
+          isRequired,
+          description
         };
       });
   }
@@ -158,11 +238,13 @@ export function resolveTemplateInputSlots(tpl: Partial<Template> | null | undefi
       {
         id: 'partner_2',
         slotId: 'partner_2',
-        label: 'Upload Partner Photo',
+        label: optionalPartnerOn ? 'Partner Photo (Optional)' : 'Upload Partner Photo',
         type: 'image',
         role: 'CUSTOMER_SOURCE_PHOTO_PERSON_B',
-        isRequired: true,
-        description: 'Partner की Photo (Person B / Girl)'
+        isRequired: !optionalPartnerOn,
+        description: optionalPartnerOn
+          ? 'Upload Partner Photo (Optional). Skip to keep the original partner.'
+          : 'Partner की Photo (Person B / Girl)'
       }
     ];
   }
@@ -276,6 +358,7 @@ export function computeTemplateConfigFingerprint(tpl: Partial<Template> | null |
     workflow: tpl.workflow || recipe.workflow || '',
     category: tpl.category || '',
     isCouple: isExplicitCoupleTemplate(tpl),
+    optionalPartner: isOptionalPartnerTemplate(tpl),
     aspectRatio: tpl.aspectRatio || '',
     resolutionLabel: tpl.resolutionLabel || '',
     durationSeconds: tpl.durationSeconds ?? null,
@@ -603,9 +686,27 @@ export function validateTemplateReadiness(
           slot.label.trim().length > 0 &&
           (slot.type === 'image' || slot.type === 'video')
       ));
+  const optionalPartnerRequested = Boolean(
+    (tpl as any).optionalPartner === true || (tpl.recipe as any)?.optionalPartner === true
+  );
+  const optionalPartnerSupport = supportsOptionalPartner(tpl);
+  if (optionalPartnerRequested) {
+    if (!isExplicitCoupleTemplate(tpl)) {
+      errors.push('OPTIONAL_PARTNER_UNSUPPORTED: Optional Partner toggle is only valid on Couple templates.');
+      requiredInputsValid = false;
+    } else if (!optionalPartnerSupport.supported) {
+      errors.push(`OPTIONAL_PARTNER_UNSUPPORTED: ${optionalPartnerSupport.reason}`);
+      requiredInputsValid = false;
+    }
+  }
+
   if (!requiredInputsValid) {
-    missingFields.push('requiredInputs');
-    errors.push('At least one valid required input slot (id, label, image/video type) is required.');
+    if (!missingFields.includes('requiredInputs') && !optionalPartnerRequested) {
+      missingFields.push('requiredInputs');
+    }
+    if (errors.length === 0) {
+      errors.push('At least one valid required input slot (id, label, image/video type) is required.');
+    }
   } else if (isExplicitCoupleTemplate(tpl)) {
     const personASlots = reqInputs.filter(
       (s) =>
@@ -625,27 +726,21 @@ export function validateTemplateReadiness(
       missingFields.push('requiredInputs(couple_slots)');
       errors.push('Couple templates require exactly one Person A slot and one Person B slot.');
       requiredInputsValid = false;
+    } else if (personASlots[0]?.isRequired === false) {
+      missingFields.push('requiredInputs(person_a)');
+      errors.push('Couple templates always require Person A photo slot.');
+      requiredInputsValid = false;
+    } else if (!optionalPartnerRequested && personBSlots[0]?.isRequired === false) {
+      missingFields.push('requiredInputs(person_b)');
+      errors.push('Mandatory Couple template requires Person B slot to be required when Optional Partner is OFF.');
+      requiredInputsValid = false;
     }
   }
 
-  // 7. Cover / Preview Media
-  const hasCover = isNonEmptyMediaRef(tpl.cover) || isNonEmptyMediaRef(tpl.coverImage) || isNonEmptyMediaRef(tpl.coverVideo);
-  const hasPreview =
-    tpl.type === 'video'
-      ? isNonEmptyMediaRef(tpl.preview) || isNonEmptyMediaRef(tpl.coverVideo) || isNonEmptyMediaRef(tpl.sampleResult) || isNonEmptyMediaRef(tpl.cover)
-      : isNonEmptyMediaRef(tpl.preview) || isNonEmptyMediaRef(tpl.cover) || isNonEmptyMediaRef(tpl.sampleResult) || isNonEmptyMediaRef(tpl.sampleAfter);
-  const coverAndPreviewMedia = hasCover && hasPreview;
-  if (!hasCover) {
-    missingFields.push('cover');
-    errors.push('Cover media URL is required.');
-  }
-  if (!hasPreview) {
-    missingFields.push('preview');
-    errors.push('Preview media URL is required.');
-  }
-
-  // 8. Required Generation Assets (driven by central capability requiredAssetRoles + legacy safeguards)
+  // 7 & 8. Essential Generation Assets + Display Cover/Preview Auto-Reuse (Stage E)
   let requiredGenerationAssets = true;
+  let coverAndPreviewMedia = true;
+
   if (
     (tpl.type === 'photo' && engine !== 'SMART_TEMPLATE') ||
     resolvedCap.requiredAssetRoles.includes('TEMPLATE_AFTER_REFERENCE')
@@ -660,30 +755,74 @@ export function validateTemplateReadiness(
       tpl.recipe?.referenceAssets?.[0];
     const safeCoverFallback =
       tpl.cover &&
+      !isRealVideoMediaRef(tpl.cover) &&
       tpl.cover !== tpl.sampleFaceThumbnail &&
       tpl.cover !== tpl.sampleBefore
         ? tpl.cover
         : undefined;
     const resolvedPhotoRef = explicitAfterRef || safeCoverFallback;
-    if (!isNonEmptyMediaRef(resolvedPhotoRef)) {
+    if (!isNonEmptyMediaRef(resolvedPhotoRef) || isRealVideoMediaRef(resolvedPhotoRef)) {
       missingFields.push('sampleResult/referenceImageUrl');
-      errors.push('Photo template requires a dedicated AFTER sample result or reference image asset (cannot substitute cover/face-thumbnail/before asset).');
+      errors.push(
+        'Photo template requires a dedicated AFTER sample result / reference image (TEMPLATE_AFTER_REFERENCE); Face Thumbnail or BEFORE sample cannot substitute.'
+      );
       requiredGenerationAssets = false;
+      coverAndPreviewMedia = false;
     }
   } else if (tpl.type === 'video' || resolvedCap.requiredAssetRoles.includes('TEMPLATE_DRIVING_VIDEO')) {
     const needsDrivingVideo =
       resolvedCap.requiredAssetRoles.includes('TEMPLATE_DRIVING_VIDEO') ||
       resolvedWorkflow === 'MOTION_TRANSFER' ||
+      resolvedWorkflow === 'VIDEO_FACE_REPLACEMENT' ||
       resolvedWorkflow === 'OBJECT_SWAP' ||
       Boolean(tpl.isFaceSwap) ||
       resolvedProvider === 'higgsfield';
+    const rawDriving = tpl.drivingVideoUrl || tpl.recipe?.drivingVideoUrl;
+
     if (needsDrivingVideo) {
-      const hasDriving = isNonEmptyMediaRef(tpl.drivingVideoUrl) || isNonEmptyMediaRef(tpl.recipe?.drivingVideoUrl) || Boolean(tpl.faceSwapSceneId);
+      const hasDriving = isRealVideoMediaRef(rawDriving) || Boolean(tpl.faceSwapSceneId);
       if (!hasDriving) {
-        missingFields.push('drivingVideoUrl');
-        errors.push(`Video workflow '${resolvedWorkflow}' requires a driving/reference video asset.`);
+        if (isNonEmptyMediaRef(rawDriving)) {
+          missingFields.push('drivingVideoUrl(real_video)');
+          errors.push('Driving video asset (TEMPLATE_DRIVING_VIDEO) must be a valid MP4/MOV/WEBM video, not a static image.');
+        } else {
+          missingFields.push('drivingVideoUrl');
+          errors.push(`Video workflow '${resolvedWorkflow}' requires a driving/reference video asset (TEMPLATE_DRIVING_VIDEO).`);
+        }
         requiredGenerationAssets = false;
       }
+      const hasStillPoster =
+        (isNonEmptyMediaRef(tpl.coverImage) && !isRealVideoMediaRef(tpl.coverImage)) ||
+        (isNonEmptyMediaRef(tpl.posterWebpUrl) && !isRealVideoMediaRef(tpl.posterWebpUrl)) ||
+        (isNonEmptyMediaRef(tpl.posterUrl) && !isRealVideoMediaRef(tpl.posterUrl));
+      if (!hasStillPoster) {
+        warnings.push('No still cover/poster image uploaded; runtime uses auto-generated first-frame poster.');
+      }
+    } else {
+      const hasCover = isNonEmptyMediaRef(tpl.cover) || isNonEmptyMediaRef(tpl.coverImage) || isNonEmptyMediaRef(tpl.coverVideo);
+      const hasPreview =
+        isNonEmptyMediaRef(tpl.preview) ||
+        isNonEmptyMediaRef(tpl.coverVideo) ||
+        isNonEmptyMediaRef(tpl.sampleResult) ||
+        isNonEmptyMediaRef(tpl.cover);
+      if (!hasCover && !hasPreview) {
+        missingFields.push('cover/preview');
+        errors.push('At least one cover or preview media URL is required for this video workflow.');
+        coverAndPreviewMedia = false;
+      }
+    }
+  } else {
+    // SMART_TEMPLATE Photo
+    const hasDisplayRef =
+      isNonEmptyMediaRef(tpl.cover) ||
+      isNonEmptyMediaRef(tpl.coverImage) ||
+      isNonEmptyMediaRef(tpl.preview) ||
+      isNonEmptyMediaRef(tpl.sampleResult) ||
+      isNonEmptyMediaRef(tpl.sampleAfter);
+    if (!hasDisplayRef) {
+      missingFields.push('cover');
+      errors.push('Cover/sample image URL is required.');
+      coverAndPreviewMedia = false;
     }
   }
 
@@ -1127,7 +1266,7 @@ export function didTemplateExecutionRecipeChange(
   existing: Partial<Template>,
   updates: Partial<Template>
 ): boolean {
-  const scalarKeys: Array<keyof Template> = [
+  const scalarKeys: string[] = [
     'type',
     'engine',
     'provider',
@@ -1136,6 +1275,7 @@ export function didTemplateExecutionRecipeChange(
     'workflow',
     'category',
     'isCouple',
+    'optionalPartner',
     'aspectRatio',
     'resolutionLabel',
     'durationSeconds',
@@ -1154,7 +1294,7 @@ export function didTemplateExecutionRecipeChange(
   ];
 
   for (const key of scalarKeys) {
-    if (updates[key] !== undefined && updates[key] !== existing[key]) {
+    if ((updates as any)[key] !== undefined && (updates as any)[key] !== (existing as any)[key]) {
       return true;
     }
   }

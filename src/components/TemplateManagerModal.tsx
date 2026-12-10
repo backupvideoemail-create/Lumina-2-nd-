@@ -71,8 +71,10 @@ import {
   normalizeFaceSwapSceneAdminStatus,
   CanonicalTemplateReadinessStatus,
   resolveTemplateInputSlots,
-  requiresCustomerPhotoPersonalization
+  requiresCustomerPhotoPersonalization,
+  supportsOptionalPartner
 } from '../services/validation/templateReadiness';
+import { isVideoTemplateItem } from '../utils/templateCatalogFilter';
 import {
   HomeBannerItem,
   DEFAULT_BANNER_DURATION_SECONDS,
@@ -290,6 +292,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   // Input Type Enforcement: 'IMAGE_ONLY' | 'VIDEO_ONLY' | 'IMAGE_OR_VIDEO'
   const [tplInputType, setTplInputType] = useState<TemplateInputType>('IMAGE_ONLY');
   const [tplRequiredInputs, setTplRequiredInputs] = useState<TemplateInputDef[]>([]);
+  const [tplOptionalPartner, setTplOptionalPartner] = useState<boolean>(false);
 
   // BULK PHOTO IMPORT & CATEGORY-LEVEL PROMPTS STATE
   const [categoryPromptsMap, setCategoryPromptsMap] = useState<Record<string, string>>(DEFAULT_CATEGORY_PROMPTS);
@@ -532,6 +535,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [bannerIsActive, setBannerIsActive] = useState(true);
   const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
   const [bannerType, setBannerType] = useState<'SHOWCASE_ONLY' | 'LINKED_TEMPLATE'>('SHOWCASE_ONLY');
+  const [bannerTemplateFilter, setBannerTemplateFilter] = useState<'all' | 'video' | 'photo'>('video');
   const [bannerCropX, setBannerCropX] = useState<number>(0);
   const [bannerCropY, setBannerCropY] = useState<number>(0);
   const [bannerCropZoom, setBannerCropZoom] = useState<number>(1);
@@ -1370,6 +1374,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplSampleBefore(tpl.sampleBefore || '');
     setTplDetectedType(tpl.type);
     setTplInputType(tpl.inputType || (tpl.type === 'video' ? 'IMAGE_OR_VIDEO' : 'IMAGE_ONLY'));
+    setTplOptionalPartner(Boolean((tpl as any).optionalPartner === true || (tpl.recipe as any)?.optionalPartner === true));
     if (tpl.requiredInputs && tpl.requiredInputs.length > 0) {
       setTplRequiredInputs(tpl.requiredInputs);
     } else if (tpl.category === 'Couple') {
@@ -1649,7 +1654,31 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
       setTplUploadStage('Saving template to database...');
 
-      const recipePayload = {
+      const isCoupleSelected = tplCategory === 'Couple' || Boolean(editingTemplate?.isCouple);
+      const effectiveOptionalPartner = Boolean(isCoupleSelected && tplOptionalPartner);
+      const effectiveRequiredInputs =
+        tplRequiredInputs.length > 0
+          ? tplRequiredInputs.map((slot) => {
+              const isPersonBSlot =
+                isCoupleSelected &&
+                (slot.id === 'partner_2' ||
+                  slot.slotId === 'partner_2' ||
+                  slot.role === 'person_b' ||
+                  slot.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_B');
+              return isPersonBSlot
+                ? {
+                    ...slot,
+                    isRequired: !effectiveOptionalPartner,
+                    label: effectiveOptionalPartner ? 'Partner Photo (Optional)' : slot.label || 'Partner की Photo',
+                    description: effectiveOptionalPartner
+                      ? 'Upload Partner Photo (Optional). Skip to keep the original partner.'
+                      : slot.description
+                  }
+                : slot;
+            })
+          : undefined;
+
+      const recipePayload: any = {
         version: '1.0',
         inputType: tplInputType,
         provider: recipeProvider,
@@ -1660,6 +1689,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         workflow: recipeWorkflow,
         routingMode: tplRoutingMode,
         operation: tplOperation,
+        optionalPartner: effectiveOptionalPartner,
         ...(autoRecPreview ? { recommendedModel: autoRecPreview.recommendedModelId, recommendationReason: autoRecPreview.reason } : {}),
         aspectRatio: tplAspectRatio,
         duration: resolvedDuration,
@@ -1667,7 +1697,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         sampleFaceThumbnail: uploadedSampleFace || undefined,
         sampleBefore: uploadedSampleBefore || undefined,
         sampleResult: uploadedSampleResult || undefined,
-        requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined
+        requiredInputs: effectiveRequiredInputs
       };
 
       const saveController = new AbortController();
@@ -1683,6 +1713,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             aspectRatio: tplAspectRatio,
             isFeatured: tplIsFeatured,
             isActive: tplIsActive,
+            isCouple: isCoupleSelected,
+            optionalPartner: effectiveOptionalPartner,
             badge: tplBadge || undefined,
             tags,
             type: tplDetectedType,
@@ -1697,7 +1729,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             resolutionLabel: tplResolutionLabel,
             durationSeconds: resolvedDuration,
             recipe: recipePayload,
-            requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined,
+            requiredInputs: effectiveRequiredInputs,
             customerCustomizationOptions: tplCustomOptions,
             providerCostUsd: resolveAuthoritativeTemplatePricing({
               modelId: recipeModel,
@@ -1800,7 +1832,18 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           }
         } else {
           // CREATE new (incomplete submissions are safely stored server-side as DRAFT_INCOMPLETE instead of publishing broken live cards)
-          const effectiveCover = uploadedCoverImage || uploadedSampleResult || uploadedMediaPreview;
+          const isVideoMediaStr = (val?: string) =>
+            Boolean(val && (/^data:video\//i.test(val) || /\.(mp4|mov|webm|m3u8)(\?|$)/i.test(val)));
+          const safeStillCoverImage =
+            uploadedCoverImage && !isVideoMediaStr(uploadedCoverImage)
+              ? uploadedCoverImage
+              : uploadedSampleResult && !isVideoMediaStr(uploadedSampleResult)
+              ? uploadedSampleResult
+              : '';
+          const effectiveCover =
+            tplDetectedType === 'video'
+              ? safeStillCoverImage || uploadedMediaPreview || uploadedDrivingVideo
+              : safeStillCoverImage || uploadedMediaPreview;
           const createPayload: any = {
             title: tplTitle.trim(),
             description: tplDescription.trim() || `Trending ${tplCategory} AI Template`,
@@ -1808,13 +1851,15 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             aspectRatio: tplAspectRatio,
             isFeatured: tplIsFeatured,
             isActive: tplIsActive,
+            isCouple: isCoupleSelected,
+            optionalPartner: effectiveOptionalPartner,
             badge: tplBadge || undefined,
             tags,
             type: tplDetectedType,
             inputType: tplInputType,
             mediaBase64: uploadedMediaPreview || effectiveCover || undefined,
             cover: effectiveCover || undefined,
-            coverImage: uploadedCoverImage || undefined,
+            coverImage: safeStillCoverImage || undefined,
             ...(uploadedCoverVideo.startsWith('data:')
               ? { coverVideoBase64: uploadedCoverVideo }
               : uploadedCoverVideo
@@ -1834,7 +1879,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             resolutionLabel: tplResolutionLabel,
             durationSeconds: resolvedDuration,
             recipe: recipePayload,
-            requiredInputs: tplRequiredInputs.length > 0 ? tplRequiredInputs : undefined,
+            requiredInputs: effectiveRequiredInputs,
             customerCustomizationOptions: tplCustomOptions.length > 0 ? tplCustomOptions : undefined,
             providerCostUsd: resolveAuthoritativeTemplatePricing({
               modelId: recipeModel,
@@ -1879,6 +1924,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             setTplSampleBefore('');
             setRecipeDrivingVideoPreview('');
             setRecipeDrivingVideoUrl('');
+            setTplOptionalPartner(false);
             setTplCustomOptions([]);
             setCustomOptionDrafts([]);
             setCustomOptionsError(null);
@@ -2795,6 +2841,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       showNotification('Please upload an image or video for the banner', 'error');
       return;
     }
+    if (bannerType === 'LINKED_TEMPLATE') {
+      const cleanTargetId = bannerTargetId.trim();
+      const targetTpl = displayTemplates.find(
+        (t) => t.id === cleanTargetId && t.isActive !== false && (t as any).status !== 'draft'
+      );
+      if (!cleanTargetId || !targetTpl) {
+        showNotification('Please select an active, published template for this Linked Banner.', 'error');
+        return;
+      }
+    }
 
     setIsSubmitting(true);
     try {
@@ -2932,10 +2988,13 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setBannerSubtitle(b.subtitle || '');
     setBannerBadge(b.badge || 'VIRAL NOW');
     setBannerCategory(b.category || 'Trending');
-    setBannerTargetId(b.targetTemplateId || b.linkedTemplateId || '');
+    const resolvedTargetId = b.targetTemplateId || b.linkedTemplateId || '';
+    setBannerTargetId(resolvedTargetId);
     setBannerMediaPreview(b.coverMedia || b.image || '');
     setBannerIsActive(b.isActive !== false);
     setBannerType(b.type || (b.linkedTemplateId || b.targetTemplateId ? 'LINKED_TEMPLATE' : 'SHOWCASE_ONLY'));
+    const linkedTpl = resolvedTargetId ? displayTemplates.find((t) => t.id === resolvedTargetId) : undefined;
+    setBannerTemplateFilter(linkedTpl ? (isVideoTemplateItem(linkedTpl) ? 'video' : 'photo') : 'video');
     setBannerCropX(b.crop?.positionX || 0);
     setBannerCropY(b.crop?.positionY || 0);
     setBannerCropZoom(b.crop?.zoom || 1);
@@ -5414,7 +5473,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
                         <span>3. AFTER / Sample Result (आफ्टर फाइनल रिजल्ट)</span>
                       </span>
-                      <span className="text-[9px] text-emerald-400 font-bold">Auto-assigned as Cover Photo</span>
+                      <span className={`text-[9px] font-bold ${tplDetectedType === 'photo' && tplEngine !== 'SMART_TEMPLATE' ? 'text-emerald-400' : 'text-stone-400'}`}>
+                        {tplDetectedType === 'photo' && tplEngine !== 'SMART_TEMPLATE'
+                          ? 'Required · Auto-assigned as Cover Photo'
+                          : 'Optional Demo · Poster/Cover used if uploaded'}
+                      </span>
                     </div>
 
                     <input
@@ -6148,9 +6211,13 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] font-bold text-stone-200 flex items-center gap-1.5">
                         <VideoIcon className="w-3.5 h-3.5 text-pink-400" />
-                        <span>Reference / Driving Video (If Required)</span>
+                        <span>Reference / Driving Video (TEMPLATE_DRIVING_VIDEO)</span>
                       </label>
-                      <span className="text-[9px] text-stone-400">For Motion Transfer</span>
+                      <span className={`text-[9px] font-bold ${tplDetectedType === 'video' && (recipeProvider === 'higgsfield' || ['MOTION_TRANSFER', 'VIDEO_FACE_REPLACEMENT', 'OBJECT_SWAP'].includes(recipeWorkflow.toUpperCase())) ? 'text-amber-300' : 'text-stone-400'}`}>
+                        {tplDetectedType === 'video' && (recipeProvider === 'higgsfield' || ['MOTION_TRANSFER', 'VIDEO_FACE_REPLACEMENT', 'OBJECT_SWAP'].includes(recipeWorkflow.toUpperCase()))
+                          ? 'Required for Video / FaceSwap'
+                          : 'Optional unless Motion/FaceSwap'}
+                      </span>
                     </div>
 
                     <p className="text-[10px] text-stone-400 leading-normal">
@@ -6551,6 +6618,52 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       </select>
                     </div>
                   </div>
+
+                  {/* Couple Mode: Optional Partner Toggle (Capability-Gated) */}
+                  {(tplCategory === 'Couple' || Boolean(editingTemplate?.isCouple)) && (() => {
+                    const optSupport = supportsOptionalPartner({
+                      type: tplDetectedType,
+                      engine: tplEngine,
+                      provider: recipeProvider,
+                      model: recipeModel,
+                      workflow: recipeWorkflow,
+                      isCouple: true
+                    } as Partial<Template>);
+                    return (
+                      <div className="p-3 rounded-xl bg-black/50 border border-amber-500/25 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="text-xs font-bold text-white block">Optional Partner: {tplOptionalPartner ? 'ON' : 'OFF'}</span>
+                            <span className="text-[10px] text-stone-400 block">
+                              Allow single-person upload to replace Person A while keeping the original Partner in the reference scene.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!optSupport.supported && !tplOptionalPartner}
+                            onClick={() => {
+                              if (!optSupport.supported && !tplOptionalPartner) return;
+                              setTplOptionalPartner((prev) => !prev);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer shrink-0 ${
+                              tplOptionalPartner
+                                ? optSupport.supported
+                                  ? 'bg-emerald-500 text-stone-950'
+                                  : 'bg-rose-500 text-white'
+                                : optSupport.supported
+                                ? 'bg-white/10 text-stone-200 hover:bg-white/15 border border-white/15'
+                                : 'bg-white/5 text-stone-500 border border-white/10 cursor-not-allowed'
+                            }`}
+                          >
+                            {tplOptionalPartner ? 'ON' : 'OFF'}
+                          </button>
+                        </div>
+                        <p className={`text-[10px] ${optSupport.supported ? 'text-emerald-300/90' : 'text-amber-300/90'}`}>
+                          {optSupport.reason}
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   {/* Dynamic Auto Credit Preview or Manual Cost Config */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -7047,35 +7160,81 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </p>
                 </div>
 
-                {/* If Linked Template: Choose Template to Link */}
-                {bannerType === 'LINKED_TEMPLATE' && (
-                  <div className="space-y-1.5 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30">
-                    <label className="text-xs font-bold text-amber-300 block">Link to Published Template</label>
-                    <select
-                      value={bannerTargetId}
-                      onChange={(e) => {
-                        const targetId = e.target.value;
-                        setBannerTargetId(targetId);
-                        const found = displayTemplates.find((t) => t.id === targetId);
-                        if (found) {
-                          if (!bannerTitle || bannerTitle === 'e.g. Retro 80s Bollywood') setBannerTitle(found.title);
-                          setBannerCategory(found.category);
-                          if (!bannerMediaPreview) {
-                            setBannerMediaPreview(found.sampleResult || found.cover || found.preview || '');
+                {/* If Linked Template: Choose Template to Link (All / Video / Photo, default Video) */}
+                {bannerType === 'LINKED_TEMPLATE' && (() => {
+                  const eligibleTemplates = displayTemplates.filter(
+                    (tpl) => tpl && tpl.id && tpl.isActive !== false && (tpl as any).status !== 'draft'
+                  );
+                  const filteredTemplates = eligibleTemplates.filter((tpl) => {
+                    const isVid = isVideoTemplateItem(tpl);
+                    if (bannerTemplateFilter === 'video') return isVid;
+                    if (bannerTemplateFilter === 'photo') return !isVid;
+                    return true;
+                  });
+                  const videoCount = eligibleTemplates.filter((t) => isVideoTemplateItem(t)).length;
+                  const photoCount = eligibleTemplates.length - videoCount;
+
+                  return (
+                    <div className="space-y-2 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-amber-300">Link to Published Template</label>
+                        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-black/70 border border-white/10">
+                          {(
+                            [
+                              { id: 'video', label: `Video (${videoCount})` },
+                              { id: 'photo', label: `Photo (${photoCount})` },
+                              { id: 'all', label: `All (${eligibleTemplates.length})` }
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setBannerTemplateFilter(tab.id)}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                bannerTemplateFilter === tab.id
+                                  ? 'bg-[#d4af37] text-stone-950 shadow-sm'
+                                  : 'text-stone-300 hover:text-white'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <select
+                        value={bannerTargetId}
+                        onChange={(e) => {
+                          const targetId = e.target.value;
+                          setBannerTargetId(targetId);
+                          const found = eligibleTemplates.find((t) => t.id === targetId);
+                          if (found) {
+                            if (!bannerTitle || bannerTitle === 'e.g. Retro 80s Bollywood') setBannerTitle(found.title);
+                            setBannerCategory(found.category);
+                            if (!bannerMediaPreview) {
+                              setBannerMediaPreview(found.sampleResult || found.cover || found.preview || '');
+                            }
                           }
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-xl bg-black border border-amber-500/40 text-xs text-white focus:outline-none"
-                    >
-                      <option value="">-- Choose a template to link --</option>
-                      {displayTemplates.map((tpl) => (
-                        <option key={tpl.id} value={tpl.id}>
-                          {tpl.title} ({tpl.category} · {tpl.type})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-black border border-amber-500/40 text-xs text-white focus:outline-none"
+                      >
+                        <option value="">-- Choose a published template to link --</option>
+                        {filteredTemplates.map((tpl) => {
+                          const typeLabel = isVideoTemplateItem(tpl) ? 'Video' : 'Photo';
+                          return (
+                            <option key={tpl.id} value={tpl.id}>
+                              [{typeLabel}] {tpl.title} · {tpl.category}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {filteredTemplates.length === 0 && (
+                        <p className="text-[11px] text-amber-200/80">
+                          No published {bannerTemplateFilter === 'all' ? '' : `${bannerTemplateFilter} `}templates found. Switch filter or publish a template first.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Media Upload & 1:1 Square Crop & Pan / Zoom Controls */}
                 <div className="space-y-2 p-3 rounded-2xl bg-stone-900/90 border border-white/10">
