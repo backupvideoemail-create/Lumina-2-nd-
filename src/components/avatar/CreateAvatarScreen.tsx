@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -89,13 +89,25 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
 
   const photoInputRef = useRef<HTMLInputElement>(null);
   const voiceInputRef = useRef<HTMLInputElement>(null);
+  const blobUrlsRef = useRef<{ photo?: string; voice?: string }>({});
+  const submitInFlightRef = useRef(false);
+  const atCreateLimit = !isEditing && activeCount >= maxProfiles;
+
+  useEffect(() => {
+    return () => {
+      if (blobUrlsRef.current.photo) URL.revokeObjectURL(blobUrlsRef.current.photo);
+      if (blobUrlsRef.current.voice) URL.revokeObjectURL(blobUrlsRef.current.voice);
+    };
+  }, []);
 
   const needsPhotoConsent = !isEditing || photoReplaced;
   const hasVoiceAttached = Boolean(voiceSamplePreviewUrl && !voiceRemoved);
   const needsVoiceConsent = hasVoiceAttached && (!isEditing || voiceReplacedOrAdded);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setFormError(null);
     if (file.size > MAX_PHOTO_BYTES) {
@@ -104,7 +116,15 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      if (!dataUrl.startsWith('data:image/')) {
+        setFormError('Please select a valid JPG, PNG, or WebP portrait image.');
+        return;
+      }
+      if (blobUrlsRef.current.photo) {
+        URL.revokeObjectURL(blobUrlsRef.current.photo);
+      }
       const localUrl = URL.createObjectURL(file);
+      blobUrlsRef.current.photo = localUrl;
       setPhotoPreviewUrl(localUrl);
       setNewPhotoBase64(dataUrl);
       setPhotoReplaced(true);
@@ -115,7 +135,9 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   const handleVoiceSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setFormError(null);
     if (file.size > MAX_AUDIO_BYTES) {
@@ -124,7 +146,15 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      if (!dataUrl.startsWith('data:audio/')) {
+        setFormError('Please select a valid MP3, WAV, M4A, AAC, or OGG voice sample.');
+        return;
+      }
+      if (blobUrlsRef.current.voice) {
+        URL.revokeObjectURL(blobUrlsRef.current.voice);
+      }
       const localUrl = URL.createObjectURL(file);
+      blobUrlsRef.current.voice = localUrl;
       setVoiceSampleName(file.name);
       setVoiceSamplePreviewUrl(localUrl);
       setNewVoiceBase64(dataUrl);
@@ -137,6 +167,10 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   const handleRemoveVoice = () => {
+    if (blobUrlsRef.current.voice) {
+      URL.revokeObjectURL(blobUrlsRef.current.voice);
+      blobUrlsRef.current.voice = undefined;
+    }
     setVoiceSampleName('');
     setVoiceSamplePreviewUrl('');
     setNewVoiceBase64('');
@@ -147,13 +181,13 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   const validateAndSave = async (goToLipSync: boolean) => {
-    if (isSaving) return;
+    if (isSaving || submitInFlightRef.current) return;
     const cleanName = name.trim();
     if (!cleanName) {
       setFormError('Please enter a name for your Avatar Profile.');
       return;
     }
-    if (!isEditing && activeCount >= maxProfiles) {
+    if (atCreateLimit) {
       setFormError(`Maximum ${maxProfiles} active Avatar Profiles allowed. Please delete one first.`);
       return;
     }
@@ -192,6 +226,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
       return;
     }
 
+    submitInFlightRef.current = true;
     setIsSaving(true);
     try {
       if (isEditing && existingProfile) {
@@ -212,7 +247,6 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
         });
         if (!res.ok) {
           setFormError(res.error || 'Could not update Avatar Profile.');
-          setIsSaving(false);
           return;
         }
         onSaved(goToLipSync);
@@ -231,12 +265,12 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
         });
         if (!res.ok) {
           setFormError(res.error || 'Could not save Avatar Profile.');
-          setIsSaving(false);
           return;
         }
         onSaved(goToLipSync);
       }
     } finally {
+      submitInFlightRef.current = false;
       setIsSaving(false);
     }
   };
@@ -269,6 +303,15 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
+        {atCreateLimit && (
+          <div className="p-3.5 rounded-2xl bg-amber-950/50 border border-amber-400/45 text-xs text-amber-200 flex items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>
+              Maximum {maxProfiles} active Avatar Profiles reached. Delete one existing profile before creating a new one.
+            </span>
+          </div>
+        )}
+
         {formError && (
           <div className="p-3.5 rounded-2xl bg-rose-950/60 border border-rose-500/45 text-xs text-rose-200 flex items-center gap-2.5">
             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
@@ -487,18 +530,18 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           <button
             type="button"
-            disabled={isSaving}
+            disabled={isSaving || atCreateLimit}
             onClick={() => validateAndSave(false)}
-            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white cursor-pointer transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
+            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
           >
             {isSaving && <RefreshCw className="w-4 h-4 animate-spin" />}
             <span>{isEditing ? 'Save Changes' : 'Save Avatar Profile'}</span>
           </button>
           <button
             type="button"
-            disabled={isSaving}
+            disabled={isSaving || atCreateLimit}
             onClick={() => validateAndSave(true)}
-            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
           >
             {isSaving && <RefreshCw className="w-4 h-4 animate-spin" />}
             <span>{isEditing ? 'Save & Open Lip-Sync' : 'Save & Open Lip-Sync'}</span>

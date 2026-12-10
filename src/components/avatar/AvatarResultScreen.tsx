@@ -11,7 +11,8 @@ import {
   MessageCircle,
   ShieldCheck,
   X,
-  Clock
+  Clock,
+  FolderHeart
 } from 'lucide-react';
 import { AiAvatarDemoResult, AiAvatarJobStage, GenerationState } from '../../types';
 import { useApp } from '../../context/AppContext';
@@ -21,6 +22,7 @@ import { AuthorizedAvatarImage, AuthorizedAvatarVideo } from './AuthorizedAvatar
 interface AvatarResultScreenProps {
   result: AiAvatarDemoResult;
   onBack: () => void;
+  onOpenCreations?: () => void;
 }
 
 const STAGE_STEPS: Array<{ id: AiAvatarJobStage; label: string }> = [
@@ -32,9 +34,10 @@ const STAGE_STEPS: Array<{ id: AiAvatarJobStage; label: string }> = [
 
 export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   result,
-  onBack
+  onBack,
+  onOpenCreations
 }) => {
-  const { pollAiAvatarJob, refreshGenerations, refreshUserData, reportAiAvatarGeneration } = useApp();
+  const { pollAiAvatarJob, refreshGenerations, refreshUserData, reportAiAvatarGeneration, setActiveTab } = useApp();
 
   const [stage, setStage] = useState<AiAvatarJobStage>(result.stage);
   const [status, setStatus] = useState<GenerationState | undefined>(result.status);
@@ -42,6 +45,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | undefined>(result.errorMessage);
   const [refundStatus, setRefundStatus] = useState<AiAvatarDemoResult['refundStatus']>(result.refundStatus);
   const [creditCost, setCreditCost] = useState<number | undefined>(result.creditCost);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [isManualPolling, setIsManualPolling] = useState(false);
 
   const [isDownloading, setIsDownloading] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
@@ -60,6 +65,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     setErrorMessage(result.errorMessage);
     setRefundStatus(result.refundStatus);
     setCreditCost(result.creditCost);
+    setPollError(null);
   }, [result]);
 
   // Demo-only progression strictly isolated to isDemoPreview === true
@@ -75,27 +81,43 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     return () => clearTimeout(timer);
   }, [result.isDemoPreview, stage]);
 
-  // Live backend polling for Mode A real jobs
+  const isLiveJobActive =
+    !result.isDemoPreview &&
+    Boolean(result.generationId) &&
+    stage !== 'completed' &&
+    stage !== 'failed' &&
+    status !== 'submission_unknown';
+
+  const pollOnce = React.useCallback(async () => {
+    if (!result.generationId) return;
+    const res = await pollAiAvatarJob(result.generationId);
+    if (!res.ok || !res.generation) {
+      setPollError(res.error || 'Temporary status check delay — retrying…');
+      return;
+    }
+
+    setPollError(null);
+    const gen = res.generation;
+    if (res.stage) setStage(res.stage);
+    setStatus(gen.status);
+    if (gen.resultMediaUrl) setResultVideoUrl(gen.resultMediaUrl);
+    if (gen.error) setErrorMessage(gen.error);
+    if (gen.refundStatus) setRefundStatus(gen.refundStatus);
+    if (typeof gen.creditCost === 'number') setCreditCost(gen.creditCost);
+
+    if (gen.status === 'completed' || gen.status === 'failed' || gen.status === 'submission_unknown') {
+      await Promise.all([refreshGenerations(), refreshUserData()]);
+    }
+  }, [result.generationId, pollAiAvatarJob, refreshGenerations, refreshUserData]);
+
+  // Live backend polling for Mode A real jobs (single stable interval until terminal state)
   useEffect(() => {
-    if (result.isDemoPreview || !result.generationId) return;
-    if (stage === 'completed' || stage === 'failed' || status === 'submission_unknown') return;
+    if (!isLiveJobActive) return;
 
     let cancelled = false;
     const runPoll = async () => {
-      const res = await pollAiAvatarJob(result.generationId!);
-      if (cancelled || !res.ok || !res.generation) return;
-
-      const gen = res.generation;
-      if (res.stage) setStage(res.stage);
-      setStatus(gen.status);
-      if (gen.resultMediaUrl) setResultVideoUrl(gen.resultMediaUrl);
-      if (gen.error) setErrorMessage(gen.error);
-      if (gen.refundStatus) setRefundStatus(gen.refundStatus);
-      if (typeof gen.creditCost === 'number') setCreditCost(gen.creditCost);
-
-      if (gen.status === 'completed' || gen.status === 'failed') {
-        await Promise.all([refreshGenerations(), refreshUserData()]);
-      }
+      if (cancelled) return;
+      await pollOnce();
     };
 
     const interval = setInterval(runPoll, 2500);
@@ -105,9 +127,25 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
       cancelled = true;
       clearInterval(interval);
     };
-  }, [result.isDemoPreview, result.generationId, stage, status, pollAiAvatarJob, refreshGenerations, refreshUserData]);
+  }, [isLiveJobActive, pollOnce]);
+
+  const handleManualStatusRefresh = async () => {
+    if (!result.generationId || isManualPolling) return;
+    setIsManualPolling(true);
+    await pollOnce();
+    setIsManualPolling(false);
+  };
+
+  const handleNavigateCreations = () => {
+    if (onOpenCreations) {
+      onOpenCreations();
+    } else {
+      setActiveTab('creations');
+    }
+  };
 
   const isSubmissionUnknown = !result.isDemoPreview && status === 'submission_unknown';
+  const canShareOrDownload = result.isDemoPreview || (stage === 'completed' && !isSubmissionUnknown);
 
   const handleDownload = async () => {
     if (result.isDemoPreview) {
@@ -279,14 +317,16 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
               </>
             )}
 
-            {/* Mandatory AI-generated Transparency Label */}
-            <div className="absolute top-4 left-4 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-bold text-white pointer-events-none">
-              <Sparkles className="w-3.5 h-3.5 text-[#f5d77f]" />
-              <span>AI-generated · AI Prime Studio</span>
-            </div>
+            {/* Mandatory AI-generated Transparency Label + Private Output Tag (flex-wrap prevents 360px overlap) */}
+            <div className="absolute top-3 inset-x-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-[11px] sm:text-xs font-bold text-white">
+                <Sparkles className="w-3.5 h-3.5 text-[#f5d77f] shrink-0" />
+                <span>AI-generated · AI Prime Studio</span>
+              </div>
 
-            <div className="absolute top-4 right-4 z-10 px-2.5 py-1 rounded-xl bg-black/75 border border-white/15 text-[11px] font-semibold text-purple-200 pointer-events-none">
-              {result.isDemoPreview ? 'Private Demo Preview' : 'Private Studio Output'}
+              <div className="px-2.5 py-1 rounded-xl bg-black/75 border border-white/15 text-[11px] font-semibold text-purple-200">
+                {result.isDemoPreview ? 'Private Demo Preview' : 'Private Studio Output'}
+              </div>
             </div>
 
             {/* Submission Unknown Overlay (Freeze state — zero auto-refund / zero retry) */}
@@ -342,9 +382,15 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                     <span>
                       {result.isDemoPreview
                         ? 'UI preview mode · No credits charged'
-                        : refundStatus === 'refunded' && typeof creditCost === 'number'
-                        ? `${creditCost} Credits automatically refunded`
-                        : 'Credits automatically refunded'}
+                        : refundStatus === 'refunded'
+                        ? typeof creditCost === 'number' && creditCost > 0
+                          ? `${creditCost} Credits automatically refunded`
+                          : 'Credits automatically refunded'
+                        : refundStatus === 'refund_pending'
+                        ? 'Credit refund pending verification — check Wallet or Support'
+                        : creditCost === 0
+                        ? 'No credits charged'
+                        : 'Refund verification in progress — check Wallet'}
                     </span>
                   </div>
                 </div>
@@ -390,37 +436,73 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           </div>
         </section>
 
-        {/* Download & Share (with WhatsApp destination) */}
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* Download, My Creations & Share (with WhatsApp destination) */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             type="button"
-            disabled={isDownloading || (!result.isDemoPreview && stage !== 'completed')}
+            disabled={isDownloading || !canShareOrDownload}
             onClick={handleDownload}
-            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isDownloading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
             <span>{isDownloading ? 'Saving MP4…' : 'Download'}</span>
           </button>
 
-          <a
-            href={whatsappHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[48px] py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+          <button
+            type="button"
+            onClick={handleNavigateCreations}
+            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-[#d4af37]/35 text-sm font-bold text-[#f5d77f] flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
-            <MessageCircle className="w-4 h-4" />
-            <span>WhatsApp</span>
-          </a>
+            <FolderHeart className="w-4 h-4" />
+            <span>Open My Creations</span>
+          </button>
+
+          {canShareOrDownload ? (
+            <a
+              href={whatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[48px] py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled
+              className="min-h-[48px] py-3 px-4 rounded-2xl bg-emerald-600/40 text-white/60 text-sm font-bold flex items-center justify-center gap-2 cursor-not-allowed"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp</span>
+            </button>
+          )}
 
           <button
             type="button"
+            disabled={!canShareOrDownload}
             onClick={handleShare}
-            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Share2 className="w-4 h-4" />
             <span>{copiedShare ? 'Link Copied' : 'Share'}</span>
           </button>
         </section>
+
+        {pollError && isLiveJobActive && (
+          <div className="p-3 rounded-xl bg-[#12151D] border border-amber-500/35 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <span>{pollError}</span>
+            <button
+              type="button"
+              disabled={isManualPolling}
+              onClick={handleManualStatusRefresh}
+              className="min-h-[36px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 font-bold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isManualPolling ? 'animate-spin' : ''}`} />
+              <span>Check Status Now</span>
+            </button>
+          </div>
+        )}
 
         {downloadNotice && (
           <div className="p-3 rounded-xl bg-[#12151D] border border-amber-500/35 text-xs text-amber-200 text-center">

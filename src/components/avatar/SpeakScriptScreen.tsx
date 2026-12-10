@@ -38,6 +38,7 @@ interface SpeakScriptScreenProps {
 export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   avatars,
   walletBalance,
+  isGateOff,
   isModeBReady,
   onBack,
   onCreateNewAvatar
@@ -56,6 +57,13 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   const [tutorialOpen, setTutorialOpen] = useState(false);
 
   const staticAudioRef = useRef<HTMLAudioElement | null>(null);
+  const atProfileLimit = avatars.length >= 5;
+
+  useEffect(() => {
+    if (avatars.length > 0 && !avatars.some((a) => a.id === selectedAvatarId)) {
+      setSelectedAvatarId(avatars[0].id);
+    }
+  }, [avatars, selectedAvatarId]);
 
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
   const selectedPresetIndex = Math.max(
@@ -259,41 +267,55 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             <h2 className="text-sm sm:text-base font-extrabold text-white">1. Saved Avatar</h2>
             <button
               type="button"
+              disabled={atProfileLimit}
               onClick={onCreateNewAvatar}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>New Avatar</span>
+              <span>{atProfileLimit ? '5 / 5 Limit' : 'New Avatar'}</span>
             </button>
           </div>
 
-          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-            {avatars.map((avatar) => {
-              const isSelected = selectedAvatar?.id === avatar.id;
-              return (
-                <button
-                  key={avatar.id}
-                  type="button"
-                  onClick={() => setSelectedAvatarId(avatar.id)}
-                  className={`min-w-[140px] max-w-[160px] p-2.5 rounded-2xl border text-left transition-all cursor-pointer shrink-0 ${
-                    isSelected
-                      ? 'bg-[#1B1F29] border-[#d4af37]'
-                      : 'bg-[#07080C] border-white/10 hover:border-white/25'
-                  }`}
-                >
-                  <AuthorizedAvatarImage
-                    src={avatar.photoPreviewUrl}
-                    alt={avatar.name}
-                    className="w-full h-24 rounded-xl object-cover mb-2"
-                  />
-                  <p className="text-xs font-bold text-white truncate">{avatar.name}</p>
-                  <p className="text-[11px] text-stone-400 truncate">
-                    {avatar.voiceSamplePreviewUrl ? 'Photo + My Voice' : 'Photo Profile'}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
+          {avatars.length === 0 ? (
+            <div className="p-4 rounded-xl bg-[#07080C] border border-dashed border-white/15 text-center space-y-2">
+              <p className="text-xs text-stone-300">No saved Avatar Profiles yet.</p>
+              <button
+                type="button"
+                onClick={onCreateNewAvatar}
+                className="min-h-[40px] px-4 py-2 rounded-xl gold-button text-xs font-bold cursor-pointer"
+              >
+                Create My Avatar
+              </button>
+            </div>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+              {avatars.map((avatar) => {
+                const isSelected = selectedAvatar?.id === avatar.id;
+                return (
+                  <button
+                    key={avatar.id}
+                    type="button"
+                    onClick={() => setSelectedAvatarId(avatar.id)}
+                    className={`min-w-[140px] max-w-[160px] p-2.5 rounded-2xl border text-left transition-all cursor-pointer shrink-0 ${
+                      isSelected
+                        ? 'bg-[#1B1F29] border-[#d4af37]'
+                        : 'bg-[#07080C] border-white/10 hover:border-white/25'
+                    }`}
+                  >
+                    <AuthorizedAvatarImage
+                      src={avatar.photoPreviewUrl}
+                      alt={avatar.name}
+                      className="w-full h-24 rounded-xl object-cover mb-2"
+                    />
+                    <p className="text-xs font-bold text-white truncate">{avatar.name}</p>
+                    <p className="text-[11px] text-stone-400 truncate">
+                      {avatar.voiceSamplePreviewUrl ? 'Photo + My Voice' : 'Photo Profile'}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* 2. Spoken Script Preview (Read-only planning / voice sample inspection) */}
@@ -481,14 +503,21 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
               ) : (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p className="text-xs text-stone-300">
-                    No voice sample attached to <strong className="text-white">{selectedAvatar?.name}</strong> yet.
+                    {selectedAvatar
+                      ? (
+                        <>
+                          No voice sample attached to <strong className="text-white">{selectedAvatar.name}</strong> yet.
+                        </>
+                      )
+                      : 'No saved Avatar Profile yet.'}
                   </p>
                   <button
                     type="button"
+                    disabled={atProfileLimit}
                     onClick={onCreateNewAvatar}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/45 text-xs font-bold text-purple-200 cursor-pointer shrink-0"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/45 text-xs font-bold text-purple-200 cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Create Avatar with Voice Sample
+                    {atProfileLimit ? 'Edit a Saved Avatar to Add Voice' : 'Create Avatar with Voice Sample'}
                   </button>
                 </div>
               )}
@@ -511,7 +540,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
 
           <button
             type="button"
-            disabled={!isModeBReady}
+            disabled={isGateOff || !isModeBReady}
             className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl bg-white/10 border border-white/15 text-sm sm:text-base font-extrabold text-stone-400 flex items-center justify-center gap-2 cursor-not-allowed"
           >
             <Lock className="w-4 h-4 text-amber-300" />
