@@ -1,19 +1,60 @@
 import React, { useState } from 'react';
-import {
-  Wand2,
-  UserRound,
-  Image as ImageIcon,
-  Video,
-  ArrowRight,
-  Lock
-} from 'lucide-react';
+import { ScanFace, Clapperboard, Image as ImageIcon, ArrowRight, Lock } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Logo } from '../components/Logo';
 import { AvatarStudioShell } from '../components/avatar/AvatarStudioShell';
-import faceSwapCardImg from '../assets/images/studio_card_faceswap.webp';
-import avatarCardImg from '../assets/images/studio_card_avatar.webp';
-import photoTemplatesCardImg from '../assets/images/studio_card_photo_tpl.webp';
-import videoTemplatesCardImg from '../assets/images/studio_card_video_tpl.webp';
+import faceSwapCardImg from '../assets/images/studio_card_faceswap_beforeafter.webp';
+import avatarCardImg from '../assets/images/studio_card_avatar_hero.webp';
+
+/**
+ * Creator Studio Hub — premium visual layer.
+ *
+ * Visual-only: every callback, argument and feature-gate branch below is the same as before.
+ *
+ * Motion note: the "running light" on the two hero cards is a single oversized conic-gradient that is
+ * rotated with `transform` (the existing `laser-spin` utility). That animation is compositor-only
+ * (no layout / no paint per frame) and is switched off by the global `prefers-reduced-motion` rule.
+ * It only exists while this screen is mounted, so no other screen is affected.
+ * The two template buttons use a static glowing outline (no animation).
+ */
+
+// Comet-style travelling light: magenta/violet tail, white head, plus a small cyan comet on the opposite side.
+const RUNNING_LIGHT =
+  'conic-gradient(from 0deg, transparent 0deg 205deg, rgba(139,92,246,0.85) 262deg, #ff29a9 318deg, #ffffff 352deg, transparent 360deg),' +
+  'conic-gradient(from 180deg, transparent 0deg 250deg, rgba(0,213,255,0.8) 330deg, transparent 356deg)';
+
+const HERO_FRAME =
+  'group relative block h-full overflow-hidden rounded-3xl p-[2px] text-left ' +
+  'bg-gradient-to-br from-violet-500/60 via-fuchsia-500/40 to-violet-600/60 ' +
+  'shadow-[0_0_26px_-4px_rgba(217,70,239,0.55),0_0_60px_-24px_rgba(106,0,255,0.8)] ' +
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
+
+const HERO_INNER =
+  'relative flex h-full flex-col rounded-[22px] bg-gradient-to-b from-[#1d1338] via-[#130e26] to-[#0b0a15] p-3 sm:p-4';
+
+const TEMPLATE_FRAME =
+  'group relative block min-h-[84px] rounded-2xl p-[1.5px] text-left ' +
+  'bg-gradient-to-br from-fuchsia-400 via-violet-500 to-fuchsia-500 ' +
+  'shadow-[0_0_20px_-3px_rgba(217,70,239,0.6),0_0_44px_-18px_rgba(106,0,255,0.9)] transition ' +
+  'hover:brightness-110 active:scale-[0.98] ' +
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
+
+const TEMPLATE_INNER =
+  'flex min-h-[81px] items-center gap-2.5 rounded-[14.5px] bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-3 py-3 sm:gap-3 sm:px-4';
+
+// Bright reference gold, scoped to the two hero CTAs only (the shared `gold-button` token is left untouched).
+const CTA_PILL =
+  'relative z-10 -mt-6 mx-auto w-[84%] min-h-12 rounded-full inline-flex items-center justify-center gap-2 shrink-0 ' +
+  'bg-gradient-to-b from-[#ffd95a] via-[#ffc933] to-[#f0a800] text-[#1a1203] text-base font-bold ' +
+  'shadow-[0_8px_24px_-6px_rgba(255,200,60,0.55)] transition active:scale-[0.98] group-hover:brightness-105';
+
+const RunningLight: React.FC<{ seconds: number }> = ({ seconds }) => (
+  <span
+    aria-hidden="true"
+    className="laser-spin pointer-events-none absolute -inset-[150%] opacity-95 will-change-transform"
+    style={{ background: RUNNING_LIGHT, animationDuration: `${seconds}s` }}
+  />
+);
 
 export const StudioView: React.FC = () => {
   const {
@@ -42,272 +83,175 @@ export const StudioView: React.FC = () => {
     aiAvatarGate.enabled || Boolean(isAdmin && serverAdminVerified) || import.meta.env.DEV;
   const isAvatarGateOff = !aiAvatarGate.enabled;
 
+  const openTemplates = (type: 'photo' | 'video') => {
+    setFilterType(type);
+    setSelectedCategory('All');
+    setSelectedCategories([]);
+    setActiveTab('templates');
+  };
+
   return (
-    <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
-      {/* Header with Original AI Prime Studio Logo & "Creator Studio" Title */}
-      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <Logo size="sm" showText={false} />
-            <div className="min-w-0">
-              <h1 className="text-xl sm:text-2xl font-extrabold font-display tracking-tight text-white truncate">
-                Creator Studio
-              </h1>
-              <p className="text-xs text-stone-400 truncate">
-                AI Prime Studio · Choose a creation workspace
-              </p>
-            </div>
-          </div>
+    <div className="relative min-h-screen overflow-x-hidden bg-[#07080C] pb-28 text-stone-100">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[460px] bg-[radial-gradient(ellipse_at_top,rgba(106,0,255,0.26),transparent_68%)]"
+      />
+
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#07080C]/85 px-4 py-2.5 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+          <Logo size="sm" />
+          <h1 className="text-sm font-semibold tracking-wide text-stone-200">Creator Studio</h1>
         </div>
       </header>
 
-      <div className="max-w-5xl mx-auto px-4 pt-6 space-y-5">
-        {/* Primary Row: 2 Large Studio Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* 1. Large Create Own / FaceSwap Card */}
+      <main className="relative mx-auto max-w-5xl px-4 pt-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {/* 1. Create Own / Face Swap */}
           <button
             type="button"
             onClick={() => openFaceSwapModal('upload', null)}
-            className="relative overflow-hidden text-left p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-[#231b0e] via-[#15120d] to-[#12151D] border border-[#d4af37]/50 hover:border-[#f5d77f] shadow-xl flex flex-col justify-between gap-5 min-h-[218px] sm:min-h-[236px] cursor-pointer transition-colors group"
+            className={HERO_FRAME}
           >
-            {!brokenImages.faceswap && (
-              <img
-                src={faceSwapCardImg}
-                alt="Cinematic creator filming by sports car on neon city street"
-                loading="eager"
-                decoding="async"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => markImageBroken('faceswap')}
-                className="absolute inset-0 w-full h-full object-cover object-[72%_30%] pointer-events-none select-none"
-              />
-            )}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-r from-[#090A0F]/95 via-[#0E0C09]/80 to-[#141008]/35 pointer-events-none"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#07080C]/90 via-transparent to-black/35 pointer-events-none"
-            />
-
-            <div className="relative z-10 space-y-3 max-w-[82%] sm:max-w-[76%]">
-              <div className="w-12 h-12 rounded-2xl gold-button flex items-center justify-center shadow-lg">
-                <Wand2 className="w-6 h-6" />
-              </div>
-              <div>
-                <h2 className="text-2xl font-extrabold font-display tracking-tight text-white drop-shadow-sm group-hover:text-[#f5d77f] transition-colors">
-                  Create Own / FaceSwap
+            <RunningLight seconds={5} />
+            <span className={HERO_INNER}>
+              <span className="flex items-center gap-2.5 px-1 pb-3">
+                <ScanFace className="h-7 w-7 shrink-0 text-[#f5d77f]" aria-hidden="true" />
+                <h2 className="text-xl font-extrabold leading-tight tracking-tight text-white sm:text-2xl">
+                  Create Own / <span className="text-[#f5d77f]">Face Swap</span>
                 </h2>
-                <p className="text-xs sm:text-sm text-stone-200 mt-1.5 leading-relaxed">
-                  Upload your own reel or choose a preset scene to swap your face into viral videos.
-                </p>
-              </div>
-            </div>
+              </span>
 
-            <div className="relative z-10 flex items-center justify-between pt-3 border-t border-white/15 text-xs sm:text-sm font-extrabold text-[#f5d77f]">
-              <span>Launch FaceSwap Studio</span>
-              <ArrowRight className="w-4 h-4" />
-            </div>
+              <span className="relative block aspect-[16/9] overflow-hidden rounded-2xl bg-[#14101f] ring-1 ring-white/10 md:aspect-auto md:min-h-[170px] md:flex-1">
+                {!brokenImages.faceswap && (
+                  <img
+                    src={faceSwapCardImg}
+                    alt="A portrait of a man transformed into a cinematic video look, with a gold play arrow between the two"
+                    loading="eager"
+                    decoding="async"
+                    draggable={false}
+                    referrerPolicy="no-referrer"
+                    onError={() => markImageBroken('faceswap')}
+                    className="absolute inset-0 h-full w-full select-none object-cover object-[45%_center]"
+                  />
+                )}
+              </span>
+
+              <span className={CTA_PILL}>
+                Start Now
+                <ArrowRight className="h-5 w-5" aria-hidden="true" />
+              </span>
+            </span>
           </button>
 
-          {/* 2. Large AI Avatar Studio Card */}
+          {/* 2. AI Avatar Studio */}
           {aiAvatarGate.enabled || canPreviewAvatarShell ? (
             <button
               type="button"
               onClick={() => openAvatarStudio(isAvatarGateOff)}
-              className="relative overflow-hidden text-left p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-[#22142b] via-[#161322] to-[#12151D] border border-purple-500/45 hover:border-pink-400 shadow-xl flex flex-col justify-between gap-5 min-h-[218px] sm:min-h-[236px] cursor-pointer transition-colors group"
+              className={HERO_FRAME}
             >
-              {!brokenImages.avatar && (
-                <img
-                  src={avatarCardImg}
-                  alt="Creator speaking beside studio microphone under purple and pink lighting"
-                  loading="eager"
-                  decoding="async"
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  onError={() => markImageBroken('avatar')}
-                  className="absolute inset-0 w-full h-full object-cover object-[68%_22%] pointer-events-none select-none"
-                />
-              )}
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-r from-[#0A0812]/95 via-[#130C1E]/82 to-[#1D1029]/35 pointer-events-none"
-              />
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-t from-[#07080C]/90 via-transparent to-black/35 pointer-events-none"
-              />
-
-              <div className="relative z-10 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center text-white shadow-lg">
-                    <UserRound className="w-6 h-6" />
-                  </div>
+              <RunningLight seconds={6} />
+              <span className={HERO_INNER}>
+                <span className="block px-1 pb-3">
                   {isAvatarGateOff && (
-                    <span className="text-xs font-bold text-purple-100 bg-black/55 border border-purple-400/35 px-2.5 py-1 rounded-lg inline-flex items-center gap-1 backdrop-blur-sm">
-                      <Lock className="w-3.5 h-3.5 text-pink-300" />
+                    <span className="mb-2 inline-flex items-center gap-1 rounded-lg border border-purple-400/35 bg-black/55 px-2.5 py-1 text-xs font-bold text-purple-100">
+                      <Lock className="h-3.5 w-3.5 text-pink-300" aria-hidden="true" />
                       Gate OFF · UI Preview
                     </span>
                   )}
-                </div>
-                <div className="max-w-[82%] sm:max-w-[76%]">
-                  <h2 className="text-2xl font-extrabold font-display tracking-tight text-white drop-shadow-sm group-hover:text-pink-200 transition-colors">
-                    AI Avatar Studio
+                  <h2 className="text-2xl font-extrabold leading-tight tracking-tight text-white sm:text-[26px]">
+                    AI Avatar <span className="text-[#f5d77f]">Studio</span>
                   </h2>
-                  <p className="text-xs sm:text-sm text-stone-200 mt-1.5 leading-relaxed">
-                    Create your talking or singing photo avatar with Speak My Script or Lip-Sync with My Audio.
+                  <p className="mt-1 max-w-[19rem] text-[13px] leading-snug text-stone-300 sm:text-sm">
+                    Make your photo speak or lip-sync to audio.
                   </p>
-                </div>
-              </div>
+                </span>
 
-              <div className="relative z-10 flex items-center justify-between pt-3 border-t border-white/15 text-xs sm:text-sm font-extrabold text-pink-300">
-                <span>{isAvatarGateOff ? 'Open UI Shell Preview' : 'Open AI Avatar Studio'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </div>
+                <span className="relative block aspect-[11/5] overflow-hidden rounded-2xl bg-[#14101f] ring-1 ring-white/10 md:aspect-auto md:min-h-[150px] md:flex-1">
+                  {!brokenImages.avatar && (
+                    <img
+                      src={avatarCardImg}
+                      alt="A creator in sunglasses beside a gold clapperboard and a cyan and pink sound waveform"
+                      loading="eager"
+                      decoding="async"
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      onError={() => markImageBroken('avatar')}
+                      className="absolute inset-0 h-full w-full select-none object-cover object-[50%_20%]"
+                    />
+                  )}
+                </span>
+
+                <span className={CTA_PILL}>
+                  {isAvatarGateOff ? 'Open UI Shell Preview' : 'Create My Avatar'}
+                  <ArrowRight className="h-5 w-5" aria-hidden="true" />
+                </span>
+              </span>
             </button>
           ) : (
             <div
               aria-disabled="true"
-              className="relative overflow-hidden text-left p-5 sm:p-6 rounded-3xl bg-[#12151D] border border-white/10 opacity-75 flex flex-col justify-between gap-5 min-h-[218px] sm:min-h-[236px] cursor-not-allowed"
+              className="h-full cursor-not-allowed rounded-3xl bg-white/10 p-[1.5px] text-left opacity-80"
             >
-              {!brokenImages.avatar && (
-                <img
-                  src={avatarCardImg}
-                  alt="AI Avatar Studio preview portrait"
-                  loading="eager"
-                  decoding="async"
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  onError={() => markImageBroken('avatar')}
-                  className="absolute inset-0 w-full h-full object-cover object-[68%_22%] opacity-45 pointer-events-none select-none"
-                />
-              )}
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-r from-[#090A0F]/95 via-[#0E0C18]/88 to-[#12151D]/65 pointer-events-none"
-              />
-              <div className="relative z-10 space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-purple-500/20 border border-purple-400/35 flex items-center justify-center text-purple-300">
-                  <Lock className="w-6 h-6" />
+              <div className={HERO_INNER}>
+                <div className="flex items-start gap-3 px-1 pb-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-purple-400/35 bg-purple-500/20 text-purple-300">
+                    <Lock className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-2xl font-extrabold leading-tight tracking-tight text-stone-200 sm:text-[26px]">
+                      AI Avatar <span className="text-stone-400">Studio</span>
+                    </h2>
+                    <p className="mt-1 text-[13px] leading-snug text-stone-300 sm:text-sm">
+                      Currently unavailable while release checks are completed.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-2xl font-extrabold font-display text-stone-200">
-                    AI Avatar Studio
-                  </h2>
-                  <p className="text-xs sm:text-sm text-stone-300 mt-1 leading-relaxed">
-                    Currently unavailable while release checks are completed.
-                  </p>
+
+                <div className="relative aspect-[11/5] overflow-hidden rounded-2xl bg-[#14101f] ring-1 ring-white/10 md:aspect-auto md:min-h-[150px] md:flex-1">
+                  {!brokenImages.avatar && (
+                    <img
+                      src={avatarCardImg}
+                      alt="AI Avatar Studio preview"
+                      loading="eager"
+                      decoding="async"
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      onError={() => markImageBroken('avatar')}
+                      className="absolute inset-0 h-full w-full select-none object-cover object-[50%_20%] opacity-40 grayscale"
+                    />
+                  )}
                 </div>
-              </div>
-              <div className="relative z-10 pt-3 border-t border-white/10 text-xs font-bold text-stone-400">
-                Unavailable · Coming Soon
+
+                <span className="relative z-10 mx-auto -mt-6 inline-flex min-h-12 w-[84%] shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#1b1f29] text-sm font-bold text-stone-400">
+                  Unavailable · Coming Soon
+                </span>
               </div>
             </div>
           )}
+
+          {/* 3 + 4. Template shortcuts: two equal buttons, Video first */}
+          <div className="grid grid-cols-2 gap-3 md:col-span-2 md:gap-4">
+            <button type="button" onClick={() => openTemplates('video')} className={TEMPLATE_FRAME}>
+              <span className={TEMPLATE_INNER}>
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-200 shadow-[0_0_14px_-4px_rgba(217,70,239,0.9)] sm:h-12 sm:w-12">
+                  <Clapperboard className="h-6 w-6" aria-hidden="true" />
+                </span>
+                <span className="text-[15px] font-bold leading-tight text-white sm:text-lg">Video Templates</span>
+              </span>
+            </button>
+
+            <button type="button" onClick={() => openTemplates('photo')} className={TEMPLATE_FRAME}>
+              <span className={TEMPLATE_INNER}>
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#f5d77f]/60 bg-[#f5d77f]/10 text-[#f5d77f] shadow-[0_0_14px_-4px_rgba(245,215,127,0.8)] sm:h-12 sm:w-12">
+                  <ImageIcon className="h-6 w-6" aria-hidden="true" />
+                </span>
+                <span className="text-[15px] font-bold leading-tight text-white sm:text-lg">Photo Templates</span>
+              </span>
+            </button>
+          </div>
         </div>
-
-        {/* Secondary Row: 2 Smaller Template Cards (with heightened vertical framing for background photography) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* 3. Smaller Photo Templates Card */}
-          <button
-            type="button"
-            onClick={() => {
-              setFilterType('photo');
-              setSelectedCategory('All');
-              setSelectedCategories([]);
-              setActiveTab('templates');
-            }}
-            className="relative overflow-hidden text-left p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-cyan-500/40 hover:border-cyan-400/80 shadow-lg flex flex-col justify-between gap-4 min-h-[144px] sm:min-h-[156px] cursor-pointer transition-colors group"
-          >
-            {!brokenImages.photo && (
-              <img
-                src={photoTemplatesCardImg}
-                alt="Editorial luxury fashion portrait photography"
-                loading="lazy"
-                decoding="async"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => markImageBroken('photo')}
-                className="absolute inset-0 w-full h-full object-cover object-[72%_20%] pointer-events-none select-none"
-              />
-            )}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-r from-[#080B12]/95 via-[#0B121C]/82 to-[#0D1A26]/30 pointer-events-none"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#07080C]/85 via-transparent to-black/30 pointer-events-none"
-            />
-
-            <div className="relative z-10 flex items-center justify-between gap-3">
-              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/45 flex items-center justify-center text-cyan-200 backdrop-blur-sm shrink-0">
-                <ImageIcon className="w-5 h-5" />
-              </div>
-              <ArrowRight className="w-4 h-4 text-cyan-300 shrink-0" />
-            </div>
-
-            <div className="relative z-10 max-w-[78%]">
-              <h3 className="text-lg sm:text-xl font-extrabold font-display tracking-tight text-white drop-shadow-sm group-hover:text-cyan-200 transition-colors">
-                Photo Templates
-              </h3>
-              <p className="text-xs text-stone-200 mt-1 leading-snug">
-                Portraits, outfits &amp; studio looks
-              </p>
-            </div>
-          </button>
-
-          {/* 4. Smaller Video Templates Card */}
-          <button
-            type="button"
-            onClick={() => {
-              setFilterType('video');
-              setSelectedCategory('All');
-              setSelectedCategories([]);
-              setActiveTab('templates');
-            }}
-            className="relative overflow-hidden text-left p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-teal-500/40 hover:border-emerald-400/80 shadow-lg flex flex-col justify-between gap-4 min-h-[144px] sm:min-h-[156px] cursor-pointer transition-colors group"
-          >
-            {!brokenImages.video && (
-              <img
-                src={videoTemplatesCardImg}
-                alt="Cinematic movie camera rig filming in atmospheric teal rain scene"
-                loading="lazy"
-                decoding="async"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => markImageBroken('video')}
-                className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
-              />
-            )}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-r from-[#070D0E]/95 via-[#0A1718]/82 to-[#0D2120]/35 pointer-events-none"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#07080C]/85 via-transparent to-black/30 pointer-events-none"
-            />
-
-            <div className="relative z-10 flex items-center justify-between gap-3">
-              <div className="w-10 h-10 rounded-xl bg-teal-500/20 border border-teal-400/45 flex items-center justify-center text-emerald-200 backdrop-blur-sm shrink-0">
-                <Video className="w-5 h-5" />
-              </div>
-              <ArrowRight className="w-4 h-4 text-emerald-300 shrink-0" />
-            </div>
-
-            <div className="relative z-10 max-w-[78%]">
-              <h3 className="text-lg sm:text-xl font-extrabold font-display tracking-tight text-white drop-shadow-sm group-hover:text-emerald-200 transition-colors">
-                Video Templates
-              </h3>
-              <p className="text-xs text-stone-200 mt-1 leading-snug">
-                Reels, motion &amp; cinematic scenes
-              </p>
-            </div>
-          </button>
-        </div>
-      </div>
+      </main>
     </div>
   );
 };
