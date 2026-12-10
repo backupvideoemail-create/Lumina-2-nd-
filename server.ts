@@ -135,6 +135,15 @@ import {
   resolveValidatedCustomOptionsForGeneration
 } from './src/services/validation/customOptionsHelper.ts';
 import { getKolkataDateKey } from './src/services/db/database.ts';
+import {
+  AVATAR_DISPATCH_DEADLINE_MS,
+  AVATAR_PROVIDER_TIMEOUT_MS,
+  AVATAR_QUIET_MARGIN_MS,
+  computeAvatarDispatchQuietUntilMs,
+  getAvatarAmbiguousHoldMs,
+  getAvatarPreDispatchGraceMs,
+  __setAvatarTestClockOffsetMs
+} from './src/services/db/database.ts';
 import { normalizeFaceSwapCategoriesList } from './src/utils/templateCatalogFilter.ts';
 import type {
   Template,
@@ -565,6 +574,18 @@ let testWaveSpeedFetchOverride: ((input: string, init?: RequestInit) => Promise<
 let testWaveSpeedDnsOverride: ((hostname: string) => Promise<Array<{ address: string }>>) | null = null;
 let testAvatarRequireR2Override: boolean | null = null;
 let testAvatarIdempotencyLeaseMsOverride: number | null = null;
+/** Window 1 fault injection (isolated tests only). A hook may throw `{ __avatarSimulatedCrash: true }` to simulate a process crash. */
+let testAvatarFaultHook: ((point: string) => void | Promise<void>) | null = null;
+let testAvatarHeartbeatDisabled = false;
+/** 'full' (default) | 'ownership_only' (skip deadline check) | 'none' (simulate a guard bypass: late POST reaches provider). */
+let testAvatarGuardMode: 'full' | 'ownership_only' | 'none' = 'full';
+
+async function avatarFaultPoint(point: string): Promise<void> {
+  if (isIsolatedTestEnv && testAvatarFaultHook) await testAvatarFaultHook(point);
+}
+function isAvatarSimulatedCrash(err: any): boolean {
+  return Boolean(isIsolatedTestEnv && err && err.__avatarSimulatedCrash === true);
+}
 
 function shouldRequirePrivateR2ForAvatar(): boolean {
   if (isIsolatedTestEnv && testAvatarRequireR2Override !== null) {
@@ -590,6 +611,10 @@ export function __setServerTestDeps(overrides?: {
   waveSpeedDnsLookup?: ((hostname: string) => Promise<Array<{ address: string }>>) | null;
   avatarRequireR2Override?: boolean | null;
   avatarIdempotencyLeaseMsOverride?: number | null;
+  avatarFaultHook?: ((point: string) => void | Promise<void>) | null;
+  avatarHeartbeatDisabled?: boolean;
+  avatarGuardMode?: 'full' | 'ownership_only' | 'none';
+  avatarClockOffsetMs?: number;
   resetRateLimits?: boolean;
 }) {
   if (!isIsolatedTestEnv) {
@@ -602,6 +627,10 @@ export function __setServerTestDeps(overrides?: {
     testWaveSpeedDnsOverride = null;
     testAvatarRequireR2Override = null;
     testAvatarIdempotencyLeaseMsOverride = null;
+    testAvatarFaultHook = null;
+    testAvatarHeartbeatDisabled = false;
+    testAvatarGuardMode = 'full';
+    __setAvatarTestClockOffsetMs(0);
     for (const k of Object.keys(rateLimitMap)) delete rateLimitMap[k];
     return;
   }
@@ -626,11 +655,16 @@ export function __setServerTestDeps(overrides?: {
   if (overrides.avatarIdempotencyLeaseMsOverride !== undefined) {
     testAvatarIdempotencyLeaseMsOverride = overrides.avatarIdempotencyLeaseMsOverride;
   }
+  if (overrides.avatarFaultHook !== undefined) testAvatarFaultHook = overrides.avatarFaultHook;
+  if (overrides.avatarHeartbeatDisabled !== undefined) testAvatarHeartbeatDisabled = overrides.avatarHeartbeatDisabled;
+  if (overrides.avatarGuardMode !== undefined) testAvatarGuardMode = overrides.avatarGuardMode;
+  if (overrides.avatarClockOffsetMs !== undefined) __setAvatarTestClockOffsetMs(overrides.avatarClockOffsetMs);
 }
 
-function getWaveSpeedRuntimeDeps(): WaveSpeedDeps {
+function getWaveSpeedRuntimeDeps(extra?: Partial<WaveSpeedDeps>): WaveSpeedDeps {
   return {
-    ...(isIsolatedTestEnv && testWaveSpeedFetchOverride ? { fetchImpl: testWaveSpeedFetchOverride } : {})
+    ...(isIsolatedTestEnv && testWaveSpeedFetchOverride ? { fetchImpl: testWaveSpeedFetchOverride } : {}),
+    ...(extra || {})
   };
 }
 
@@ -4973,7 +5007,17 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       ? testAvatarIdempotencyLeaseMsOverride
       : 90_000;
 
-  let activeLeaderLock: { lockId: string; lockToken: string; boundGenerationId: string } | null = null;
+  type AvatarLeader = {
+    lockId: string;
+    lockToken: string;
+    leaderEpoch: number;
+    attempt: number;
+    plannedGenerationId: string;
+    boundGenerationId: string;
+  };
+  let activeLeaderLock: AvatarLeader | null = null;
+  let reserveReached = false;
+  let dispatchStarted = false;
 
   const sendExistingAvatarGeneration = async (existingGen: Generation) => {
     const remainingCredits = (await prodDb.getWalletAuthoritative(user.id)).balance;
@@ -5008,22 +5052,43 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     });
   };
 
+  const leaderFrom = (c: any): AvatarLeader => ({
+    lockId: c.lockId,
+    lockToken: c.lockToken,
+    leaderEpoch: c.leaderEpoch,
+    attempt: c.attempt,
+    plannedGenerationId: c.plannedGenerationId,
+    boundGenerationId: ''
+  });
+  const refundPendingResponse = () =>
+    res.status(409).json({
+      error: 'A previous attempt refund is still being completed. Please retry in a moment.',
+      code: 'PREVIOUS_ATTEMPT_REFUND_PENDING',
+      zeroCreditsDeducted: true,
+      waveSpeedCallsMade: 0
+    });
+
   if (idempotencyKey) {
-    let claimResult: Awaited<ReturnType<typeof prodDb.claimOrJoinAvatarIdempotency>>;
-    try {
-      claimResult = await prodDb.claimOrJoinAvatarIdempotency({
-        userId: user.id,
-        idempotencyKey,
-        leaseMs: effectiveLeaseMs
-      });
-    } catch (coordErr: any) {
-      const msg = String(coordErr?.message || 'Authoritative Firestore unavailable for generation idempotency.');
-      return res.status(503).json({
-        error: msg,
+    const claimOnce = () =>
+      prodDb.claimOrJoinAvatarIdempotency({ userId: user.id, idempotencyKey, leaseMs: effectiveLeaseMs });
+    const claimFailed = (coordErr: any) =>
+      res.status(503).json({
+        error: String(coordErr?.message || 'Authoritative Firestore unavailable for generation idempotency.'),
         code: coordErr?.code || 'AUTHORITATIVE_DB_UNAVAILABLE',
         zeroCreditsDeducted: true,
         waveSpeedCallsMade: 0
       });
+    let claimResult: Awaited<ReturnType<typeof prodDb.claimOrJoinAvatarIdempotency>>;
+    try {
+      claimResult = await claimOnce();
+      if (claimResult.outcome === 'REFUND_RECOVERY') {
+        // A refund was already decided (REFUND_INTENT). Whoever sees it first completes it, exactly once.
+        await completeAvatarAttemptRefund({ lockId: claimResult.lockId });
+        claimResult = await claimOnce();
+        if (claimResult.outcome === 'REFUND_RECOVERY') return refundPendingResponse();
+      }
+    } catch (coordErr: any) {
+      return claimFailed(coordErr);
     }
 
     if (claimResult.outcome === 'EXISTING') {
@@ -5068,19 +5133,20 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           });
         }
 
-        // If the leader's lease expired before binding a generation, perform safe stale-lease takeover
+        // Lease expired (the leader's heartbeat stopped): safe stale-lease takeover, fenced by leaderEpoch.
         const leaseMsParsed = Date.parse(watchedLeaseExpiresAt);
         if (
           lockState &&
           lockState.state === 'IN_PROGRESS' &&
           Number.isFinite(leaseMsParsed) &&
-          Date.now() > leaseMsParsed
+          ProductionDatabase.nowMs() > leaseMsParsed
         ) {
-          const takeoverClaim = await prodDb.claimOrJoinAvatarIdempotency({
-            userId: user.id,
-            idempotencyKey,
-            leaseMs: effectiveLeaseMs
-          });
+          let takeoverClaim: Awaited<ReturnType<typeof prodDb.claimOrJoinAvatarIdempotency>>;
+          try {
+            takeoverClaim = await claimOnce();
+          } catch (coordErr: any) {
+            return claimFailed(coordErr);
+          }
           if (takeoverClaim.outcome === 'EXISTING') {
             return await sendExistingAvatarGeneration(takeoverClaim.generation);
           }
@@ -5093,12 +5159,12 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
               waveSpeedCallsMade: 0
             });
           }
+          if (takeoverClaim.outcome === 'REFUND_RECOVERY') {
+            await completeAvatarAttemptRefund({ lockId: takeoverClaim.lockId }).catch(() => null);
+            return refundPendingResponse();
+          }
           if (takeoverClaim.outcome === 'LEADER') {
-            activeLeaderLock = {
-              lockId: takeoverClaim.lockId,
-              lockToken: takeoverClaim.lockToken,
-              boundGenerationId: ''
-            };
+            activeLeaderLock = leaderFrom(takeoverClaim);
             break;
           }
           watchedLockToken = takeoverClaim.lockToken;
@@ -5115,25 +5181,70 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         });
       }
     } else {
-      activeLeaderLock = {
-        lockId: claimResult.lockId,
-        lockToken: claimResult.lockToken,
-        boundGenerationId: ''
-      };
+      activeLeaderLock = leaderFrom(claimResult);
     }
   }
 
+  /**
+   * Pre-submit failure handling.
+   *  - Before this leader reached the wallet: legacy release (nothing was charged by this leader).
+   *  - After the wallet step may have run: fenced REFUND_INTENT + exact-once refund. A fenced-out leader does nothing;
+   *    the newer leader / sweeper owns the attempt.
+   */
   const releasePreSubmitLockIfNeeded = async (httpStatus: number, code: string, error: string) => {
-    if (activeLeaderLock && !activeLeaderLock.boundGenerationId) {
-      await prodDb.releaseAvatarIdempotencyOnPreSubmitFailure({
-        lockId: activeLeaderLock.lockId,
-        lockToken: activeLeaderLock.lockToken,
-        httpStatus,
-        code,
-        error
+    if (!activeLeaderLock || dispatchStarted) return;
+    const leader = activeLeaderLock;
+    if (!reserveReached) {
+      if (!leader.boundGenerationId) {
+        await prodDb.releaseAvatarIdempotencyOnPreSubmitFailure({
+          lockId: leader.lockId,
+          lockToken: leader.lockToken,
+          httpStatus,
+          code,
+          error
+        });
+      }
+      return;
+    }
+    const begun = await prodDb.beginAvatarRefundIntent({
+      lockId: leader.lockId,
+      kind: 'PRE_DISPATCH_AUTO',
+      fence: { lockToken: leader.lockToken, leaderEpoch: leader.leaderEpoch, attempt: leader.attempt },
+      expectedAttempt: leader.attempt
+    });
+    if (begun.outcome === 'INTENT') {
+      await completeAvatarAttemptRefund({
+        lockId: leader.lockId,
+        reason: `Refund: AI Avatar request failed before provider submission (${code})`,
+        errorMsg: error
       });
     }
   };
+
+  // O2: fenced + bounded lease renewal while this leader is still PRE-dispatch.
+  let heartbeatTimer: NodeJS.Timeout | null = null;
+  const stopHeartbeat = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
+  if (activeLeaderLock && !(isIsolatedTestEnv && testAvatarHeartbeatDisabled)) {
+    const hbLeader = activeLeaderLock as AvatarLeader;
+    const everyMs = Math.max(20, Math.floor(effectiveLeaseMs / 3));
+    heartbeatTimer = setInterval(() => {
+      prodDb
+        .renewAvatarLease(
+          { lockId: hbLeader.lockId, lockToken: hbLeader.lockToken, leaderEpoch: hbLeader.leaderEpoch, attempt: hbLeader.attempt },
+          effectiveLeaseMs
+        )
+        .then((r) => {
+          if (!r.renewed) stopHeartbeat();
+        })
+        .catch(() => {});
+    }, everyMs);
+    heartbeatTimer.unref?.();
+  }
 
   try {
     const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
@@ -5297,12 +5408,19 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     }
 
     // Repricing protection: fail cleanly with HTTP 409 if credits increased beyond customer-confirmed cost
-    if (
+    const confirmedExceeded =
       confirmedCreditCost !== undefined &&
       confirmedCreditCost !== null &&
       Number.isFinite(Number(confirmedCreditCost)) &&
-      authoritativeQuote.creditsRequired > Number(confirmedCreditCost)
-    ) {
+      authoritativeQuote.creditsRequired > Number(confirmedCreditCost);
+    // If an earlier leader of this attempt already reserved credits, this early exit must NOT just release the lock
+    // (that would strand the debit and falsely say nothing was deducted). T2 below refunds that exact reservation first.
+    const earlyReservationLookup =
+      confirmedExceeded && activeLeaderLock
+        ? await prodDb.getReservationByReference(user.id, activeLeaderLock.plannedGenerationId)
+        : null;
+    const hasPriorReservation = !!earlyReservationLookup && (!!earlyReservationLookup.reservation || earlyReservationLookup.refunds.length > 0);
+    if (confirmedExceeded && !hasPriorReservation) {
       const incMsg = `Price increased from ${Number(confirmedCreditCost)} to ${authoritativeQuote.creditsRequired} credits. Please confirm the updated price to continue.`;
       await releasePreSubmitLockIfNeeded(409, 'PRICE_INCREASE_CONFIRMATION_REQUIRED', incMsg);
       return res.status(409).json({
@@ -5318,73 +5436,191 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       });
     }
 
-    // Before deducting wallet balance, verify our leader lock was not preempted by a stale-lease takeover
-    if (activeLeaderLock) {
-      const ownership = await prodDb.verifyAvatarIdempotencyLockOwnership(
-        activeLeaderLock.lockId,
-        activeLeaderLock.lockToken
+    if (!activeLeaderLock) {
+      return res.status(500).json({ error: 'Idempotency coordinator did not assign a leader.', code: 'COORDINATOR_STATE_INVALID' });
+    }
+    const leader: AvatarLeader = activeLeaderLock;
+    const fence = {
+      lockId: leader.lockId,
+      lockToken: leader.lockToken,
+      leaderEpoch: leader.leaderEpoch,
+      attempt: leader.attempt
+    };
+    const genId = leader.plannedGenerationId;
+
+    const respondFencedOut = async () => {
+      const polled = await prodDb.getAvatarIdempotencyLockState(leader.lockId);
+      if (polled.generation) return await sendExistingAvatarGeneration(polled.generation);
+      return res.status(409).json({
+        error: 'Request lease was taken over by a newer request. Please check My Creations.',
+        code: 'IDEMPOTENCY_LEASE_PREEMPTED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    };
+
+    // ---- T2: wallet reservation (deterministic, attempt-scoped, verified) ----
+    const priorReservation = await prodDb.getReservationByReference(user.id, genId);
+    if (
+      priorReservation.duplicateReservations > 0 ||
+      priorReservation.unrelated.length > 0 ||
+      priorReservation.refunds.length > 0
+    ) {
+      emitAvatarLedgerEvent(
+        'AVATAR_RESERVATION_INTEGRITY_HOLD',
+        'CRITICAL',
+        `Unexpected wallet transactions share reference ${genId}. Generation start refused.`,
+        genId,
+        'Inspect wallet transactions for this reference.'
       );
-      if (!ownership.owned) {
-        if (ownership.currentGeneration) {
-          return await sendExistingAvatarGeneration(ownership.currentGeneration);
+      return res.status(409).json({
+        error: 'This request cannot start safely. Please contact support.',
+        code: 'RESERVATION_INTEGRITY_HOLD',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+
+    let requiredCredits = authoritativeQuote.creditsRequired;
+    const leaderLockSnapshotReserved = (await prodDb.getAvatarLockById(leader.lockId))?.reservedCredits;
+    if (priorReservation.reservation) {
+      // An earlier leader of THIS attempt already reserved. Reuse it ONLY if it equals the fresh authoritative quote.
+      const storedAmount = Math.abs(priorReservation.reservation.amount);
+      reserveReached = true;
+      if (storedAmount !== requiredCredits || confirmedExceeded) {
+        const exact =
+          priorReservation.reservation.userId === user.id &&
+          priorReservation.reservation.type === 'generation' &&
+          priorReservation.reservation.referenceId === genId &&
+          priorReservation.reservation.amount < 0 &&
+          (leaderLockSnapshotReserved === undefined || leaderLockSnapshotReserved === storedAmount);
+        if (!exact) {
+          emitAvatarLedgerEvent(
+            'AVATAR_RESERVATION_INTEGRITY_HOLD',
+            'CRITICAL',
+            `Stored reservation for ${genId} is not provably exact. Nothing dispatched, nothing refunded.`,
+            genId,
+            'Inspect wallet transactions for this reference.'
+          );
+          return res.status(409).json({
+            error: 'This request cannot start safely. Please contact support.',
+            code: 'RESERVATION_INTEGRITY_HOLD',
+            waveSpeedCallsMade: 0
+          });
         }
+        // Proven exact but stale: pre-dispatch refund intent (fenced), then the existing reprice confirmation flow.
+        const begun = await prodDb.beginAvatarRefundIntent({
+          lockId: leader.lockId,
+          kind: 'PRE_DISPATCH_AUTO',
+          fence: { lockToken: leader.lockToken, leaderEpoch: leader.leaderEpoch, attempt: leader.attempt },
+          expectedAttempt: leader.attempt
+        });
+        stopHeartbeat();
+        if (begun.outcome !== 'INTENT') return await respondFencedOut();
+        const rr = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: price changed before AI Avatar dispatch (customer must confirm the new quote)',
+          errorMsg: 'Price changed before the job was sent. Credits were refunded; please confirm the new price.'
+        });
+        const previousCredits = storedAmount !== requiredCredits ? storedAmount : Number(confirmedCreditCost);
+        const repriceMsg = `Price changed from ${previousCredits} to ${requiredCredits} credits. Please confirm the updated price to continue.`;
         return res.status(409).json({
-          error: 'Request lease expired before reservation. Please retry safely.',
-          code: 'IDEMPOTENCY_LEASE_PREEMPTED',
-          zeroCreditsDeducted: true,
+          error: repriceMsg,
+          code: requiredCredits > previousCredits ? 'PRICE_INCREASE_CONFIRMATION_REQUIRED' : 'PRICE_CHANGED_CONFIRMATION_REQUIRED',
+          zeroCreditsDeducted: rr.refunded || rr.refundStatus === 'none',
+          refundStatus: rr.refundStatus,
+          waveSpeedCallsMade: 0,
+          priceIncrease: {
+            previousCredits,
+            newRequiredCredits: requiredCredits,
+            deltaCredits: requiredCredits - previousCredits,
+            quote: authoritativeQuote
+          }
+        });
+      }
+    } else {
+      const walletCheck = await prodDb.getWalletAuthoritative(user.id);
+      if (walletCheck.balance < requiredCredits) {
+        const insuffMsg = `Insufficient credits. Need ${requiredCredits} credits, balance is ${walletCheck.balance}.`;
+        await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', insuffMsg);
+        return res.status(402).json({
+          error: insuffMsg,
+          code: 'INSUFFICIENT_CREDITS',
+          requiredCredits,
+          currentBalance: walletCheck.balance,
+          zeroCreditsDeducted: true
+        });
+      }
+      if (requiredCredits > 0) {
+        reserveReached = true; // the wallet call below may commit even if it throws
+        let reserved = false;
+        try {
+          reserved = await prodDb.reserveCredits(
+            user.id,
+            requiredCredits,
+            `AI Avatar Lip-Sync (${profile.name})`,
+            genId,
+            { deterministicTxId: true }
+          );
+        } catch (reserveErr: any) {
+          if (isAvatarSimulatedCrash(reserveErr)) throw reserveErr;
+          const resMsg = reserveErr?.message || 'Failed to reserve credits. No job was started.';
+          await releasePreSubmitLockIfNeeded(503, 'CREDIT_RESERVATION_FAILED', resMsg);
+          return res.status(503).json({
+            error: resMsg,
+            code: 'CREDIT_RESERVATION_FAILED',
+            zeroCreditsDeducted: true
+          });
+        }
+        if (!reserved) {
+          reserveReached = false;
+          const currentBal = (await prodDb.getWalletAuthoritative(user.id)).balance;
+          await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', 'Insufficient credits to start generation.');
+          return res.status(402).json({
+            error: 'Insufficient credits to start generation.',
+            code: 'INSUFFICIENT_CREDITS',
+            requiredCredits,
+            currentBalance: currentBal,
+            zeroCreditsDeducted: true
+          });
+        }
+      }
+    }
+    await avatarFaultPoint('after_reserve_before_mark');
+
+    if (requiredCredits > 0) {
+      const verified = await prodDb.getReservationByReference(user.id, genId);
+      if (
+        !verified.reservation ||
+        verified.duplicateReservations > 0 ||
+        verified.unrelated.length > 0 ||
+        Math.abs(verified.reservation.amount) !== requiredCredits ||
+        verified.reservation.type !== 'generation' ||
+        verified.reservation.userId !== user.id
+      ) {
+        emitAvatarLedgerEvent(
+          'AVATAR_RESERVATION_INTEGRITY_HOLD',
+          'CRITICAL',
+          `Reservation for ${genId} could not be verified after reserve. Held, nothing dispatched.`,
+          genId,
+          'Inspect wallet transactions for this reference.'
+        );
+        return res.status(503).json({
+          error: 'Credit reservation could not be verified. No job was started.',
+          code: 'RESERVATION_VERIFICATION_FAILED',
+          zeroCreditsDeducted: false,
           waveSpeedCallsMade: 0
         });
       }
     }
 
-    // Wallet balance pre-check + Atomic reservation BEFORE WaveSpeed submit POST
-    const requiredCredits = authoritativeQuote.creditsRequired;
-    const walletCheck = await prodDb.getWalletAuthoritative(user.id);
-    if (walletCheck.balance < requiredCredits) {
-      const insuffMsg = `Insufficient credits. Need ${requiredCredits} credits, balance is ${walletCheck.balance}.`;
-      await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', insuffMsg);
-      return res.status(402).json({
-        error: insuffMsg,
-        code: 'INSUFFICIENT_CREDITS',
-        requiredCredits,
-        currentBalance: walletCheck.balance,
-        zeroCreditsDeducted: true
-      });
+    const marked = await prodDb.markAvatarAttemptReserved(fence, requiredCredits);
+    if (!marked.ok) {
+      stopHeartbeat();
+      return await respondFencedOut();
     }
+    await avatarFaultPoint('after_mark_before_generation');
 
-    const genId = `gen_av_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    if (requiredCredits > 0) {
-      let reserved = false;
-      try {
-        reserved = await prodDb.reserveCredits(
-          user.id,
-          requiredCredits,
-          `AI Avatar Lip-Sync (${profile.name})`,
-          genId
-        );
-      } catch (reserveErr: any) {
-        const resMsg = reserveErr?.message || 'Failed to reserve credits. No job was started.';
-        await releasePreSubmitLockIfNeeded(503, 'CREDIT_RESERVATION_FAILED', resMsg);
-        return res.status(503).json({
-          error: resMsg,
-          code: 'CREDIT_RESERVATION_FAILED',
-          zeroCreditsDeducted: true
-        });
-      }
-      if (!reserved) {
-        const currentBal = (await prodDb.getWalletAuthoritative(user.id)).balance;
-        await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', 'Insufficient credits to start generation.');
-        return res.status(402).json({
-          error: 'Insufficient credits to start generation.',
-          code: 'INSUFFICIENT_CREDITS',
-          requiredCredits,
-          currentBalance: currentBal,
-          zeroCreditsDeducted: true
-        });
-      }
-    }
-
-    // Persist Generation record BEFORE provider POST so My Creations reflects it immediately & crashes cannot lose it
     const nowIso = new Date().toISOString();
     const validatedProfileConsent = profile.photoConsent!;
     const genRecord: Generation & { idempotencyKey?: string } = {
@@ -5449,12 +5685,25 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       ...(idempotencyKey ? { idempotencyKey } : {})
     };
 
+    // ---- T3: create Generation (create-if-absent) AND bind, in ONE transaction ----
+    let boundGen: Generation | null | undefined;
     try {
-      await prodDb.addGenerationAsync(genRecord);
-    } catch (persistErr: any) {
-      if (requiredCredits > 0) {
-        await prodDb.refundCredits(user.id, requiredCredits, 'Refund: Avatar generation persistence failed', genId).catch(() => {});
+      const bound = await prodDb.createAvatarAttemptGenerationAndBind(fence, genRecord, {
+        beforeWrite: () => avatarFaultPoint('before_generation_commit')
+      });
+      if (!bound.ok) {
+        stopHeartbeat();
+        if (bound.reason === 'FENCED_OUT') return await respondFencedOut();
+        return res.status(409).json({
+          error: 'Request could not be bound safely.',
+          code: 'IDEMPOTENCY_BIND_REFUSED',
+          zeroCreditsDeducted: false,
+          waveSpeedCallsMade: 0
+        });
       }
+      boundGen = bound.generation;
+    } catch (persistErr: any) {
+      if (isAvatarSimulatedCrash(persistErr)) throw persistErr;
       const pMsg = persistErr?.message || 'Failed to save generation record.';
       await releasePreSubmitLockIfNeeded(503, 'GENERATION_PERSISTENCE_FAILED', pMsg);
       return res.status(503).json({
@@ -5463,36 +5712,38 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         zeroCreditsDeducted: true
       });
     }
+    leader.boundGenerationId = genId;
+    await avatarFaultPoint('after_bind_before_authorize');
 
-    // Atomically bind this persisted Generation to the lock BEFORE dispatching WaveSpeed submit POST
-    if (activeLeaderLock) {
-      const bindOutcome = await prodDb.bindAvatarIdempotencyGeneration({
-        lockId: activeLeaderLock.lockId,
-        lockToken: activeLeaderLock.lockToken,
-        generationId: genId
-      });
-      if (!bindOutcome.bound) {
-        await attemptDurableGenerationRefund({
-          genId,
-          userId: user.id,
-          creditCost: requiredCredits,
-          reason: 'Refund: Idempotency lock preempted before provider submit',
-          errorMsg: 'Superseded by stale-lease takeover before provider submission.',
-          providerStatus: 'preempted_pre_submit',
-          shouldRefund: requiredCredits > 0
-        });
-        if (bindOutcome.currentGeneration) {
-          return await sendExistingAvatarGeneration(bindOutcome.currentGeneration);
-        }
-        return res.status(409).json({
-          error: 'Request lease was preempted before provider submission.',
-          code: 'IDEMPOTENCY_LEASE_PREEMPTED',
-          zeroCreditsDeducted: true,
-          waveSpeedCallsMade: 0
-        });
-      }
-      activeLeaderLock.boundGenerationId = genId;
+    // ---- T4: the ONLY transition that authorizes a provider POST ----
+    const instanceId = `cr_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
+    const auth = await prodDb.authorizeAvatarDispatch(fence, instanceId);
+    stopHeartbeat();
+    if (!auth.authorized || auth.dispatchEpoch === undefined || !auth.dispatchDeadlineAt) {
+      // Fenced out, lease expired, or the sweeper already won REFUND_INTENT. This process does NOT refund and does NOT send.
+      return await respondFencedOut();
     }
+    dispatchStarted = true;
+    const dispatchEpoch = auth.dispatchEpoch;
+    const dispatchDeadlineMs = Date.parse(auth.dispatchDeadlineAt);
+    const monoStart = performance.now();
+    await avatarFaultPoint('after_authorize_before_post');
+
+    // Last-instant guard: deadline (wall + monotonic) AND a fresh fenced read of the lock. Fail closed.
+    const preSendGuard = async (): Promise<boolean> => {
+      if (isIsolatedTestEnv && testAvatarGuardMode === 'none') return true;
+      if (!(isIsolatedTestEnv && testAvatarGuardMode === 'ownership_only')) {
+        if (ProductionDatabase.nowMs() >= dispatchDeadlineMs) return false;
+        if (performance.now() - monoStart >= AVATAR_DISPATCH_DEADLINE_MS) return false;
+      }
+      const own = await prodDb.verifyAvatarDispatchOwnership({
+        lockId: leader.lockId,
+        lockToken: leader.lockToken,
+        attempt: leader.attempt,
+        dispatchEpoch
+      });
+      return own.ok;
+    };
 
     // Single Non-Retried WaveSpeed Submit POST
     const submitRes = await aiRouter.submitWaveSpeedLipSync(
@@ -5503,24 +5754,45 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         prompt: cleanVisualDirection,
         seed: parsedSeed
       },
-      getWaveSpeedRuntimeDeps()
+      getWaveSpeedRuntimeDeps({ preSendGuard })
     );
+    await avatarFaultPoint('after_post_before_record');
+
+    const supersededResponse = async () => {
+      const g = await prodDb.getGenerationAuthoritative(genId);
+      return res.status(409).json({
+        error: 'This request was superseded before the provider result was recorded.',
+        code: 'AVATAR_ATTEMPT_SUPERSEDED',
+        generation: g,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    };
 
     if (submitRes.status === 'SUBMITTED') {
-      const updatedGen =
-        (await prodDb
-          .updateGenerationAsync(genId, {
-            providerRequestId: submitRes.predictionId,
-            providerStatusUrl: submitRes.resultUrl,
-            providerStatus: submitRes.providerStatus,
-            providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/infinitetalk-fast',
-            providerSubmittedAt: nowIso,
-            submissionState: 'SUBMITTED',
-            actualCostStatus: 'QUOTED_PRE_EXECUTION',
-            reconciliationStatus: 'PENDING_PROVIDER_RECEIPT'
-          })
-          .catch(() => null)) || genRecord;
-
+      const rec = await prodDb.recordAvatarDispatchOutcome({
+        lockId: leader.lockId,
+        attempt: leader.attempt,
+        dispatchEpoch,
+        outcome: 'SUBMITTED',
+        genPatch: {
+          providerRequestId: submitRes.predictionId,
+          providerStatusUrl: submitRes.resultUrl,
+          providerStatus: submitRes.providerStatus,
+          providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/infinitetalk-fast',
+          providerSubmittedAt: nowIso,
+          submissionState: 'SUBMITTED',
+          actualCostStatus: 'QUOTED_PRE_EXECUTION',
+          reconciliationStatus: 'PENDING_PROVIDER_RECEIPT'
+        }
+      });
+      if (!rec.accepted) {
+        if (rec.orphan) {
+          // Late provider task for a terminal attempt: quarantine, never deliver, never charge again.
+          await quarantineLateProviderResult({ genId, predictionId: submitRes.predictionId, source: 'late_dispatch_response' });
+        }
+        return await supersededResponse();
+      }
+      const updatedGen = (await prodDb.getGenerationAuthoritative(genId)) || boundGen || genRecord;
       return res.json({
         success: true,
         generation: updatedGen,
@@ -5531,21 +5803,27 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     }
 
     if (submitRes.status === 'SUBMISSION_UNKNOWN') {
+      const rec = await prodDb.recordAvatarDispatchOutcome({
+        lockId: leader.lockId,
+        attempt: leader.attempt,
+        dispatchEpoch,
+        outcome: 'SUBMISSION_UNKNOWN',
+        genPatch: {
+          status: 'submission_unknown',
+          submissionState: 'SUBMISSION_UNKNOWN',
+          providerStatus: 'submission_unknown',
+          error: submitRes.message
+        }
+      });
+      if (!rec.accepted && rec.orphan) return await supersededResponse();
       const unknownGen =
-        (await prodDb
-          .updateGenerationAsync(genId, {
-            status: 'submission_unknown',
-            submissionState: 'SUBMISSION_UNKNOWN',
-            providerStatus: 'submission_unknown',
-            error: submitRes.message
-          })
-          .catch(() => null)) || {
+        (await prodDb.getGenerationAuthoritative(genId)) ||
+        ({
           ...genRecord,
           status: 'submission_unknown' as const,
           submissionState: 'SUBMISSION_UNKNOWN' as const,
           error: submitRes.message
-        };
-
+        } as Generation);
       return res.status(202).json({
         success: true,
         submissionUnknown: true,
@@ -5556,15 +5834,19 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       });
     }
 
-    // Definitive REJECTED -> Immediate Exact-Once Refund
-    const refundOutcome = await attemptDurableGenerationRefund({
-      genId,
-      userId: user.id,
-      creditCost: requiredCredits,
+    // Definitive REJECTED (provider created no task) -> REFUND_INTENT -> exact-once refund
+    const rejectIntent = await prodDb.recordAvatarDispatchOutcome({
+      lockId: leader.lockId,
+      attempt: leader.attempt,
+      dispatchEpoch,
+      outcome: 'REFUND_INTENT'
+    });
+    if (!rejectIntent.accepted) return await supersededResponse();
+    const refundOutcome = await completeAvatarAttemptRefund({
+      lockId: leader.lockId,
       reason: `Refund: WaveSpeed rejected Lip-Sync (${submitRes.code})`,
       errorMsg: submitRes.message,
-      providerStatus: 'rejected',
-      shouldRefund: requiredCredits > 0
+      providerStatus: 'rejected'
     });
 
     const rejectHttp = submitRes.code === 'INVALID_INPUT' ? 400 : 502;
@@ -5577,9 +5859,15 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
     });
   } catch (err: any) {
+    if (isAvatarSimulatedCrash(err)) {
+      // Simulated process crash (isolated tests only): no cleanup, no release, no refund.
+      return res.status(500).json({ error: 'SIMULATED_CRASH', code: 'SIMULATED_CRASH' });
+    }
     const errMsg = String(err?.message || 'Unexpected error during Lip-Sync generation.');
-    await releasePreSubmitLockIfNeeded(500, 'GENERATION_UNEXPECTED_ERROR', errMsg);
+    await releasePreSubmitLockIfNeeded(500, 'GENERATION_UNEXPECTED_ERROR', errMsg).catch(() => {});
     return res.status(500).json({ error: errMsg });
+  } finally {
+    stopHeartbeat();
   }
 });
 
@@ -9813,6 +10101,254 @@ app.post('/api/admin/feedback/:id/review', requireAdmin, handleReviewFeedback);
    6. AI GENERATION PIPELINE (ATOMIC RESERVE & 100% FAILURE REFUND)
 ========================================================================= */
 
+/* =========================================================================
+   WINDOW 1 — AVATAR ATTEMPT REFUND / SWEEPER / QUARANTINE HELPERS
+   Every avatar refund goes through REFUND_INTENT (atomic, fenced/exclusive) -> exact-reservation
+   verification -> deterministic attempt-scoped refund tx -> FAILED_REFUNDED. DISPATCH_AUTHORIZED and
+   SUBMISSION_UNKNOWN are never refunded by any automatic path.
+========================================================================= */
+
+type AvatarRefundResult = {
+  refunded: boolean;
+  refundStatus: 'none' | 'refund_pending' | 'refunded';
+  generation: Generation | null;
+  reason?: string;
+};
+
+function emitAvatarLedgerEvent(errorCode: string, severity: 'CRITICAL' | 'WARNING', msg: string, genId: string, action: string) {
+  try {
+    emitCloudMonitoringEvent('LEDGER_MISMATCH', severity as any, sanitizeMonitoringString(msg), {
+      source: 'ai_avatar_window1',
+      generationId: genId,
+      errorCode,
+      errorStage: 'avatar_attempt_refund',
+      correlationId: genId,
+      recommendedAction: action
+    } as any);
+  } catch {}
+}
+
+async function completeAvatarAttemptRefund(params: {
+  lockId: string;
+  reason?: string;
+  errorMsg?: string;
+  providerStatus?: string;
+}): Promise<AvatarRefundResult> {
+  const lock = await prodDb.getAvatarLockById(params.lockId);
+  if (!lock || !lock.plannedGenerationId || lock.attempt === undefined) {
+    return { refunded: false, refundStatus: 'none', generation: null, reason: 'NO_LOCK' };
+  }
+  const genId = lock.plannedGenerationId;
+  const existingGen = await prodDb.getGenerationAuthoritative(genId);
+  if (lock.phase === 'FAILED_REFUNDED') {
+    return {
+      refunded: existingGen?.refundStatus === 'refunded',
+      refundStatus: existingGen?.refundStatus === 'refunded' ? 'refunded' : 'none',
+      generation: existingGen
+    };
+  }
+  if (lock.phase !== 'REFUND_INTENT') {
+    return { refunded: false, refundStatus: 'none', generation: existingGen, reason: `NOT_REFUND_INTENT_${lock.phase}` };
+  }
+
+  const kind = lock.refundIntentKind;
+  const reason =
+    params.reason ||
+    (kind === 'PRE_DISPATCH_AUTO'
+      ? 'Refund: AI Avatar job was never sent to the provider (automatic)'
+      : kind === 'ADMIN_RISK_ACCEPTED'
+        ? 'Refund: Admin risk-accepted refund for ambiguous AI Avatar submission'
+        : 'Refund: AI Avatar provider failure');
+  const errorMsg =
+    params.errorMsg ||
+    (kind === 'PRE_DISPATCH_AUTO'
+      ? 'This job was not sent to the provider. Credits were refunded automatically.'
+      : kind === 'ADMIN_RISK_ACCEPTED'
+        ? 'Refunded by Admin after the full evidence and hold period.'
+        : 'Provider reported a failure. Credits were refunded.');
+
+  // Condition 1: verify the EXACT original reservation (user, attempt, reference, type, amount).
+  const found = await prodDb.getReservationByReference(lock.userId, genId);
+  const holdIntegrity = async (why: string): Promise<AvatarRefundResult> => {
+    emitAvatarLedgerEvent(
+      'AVATAR_RESERVATION_INTEGRITY_HOLD',
+      'CRITICAL',
+      `Avatar refund held for ${genId}: ${why}`,
+      genId,
+      'Inspect wallet transactions for this reference. No refund was made.'
+    );
+    const held = existingGen
+      ? await prodDb
+          .updateGenerationAsync(genId, { refundStatus: 'refund_pending', refundError: `RESERVATION_INTEGRITY: ${why}` })
+          .catch(() => null)
+      : null;
+    return { refunded: false, refundStatus: 'refund_pending', generation: held || existingGen, reason: 'RESERVATION_INTEGRITY' };
+  };
+  if (found.duplicateReservations > 0 || found.unrelated.length > 0) {
+    return await holdIntegrity('duplicate or unrelated transactions share this reference');
+  }
+  // An Admin risk-accepted intent MUST carry its durable audit; never finish it as a generic refund.
+  if (kind === 'ADMIN_RISK_ACCEPTED' && (!lock.adminRiskAudit || lock.lateDispatchGuard !== true)) {
+    return await holdIntegrity('Admin risk-accepted intent has no durable audit / late-result guard');
+  }
+  let refundAmount = 0;
+  let refundAlreadyBooked = false;
+  if (found.refunds.length > 0 && !found.reservation) {
+    return await holdIntegrity('a refund exists for this reference without an original reservation');
+  }
+  if (found.reservation) {
+    const r = found.reservation;
+    const amount = Math.abs(r.amount);
+    const attemptOk = genId === ProductionDatabase.computePlannedGenerationId(params.lockId, lock.attempt);
+    const matches =
+      r.userId === lock.userId &&
+      r.referenceId === genId &&
+      r.type === 'generation' &&
+      r.amount < 0 &&
+      attemptOk &&
+      (lock.reservedCredits === undefined || lock.reservedCredits === amount);
+    if (!matches) return await holdIntegrity('reservation does not match user/attempt/reference/type/amount');
+    refundAmount = amount;
+    // Reconcile an already-booked refund: exactly one, exact, deterministic -> never refund twice.
+    if (found.refunds.length > 1) return await holdIntegrity('duplicate refund transactions share this reference');
+    if (found.refunds.length === 1) {
+      const rf = found.refunds[0];
+      const exact =
+        rf.userId === lock.userId &&
+        rf.referenceId === genId &&
+        rf.type === 'refund' &&
+        rf.amount === amount &&
+        rf.id === ProductionDatabase.deterministicWalletTxId('ref', genId);
+      if (!exact) return await holdIntegrity('existing refund does not match the reservation (user/reference/type/amount/id)');
+      refundAlreadyBooked = true;
+    }
+  }
+
+  await avatarFaultPoint('after_refund_intent_before_refund');
+  if (refundAmount > 0 && !refundAlreadyBooked) {
+    try {
+      await prodDb.refundCredits(lock.userId, refundAmount, reason, genId, { deterministicTxId: true });
+    } catch (refundErr: any) {
+      const msg = String(refundErr?.message || 'Durable credit refund failed');
+      const pending = existingGen
+        ? await prodDb.updateGenerationAsync(genId, { refundStatus: 'refund_pending', refundError: msg }).catch(() => null)
+        : null;
+      emitAvatarLedgerEvent(
+        'REFUND_PENDING_RECOVERY',
+        'CRITICAL',
+        `Avatar refund pending retry for ${genId}: ${msg}`,
+        genId,
+        'Automatic recovery runs on generation status / My Creations read.'
+      );
+      return { refunded: false, refundStatus: 'refund_pending', generation: pending || existingGen, reason: 'REFUND_WRITE_FAILED' };
+    }
+  }
+  await avatarFaultPoint('after_refund_before_finalize');
+  const fin = await prodDb.finalizeAvatarAttemptRefund({
+    lockId: params.lockId,
+    attempt: lock.attempt,
+    genPatch: {
+      status: 'failed',
+      error: errorMsg,
+      refundStatus: refundAmount > 0 ? 'refunded' : 'none',
+      ...(refundAmount > 0 ? { chargeStatus: 'refunded' as const } : {}),
+      refundError: '',
+      ...(params.providerStatus ? { providerStatus: params.providerStatus } : {}),
+      ...(kind === 'ADMIN_RISK_ACCEPTED'
+        ? {
+            lateDispatchGuard: true,
+            adminRiskRefund: lock.adminRiskAudit,
+            submissionState: 'RECONCILED_FAILED' as const,
+            providerStatus: 'admin_risk_accepted_refund'
+          }
+        : {})
+    }
+  });
+  const finalGen = await prodDb.getGenerationAuthoritative(genId);
+  if (!fin.ok) {
+    return { refunded: refundAmount > 0, refundStatus: refundAmount > 0 ? 'refund_pending' : 'none', generation: finalGen, reason: fin.reason };
+  }
+  return { refunded: refundAmount > 0, refundStatus: refundAmount > 0 ? 'refunded' : 'none', generation: finalGen };
+}
+
+/** O3 lazy sweeper for ONE lock: finishes a pending refund, or auto-refunds a provably unsent pre-dispatch attempt. */
+async function sweepAvatarAttemptLock(lockId: string): Promise<{ action: 'NONE' | 'REFUND_COMPLETED' | 'PRE_DISPATCH_REFUNDED'; refunded?: boolean }> {
+  const lock = await prodDb.getAvatarLockById(lockId);
+  if (!lock || lock.attempt === undefined) return { action: 'NONE' };
+  if (lock.phase === 'REFUND_INTENT') {
+    const r = await completeAvatarAttemptRefund({ lockId });
+    return { action: 'REFUND_COMPLETED', refunded: r.refunded };
+  }
+  const pre = lock.phase === 'CLAIMED' || lock.phase === 'RESERVED' || lock.phase === 'GENERATION_BOUND';
+  if (!pre || lock.dispatchEpoch !== undefined) return { action: 'NONE' };
+  const begun = await prodDb.beginAvatarRefundIntent({
+    lockId,
+    kind: 'PRE_DISPATCH_AUTO',
+    sweep: { graceMs: getAvatarPreDispatchGraceMs() },
+    expectedAttempt: lock.attempt
+  });
+  if (begun.outcome !== 'INTENT') return { action: 'NONE' };
+  const r = await completeAvatarAttemptRefund({ lockId });
+  return { action: 'PRE_DISPATCH_REFUNDED', refunded: r.refunded };
+}
+
+async function sweepUserAvatarPreDispatch(userId: string): Promise<void> {
+  try {
+    const locks = await prodDb.listUserAvatarPreDispatchLocks(userId);
+    for (const l of locks.slice(0, 5)) {
+      await sweepAvatarAttemptLock(l.id).catch((e: any) =>
+        console.warn('[Avatar Sweep Note]', String(e?.message || e).slice(0, 160))
+      );
+    }
+  } catch (e: any) {
+    console.warn('[Avatar Sweep Note]', String(e?.message || e).slice(0, 160));
+  }
+}
+
+/** Per-generation maintenance used by status polling: finish refunds, sweep pre-dispatch, freeze ambiguous dispatches. */
+async function avatarAttemptMaintenance(gen: Generation): Promise<void> {
+  const key = (gen as any).idempotencyKey as string | undefined;
+  if (!key) return;
+  const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(gen.userId, key);
+  try {
+    await sweepAvatarAttemptLock(lockId);
+    await prodDb.markAvatarDispatchAmbiguous({
+      userId: gen.userId,
+      idempotencyKey: key,
+      minAgeMs: AVATAR_DISPATCH_DEADLINE_MS + AVATAR_PROVIDER_TIMEOUT_MS + AVATAR_QUIET_MARGIN_MS,
+      errorMessage:
+        'The server stopped while sending this job to the provider. The outcome is unknown, so credits stay reserved until an Admin verifies the provider history. No automatic retry or refund was made.'
+    });
+  } catch (e: any) {
+    console.warn('[Avatar Maintenance Note]', String(e?.message || e).slice(0, 160));
+  }
+}
+
+/** A provider task appeared for an attempt that is already terminal. Never delivered, never charged, reported. */
+async function quarantineLateProviderResult(params: {
+  genId: string;
+  predictionId?: string;
+  source: string;
+}): Promise<void> {
+  await prodDb
+    .updateGenerationAsync(params.genId, {
+      lateDispatchGuard: true,
+      orphanProviderJob: {
+        detectedAt: new Date().toISOString(),
+        ...(params.predictionId ? { providerRequestId: params.predictionId } : {}),
+        source: params.source
+      }
+    })
+    .catch(() => null);
+  emitAvatarLedgerEvent(
+    'ORPHAN_PROVIDER_JOB',
+    'CRITICAL',
+    `Late provider task for terminal avatar attempt ${params.genId}. Quarantined, not delivered, not charged to the customer.`,
+    params.genId,
+    'Provider may have billed one task. Review WaveSpeed history; the business bears this cost.'
+  );
+}
+
 async function attemptDurableGenerationRefund(params: {
   genId: string;
   userId: string;
@@ -9823,6 +10359,30 @@ async function attemptDurableGenerationRefund(params: {
   shouldRefund: boolean;
 }): Promise<{ refunded: boolean; refundStatus: 'none' | 'refund_pending' | 'refunded'; generation: Generation | null }> {
   const { genId, userId, creditCost, reason, errorMsg, providerStatus, shouldRefund } = params;
+
+  // Window 1: attempt-scoped avatar generations NEVER use the legacy refund path.
+  if (ProductionDatabase.isAvatarAttemptGenerationId(genId)) {
+    const g = await prodDb.getGenerationAuthoritative(genId);
+    const key = (g as any)?.idempotencyKey as string | undefined;
+    if (g && key) {
+      const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(g.userId, key);
+      const lock = await prodDb.getAvatarLockById(lockId);
+      if (lock && lock.plannedGenerationId === genId) {
+        if (lock.phase === 'SUBMITTED' || (lock.phase === 'SUBMISSION_UNKNOWN' && Boolean(g.providerRequestId || g.providerStatusUrl))) {
+          await prodDb.beginAvatarRefundIntent({
+            lockId,
+            kind: 'PROVIDER_DEFINITIVE_FAILURE',
+            expectedAttempt: lock.attempt,
+            providerTaskConfirmed: lock.phase === 'SUBMISSION_UNKNOWN'
+          });
+        }
+        const r = await completeAvatarAttemptRefund({ lockId, reason, errorMsg, providerStatus });
+        return { refunded: r.refunded, refundStatus: r.refundStatus, generation: r.generation };
+      }
+    }
+    return { refunded: false, refundStatus: 'none', generation: g || null };
+  }
+
   const needsRefund = Boolean(shouldRefund && creditCost > 0);
   const failedUpdate: Partial<Generation> = {
     status: 'failed',
@@ -12624,8 +13184,20 @@ async function advanceGenerationIfNeeded(
   genId: string,
   options?: { minPollIntervalMs?: number }
 ): Promise<Generation | null> {
-  const gen = await prodDb.getGenerationAuthoritative(genId);
+  let gen = await prodDb.getGenerationAuthoritative(genId);
   if (!gen) return null;
+
+  // Window 1: attempt-scoped avatar generations are managed ONLY by the fenced attempt state machine
+  // (lazy O3 sweeper, pending-refund completion, ambiguous-dispatch freeze). They never use the legacy
+  // 5-minute orphan refund below.
+  if (gen.workflow === 'AVATAR_LIP_SYNC' && ProductionDatabase.isAvatarAttemptGenerationId(gen.id)) {
+    await avatarAttemptMaintenance(gen);
+    const fresh = await prodDb.getGenerationAuthoritative(genId);
+    if (!fresh) return null;
+    gen = fresh;
+    const hasHandle = Boolean(gen.providerRequestId || gen.providerStatusUrl);
+    if (!(gen.status === 'processing' && !gen.resultMediaUrl && hasHandle)) return gen;
+  }
 
   // Automatic durable recovery if an earlier transient Firestore failure left a failed generation with refund_pending
   if (gen.status === 'failed' && gen.refundStatus === 'refund_pending' && gen.creditCost > 0) {
@@ -12826,6 +13398,132 @@ async function advanceGenerationIfNeeded(
   return await prodDb.getGenerationAuthoritative(genId);
 }
 
+// ---- Window 1 Admin routes -------------------------------------------------------------------------------
+// O4: READ-ONLY monitor of avatar wallet debits that have no matching Generation. Never mutates anything.
+app.get('/api/admin/ai-avatar/orphan-debits', requireAdmin, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(30, Number(req.query.days) || 7));
+    const minAgeMs = Math.max(0, Number(req.query.minAgeMinutes ?? 15) * 60_000);
+    const page = await prodDb.listAvatarDebitsWithoutGeneration({
+      sinceIso: new Date(ProductionDatabase.nowMs() - days * 86_400_000).toISOString(),
+      minAgeMs,
+      limit: Math.max(1, Math.min(200, Number(req.query.limit) || 100)),
+      cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined
+    });
+    return res.json({
+      success: true,
+      readOnly: true,
+      total: page.items.length,
+      scanned: page.scanned,
+      exhausted: page.exhausted,
+      nextCursor: page.nextCursor,
+      items: page.items.map((i) => ({
+        transactionId: i.transaction.id,
+        userId: i.transaction.userId,
+        referenceId: i.transaction.referenceId,
+        amount: i.transaction.amount,
+        createdAt: i.transaction.createdAt,
+        lockPhase: i.lockPhase,
+        attempt: i.attempt
+      }))
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load orphan debit monitor.' });
+  }
+});
+
+// O3 sweeper trigger for the Admin view (same lazy code path as My Creations polling). No scheduler.
+app.post('/api/admin/ai-avatar/sweep', requireAdmin, async (req, res) => {
+  try {
+    const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+    if (!userId) return res.status(400).json({ error: 'userId is required.', code: 'USER_ID_REQUIRED' });
+    await sweepUserAvatarPreDispatch(userId);
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Sweep failed.' });
+  }
+});
+
+// O5: explicit, separately authorized, auditable Admin risk-accepted refund for an AMBIGUOUS avatar job.
+app.post('/api/admin/ai-avatar/generations/:id/risk-accepted-refund', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const { id } = req.params;
+    const body = req.body || {};
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    const evidence = body.evidence && typeof body.evidence === 'object' ? (body.evidence as Record<string, unknown>) : null;
+    if (body.riskAccepted !== true) {
+      return res.status(400).json({
+        error: 'Explicit riskAccepted=true is required: a late provider task may still exist and be billed.',
+        code: 'RISK_ACCEPTANCE_REQUIRED'
+      });
+    }
+    if (reason.length < 20) {
+      return res.status(400).json({ error: 'A written reason (min 20 characters) is required.', code: 'REASON_REQUIRED' });
+    }
+    if (
+      !evidence ||
+      typeof evidence.providerHistoryCheckedAt !== 'string' ||
+      evidence.matchingTaskFound !== false ||
+      typeof evidence.providerHistoryNote !== 'string' ||
+      !(evidence.providerHistoryNote as string).trim()
+    ) {
+      return res.status(400).json({
+        error:
+          'Evidence snapshot is required: providerHistoryCheckedAt, providerHistoryNote and matchingTaskFound=false.',
+        code: 'EVIDENCE_REQUIRED'
+      });
+    }
+    const gen = await prodDb.getGenerationAuthoritative(id);
+    const key = (gen as any)?.idempotencyKey as string | undefined;
+    if (!gen || !key || gen.workflow !== 'AVATAR_LIP_SYNC' || !ProductionDatabase.isAvatarAttemptGenerationId(gen.id)) {
+      return res.status(404).json({ error: 'Avatar attempt generation not found.', code: 'NOT_FOUND' });
+    }
+    const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(gen.userId, key);
+    const lock = await prodDb.getAvatarLockById(lockId);
+    if (!lock || lock.plannedGenerationId !== gen.id) {
+      return res.status(409).json({ error: 'Attempt lock does not match this generation.', code: 'LOCK_MISMATCH' });
+    }
+    const quietUntilMs = computeAvatarDispatchQuietUntilMs(lock);
+    const holdMs = getAvatarAmbiguousHoldMs();
+    const audit = {
+      adminId: String(adminUser?.id || 'unknown_admin'),
+      reason: reason.slice(0, 500),
+      riskAcceptedLateProviderTask: true as const,
+      acceptedAt: new Date(ProductionDatabase.nowMs()).toISOString(),
+      evidence: JSON.parse(JSON.stringify(evidence)),
+      dispatchQuietUntil: Number.isFinite(quietUntilMs) ? new Date(quietUntilMs).toISOString() : '',
+      holdMs
+    };
+    const begun = await prodDb.beginAvatarRefundIntent({
+      lockId,
+      kind: 'ADMIN_RISK_ACCEPTED',
+      expectedAttempt: lock.attempt,
+      adminAudit: audit,
+      holdMs
+    });
+    if (begun.outcome !== 'INTENT') {
+      return res.status(409).json({
+        error: 'Risk-accepted refund is not allowed yet.',
+        code: 'RISK_REFUND_DENIED',
+        reason: begun.reason
+      });
+    }
+    // The audit + late-result guard were persisted atomically with the intent; recovery reuses them.
+    const outcome = await completeAvatarAttemptRefund({ lockId });
+    emitAvatarLedgerEvent(
+      'ADMIN_RISK_ACCEPTED_REFUND',
+      'WARNING',
+      `Admin risk-accepted refund for ${gen.id}. A late provider task may exist; it will be quarantined.`,
+      gen.id,
+      'Monitor for ORPHAN_PROVIDER_JOB.'
+    );
+    return res.json({ success: true, refunded: outcome.refunded, refundStatus: outcome.refundStatus, generation: outcome.generation, audit });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Risk-accepted refund failed.' });
+  }
+});
+
 // Admin List & Reconciliation for Uncertain Provider Submissions ('submission_unknown')
 app.get('/api/admin/generations/submission-unknown', requireAdmin, async (_req, res) => {
   try {
@@ -12850,6 +13548,22 @@ app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (re
       return res.status(400).json({
         error: `Generation '${id}' is in state '${gen.status}', not 'submission_unknown'.`,
         code: 'INVALID_GENERATION_STATE'
+      });
+    }
+
+    const isAvatarAttemptGen =
+      gen.workflow === 'AVATAR_LIP_SYNC' && ProductionDatabase.isAvatarAttemptGenerationId(gen.id);
+    if (isAvatarAttemptGen && action === 'failed_uncharged') {
+      return res.status(409).json({
+        error:
+          'Avatar jobs cannot be refunded from reconcile-unknown. Use the Admin risk-accepted refund after the full evidence and hold period.',
+        code: 'AVATAR_USE_RISK_ACCEPTED_REFUND'
+      });
+    }
+    if (isAvatarAttemptGen && action === 'attach_provider_job' && gen.lateDispatchGuard) {
+      return res.status(409).json({
+        error: 'This attempt was already refunded; a late provider job is quarantined and cannot be re-attached.',
+        code: 'AVATAR_LATE_JOB_QUARANTINED'
       });
     }
 
@@ -12926,6 +13640,8 @@ app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (re
 // User Generations History (My Creations) with Firestore Recovery & Active Provider Polling
 app.get('/api/generations', requireAuth, async (req, res) => {
   const user = (req as any).user as UserProfile;
+  // Window 1 (O3): lazy pre-dispatch sweeper triggered by My Creations polling. No scheduler, no paid service.
+  await sweepUserAvatarPreDispatch(user.id);
   const userGens = await prodDb.getUserGenerationsAuthoritative(user.id);
   const activeProviderGens = userGens
     .filter((g) => g.status === 'processing' && !g.resultMediaUrl && (g.providerRequestId || g.providerStatusUrl))

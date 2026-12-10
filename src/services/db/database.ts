@@ -42,10 +42,13 @@ import type {
   AiAvatarProfile,
   AiAvatarConsentRecord,
   AiAvatarAudioRightsConsent,
-  AiAvatarIdempotencyLock
+  AiAvatarIdempotencyLock,
+  AiAvatarAttemptPhase,
+  AiAvatarRefundIntentKind,
+  AiAvatarAdminRiskRefundAudit
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
-import { getFirestore as getAdminFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore as getAdminFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../../firebase-applet-config.json';
 import { SEED_TEMPLATES } from '../../data/templatesData.ts';
@@ -66,6 +69,36 @@ let adminAuthInstance: any = null;
 export { adminFirestoreDb, adminAuthInstance, isSubscriptionEntitled };
 
 export const isIsolatedTestEnv = process.env.IS_ISOLATED_TEST === 'true' || process.env.NODE_ENV === 'test';
+
+/* Window 1 (PR #7) avatar coordinator constants */
+export const AVATAR_DISPATCH_DEADLINE_MS = 15_000;
+export const AVATAR_PROVIDER_TIMEOUT_MS = 60_000;
+export const AVATAR_QUIET_MARGIN_MS = 120_000;
+export const AVATAR_MAX_LEASE_TOTAL_MS = 5 * 60_000;
+export const AVATAR_AMBIGUOUS_HOLD_MIN_MS = 24 * 60 * 60_000;
+let avatarTestClockOffsetMs = 0;
+export function __setAvatarTestClockOffsetMs(ms: number) {
+  if (isIsolatedTestEnv) avatarTestClockOffsetMs = ms;
+}
+export function getAvatarLeaseSkewMs(): number {
+  const v = Number(process.env.AVATAR_LEASE_SKEW_MS);
+  return Number.isFinite(v) && v >= 0 ? v : isIsolatedTestEnv ? 5 : 5_000;
+}
+export function getAvatarPreDispatchGraceMs(): number {
+  const v = Number(process.env.AVATAR_PRE_DISPATCH_GRACE_MS);
+  const raw = Number.isFinite(v) && v > 0 ? v : 600_000;
+  return Math.max(raw, isIsolatedTestEnv ? 1 : 300_000);
+}
+export function getAvatarAmbiguousHoldMs(): number {
+  const v = Number(process.env.AVATAR_AMBIGUOUS_HOLD_MS);
+  const raw = Number.isFinite(v) && v > 0 ? v : AVATAR_AMBIGUOUS_HOLD_MIN_MS;
+  return Math.max(raw, AVATAR_AMBIGUOUS_HOLD_MIN_MS);
+}
+export function computeAvatarDispatchQuietUntilMs(lock: { dispatchAuthorizedAt?: string }): number {
+  const t = Date.parse(lock.dispatchAuthorizedAt || '');
+  return t + AVATAR_DISPATCH_DEADLINE_MS + AVATAR_PROVIDER_TIMEOUT_MS + AVATAR_QUIET_MARGIN_MS;
+}
+
 
 export const CANONICAL_PROJECT_ID = 'ai-prime-studio';
 export const CANONICAL_PROJECT_NUMBER = '855598524398';
@@ -668,10 +701,23 @@ export class InMemoryFirestoreMock {
       }
     });
 
-    const buildQuery = (filters: Array<{ field: string; op: string; val: any }>, sortField?: string, sortDir: 'asc' | 'desc' = 'asc', limitNum?: number): any => ({
-      where: (f: string, op: string, v: any) => buildQuery([...filters, { field: f, op, val: v }], sortField, sortDir, limitNum),
-      orderBy: (f: string, dir: 'asc' | 'desc' = 'asc') => buildQuery(filters, f, dir, limitNum),
-      limit: (n: number) => buildQuery(filters, sortField, sortDir, n),
+    // `more` = additional orderBy keys after the first (Firestore allows several); `cursor` = startAfter() values,
+    // aligned with [first order key, ...more]. A FieldPath.documentId() key is represented as '__name__' (doc id).
+    const buildQuery = (
+      filters: Array<{ field: string; op: string; val: any }>,
+      sortField?: string,
+      sortDir: 'asc' | 'desc' = 'asc',
+      limitNum?: number,
+      more: Array<{ field: string; dir: 'asc' | 'desc' }> = [],
+      cursor?: any[]
+    ): any => ({
+      where: (f: string, op: string, v: any) => buildQuery([...filters, { field: f, op, val: v }], sortField, sortDir, limitNum, more, cursor),
+      orderBy: (f: any, dir: 'asc' | 'desc' = 'asc') =>
+        sortField === undefined
+          ? buildQuery(filters, String(f), dir, limitNum, more, cursor)
+          : buildQuery(filters, sortField, sortDir, limitNum, [...more, { field: String(f), dir }], cursor),
+      startAfter: (...vals: any[]) => buildQuery(filters, sortField, sortDir, limitNum, more, vals),
+      limit: (n: number) => buildQuery(filters, sortField, sortDir, n, more, cursor),
       offset: (skip: number) => ({
         limit: (n: number) => ({
           get: async () => {
@@ -698,10 +744,35 @@ export class InMemoryFirestoreMock {
             if (filter.op === 'array-contains') {
               return Array.isArray(fieldVal) && fieldVal.includes(filter.val);
             }
+            if (filter.op === '>=') return fieldVal !== undefined && fieldVal >= filter.val;
+            if (filter.op === '>') return fieldVal !== undefined && fieldVal > filter.val;
+            if (filter.op === '<=') return fieldVal !== undefined && fieldVal <= filter.val;
+            if (filter.op === '<') return fieldVal !== undefined && fieldVal < filter.val;
             return fieldVal === filter.val;
           });
         }
-        if (sortField) {
+        if (more.length > 0 || cursor !== undefined) {
+          // Firestore-faithful path: multi-key ordering (code-unit comparison) + startAfter keyset positioning.
+          const keys = [{ field: sortField as string, dir: sortDir }, ...more];
+          const valOf = (d: any, field: string) => (field === '__name__' ? d.id : d.data()[field] ?? '');
+          const cmp = (x: any, y: any) => (x < y ? -1 : x > y ? 1 : 0);
+          matching.sort((a, b) => {
+            for (const k of keys) {
+              const c = cmp(valOf(a, k.field), valOf(b, k.field));
+              if (c !== 0) return k.dir === 'desc' ? -c : c;
+            }
+            return 0;
+          });
+          if (cursor !== undefined) {
+            matching = matching.filter((d) => {
+              for (let i = 0; i < keys.length && i < cursor.length; i++) {
+                const c = cmp(valOf(d, keys[i].field), cursor[i]);
+                if (c !== 0) return keys[i].dir === 'desc' ? c < 0 : c > 0; // strictly after the cursor position
+              }
+              return false; // equal on every key == the cursor document itself
+            });
+          }
+        } else if (sortField) {
           matching.sort((a, b) => {
             const av = a.data()[sortField] ?? '';
             const bv = b.data()[sortField] ?? '';
@@ -2824,14 +2895,36 @@ export class ProductionDatabase {
     return wallet;
   }
 
-  public async reserveCredits(userId: string, amount: number, description: string, refId: string): Promise<boolean> {
+  /**
+   * Deterministic wallet transaction document id (opt-in, AI Avatar attempts only).
+   * `kind` 'res' = reservation, 'ref' = refund. Unique per (kind, reference) so a given attempt reference can
+   * produce exactly one reservation document and exactly one refund document, enforced by document existence
+   * inside the Firestore transaction instead of a referenceId query.
+   */
+  public static deterministicWalletTxId(kind: 'res' | 'ref', refId: string): string {
+    return `${kind}_${crypto.createHash('sha256').update(`${kind}:${refId}`).digest('hex').slice(0, 24)}`;
+  }
+
+  private detTxInflight: Map<string, Promise<boolean>> = new Map();
+
+  public async reserveCredits(
+    userId: string,
+    amount: number,
+    description: string,
+    refId: string,
+    options?: { deterministicTxId?: boolean }
+  ): Promise<boolean> {
+    const detTxId = options?.deterministicTxId && refId ? ProductionDatabase.deterministicWalletTxId('res', refId) : null;
     // If Firestore Admin is available, execute inside a strict ACID Transaction
     const fsDb = this.firestoreDb;
     if (fsDb) {
       try {
         const success = await fsDb.runTransaction(async (t: any) => {
           // 1. Idempotency check: if a transaction with refId already exists, it was already reserved
-          if (refId) {
+          if (detTxId) {
+            const detSnap = await t.get(fsDb.collection('transactions').doc(detTxId));
+            if (detSnap.exists) return true; // Exactly-once: this attempt reference was already reserved
+          } else if (refId) {
             const existingTxSnap = await t.get(
               fsDb.collection('transactions').where('referenceId', '==', refId).limit(1)
             );
@@ -2908,7 +3001,7 @@ export class ProductionDatabase {
           t.set(walletRef, walletData, { merge: true });
 
           const tx: CreditTransaction = {
-            id: `tx_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            id: detTxId || `tx_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
             userId,
             amount: -amount,
             type: 'generation',
@@ -2942,63 +3035,88 @@ export class ProductionDatabase {
     }
 
     // Local / In-Memory Fallback ONLY for non-production development without Firestore
-    const wallet = this.getWallet(userId);
-    if (wallet.balance < amount) {
-      return false;
-    }
-
-    const now = new Date();
-    const activeGrants = (this.db.creditGrants || [])
-      .filter(g => g.userId === userId && g.creditsRemaining > 0)
-      .filter(g => !g.expiresAt || new Date(g.expiresAt) > now);
-
-    activeGrants.sort((a, b) => {
-      if (a.expiresAt && b.expiresAt) {
-        return new Date(a.expiresAt).getTime() - new Date(b.expiresAt).getTime();
+    const runLocalReserve = async (): Promise<boolean> => {
+      if (detTxId && (this.db.transactions || []).some((t) => t.id === detTxId)) {
+        return true; // Exactly-once: this attempt reference was already reserved
       }
-      if (a.expiresAt && !b.expiresAt) return -1;
-      if (!a.expiresAt && b.expiresAt) return 1;
-      return new Date(a.grantedAt).getTime() - new Date(b.grantedAt).getTime();
-    });
+      const wallet = this.getWallet(userId);
+      if (wallet.balance < amount) {
+        return false;
+      }
 
-    let needed = amount;
-    for (const grant of activeGrants) {
-      if (needed <= 0) break;
-      const take = Math.min(grant.creditsRemaining, needed);
-      grant.creditsRemaining -= take;
-      needed -= take;
-      await this.syncToFirestore('credit_grants', grant.id, grant);
-    }
+      const now = new Date();
+      const activeGrants = (this.db.creditGrants || [])
+        .filter(g => g.userId === userId && g.creditsRemaining > 0)
+        .filter(g => !g.expiresAt || new Date(g.expiresAt) > now);
 
-    wallet.spentCredits += amount;
-    wallet.updatedAt = new Date().toISOString();
+      activeGrants.sort((a, b) => {
+        if (a.expiresAt && b.expiresAt) {
+          return new Date(a.expiresAt).getTime() - new Date(b.expiresAt).getTime();
+        }
+        if (a.expiresAt && !b.expiresAt) return -1;
+        if (!a.expiresAt && b.expiresAt) return 1;
+        return new Date(a.grantedAt).getTime() - new Date(b.grantedAt).getTime();
+      });
 
-    const tx: CreditTransaction = {
-      id: `tx_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      userId,
-      amount: -amount,
-      type: 'generation',
-      description,
-      referenceId: refId,
-      createdAt: new Date().toISOString()
+      let needed = amount;
+      for (const grant of activeGrants) {
+        if (needed <= 0) break;
+        const take = Math.min(grant.creditsRemaining, needed);
+        grant.creditsRemaining -= take;
+        needed -= take;
+        await this.syncToFirestore('credit_grants', grant.id, grant);
+      }
+
+      wallet.spentCredits += amount;
+      wallet.updatedAt = new Date().toISOString();
+
+      const tx: CreditTransaction = {
+        id: detTxId || `tx_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        userId,
+        amount: -amount,
+        type: 'generation',
+        description,
+        referenceId: refId,
+        createdAt: new Date().toISOString()
+      };
+
+      this.db.transactions.unshift(tx);
+      this.save();
+      await this.syncToFirestore('wallets', userId, wallet);
+      await this.syncToFirestore('transactions', tx.id, tx);
+
+      this.getWallet(userId);
+      return true;
     };
 
-    this.db.transactions.unshift(tx);
-    this.save();
-    await this.syncToFirestore('wallets', userId, wallet);
-    await this.syncToFirestore('transactions', tx.id, tx);
-
-    this.getWallet(userId);
-    return true;
+    if (detTxId) {
+      // Concurrent first reservations of the same deterministic reference share ONE in-flight execution.
+      const inflight = this.detTxInflight.get(detTxId);
+      if (inflight) return await inflight;
+      const p = runLocalReserve().finally(() => this.detTxInflight.delete(detTxId));
+      this.detTxInflight.set(detTxId, p);
+      return await p;
+    }
+    return await runLocalReserve();
   }
 
-  public async refundCredits(userId: string, amount: number, description: string, refId: string): Promise<boolean> {
+  public async refundCredits(
+    userId: string,
+    amount: number,
+    description: string,
+    refId: string,
+    options?: { deterministicTxId?: boolean }
+  ): Promise<boolean> {
+    const detTxId = options?.deterministicTxId && refId ? ProductionDatabase.deterministicWalletTxId('ref', refId) : null;
     const fsDb = this.firestoreDb;
     if (fsDb) {
       try {
         await fsDb.runTransaction(async (t: any) => {
           // Idempotency check: don't refund the same refId twice
-          if (refId) {
+          if (detTxId) {
+            const detSnap = await t.get(fsDb.collection('transactions').doc(detTxId));
+            if (detSnap.exists) return; // Exactly-once: this attempt reference was already refunded
+          } else if (refId) {
             const existingRefSnap = await t.get(
               fsDb
                 .collection('transactions')
@@ -3045,7 +3163,7 @@ export class ProductionDatabase {
           t.set(grantRef, refundGrant);
 
           const tx: CreditTransaction = {
-            id: `tx_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            id: detTxId || `tx_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
             userId,
             amount,
             type: 'refund',
@@ -3078,53 +3196,64 @@ export class ProductionDatabase {
     }
 
     // Local fallback ONLY for non-production development without Firestore
-    // Idempotency check: don't refund the same refId twice
-    if (refId) {
-      const existingTx = (this.db.transactions || []).find(
-        (t) => t.referenceId === refId && t.type === 'refund'
-      );
-      if (existingTx) {
-        console.warn(`[Local Refund Guard] Duplicate refund prevented for referenceId: ${refId}`);
-        return true;
+    const runLocalRefund = async (): Promise<boolean> => {
+      // Idempotency check: don't refund the same refId twice
+      if (refId) {
+        const existingTx = (this.db.transactions || []).find(
+          (t) => (detTxId && t.id === detTxId) || (t.referenceId === refId && t.type === 'refund')
+        );
+        if (existingTx) {
+          console.warn(`[Local Refund Guard] Duplicate refund prevented for referenceId: ${refId}`);
+          return true;
+        }
       }
+
+      const wallet = this.getWallet(userId);
+      wallet.spentCredits = Math.max(0, wallet.spentCredits - amount);
+      wallet.updatedAt = new Date().toISOString();
+
+      const refundGrant: CreditGrant = {
+        id: `grant_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        userId,
+        source: 'refund',
+        creditsGranted: amount,
+        creditsRemaining: amount,
+        grantedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+        referenceId: refId
+      };
+
+      if (!this.db.creditGrants) this.db.creditGrants = [];
+      this.db.creditGrants.unshift(refundGrant);
+      await this.syncToFirestore('credit_grants', refundGrant.id, refundGrant);
+
+      const tx: CreditTransaction = {
+        id: detTxId || `tx_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        userId,
+        amount,
+        type: 'refund',
+        description,
+        referenceId: refId,
+        createdAt: new Date().toISOString()
+      };
+
+      this.db.transactions.unshift(tx);
+      this.save();
+      await this.syncToFirestore('wallets', userId, wallet);
+      await this.syncToFirestore('transactions', tx.id, tx);
+
+      this.getWallet(userId);
+      return true;
+    };
+
+    if (detTxId) {
+      const inflight = this.detTxInflight.get(detTxId);
+      if (inflight) return await inflight;
+      const p = runLocalRefund().finally(() => this.detTxInflight.delete(detTxId));
+      this.detTxInflight.set(detTxId, p);
+      return await p;
     }
-
-    const wallet = this.getWallet(userId);
-    wallet.spentCredits = Math.max(0, wallet.spentCredits - amount);
-    wallet.updatedAt = new Date().toISOString();
-
-    const refundGrant: CreditGrant = {
-      id: `grant_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      userId,
-      source: 'refund',
-      creditsGranted: amount,
-      creditsRemaining: amount,
-      grantedAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-      referenceId: refId
-    };
-
-    if (!this.db.creditGrants) this.db.creditGrants = [];
-    this.db.creditGrants.unshift(refundGrant);
-    await this.syncToFirestore('credit_grants', refundGrant.id, refundGrant);
-
-    const tx: CreditTransaction = {
-      id: `tx_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      userId,
-      amount,
-      type: 'refund',
-      description,
-      referenceId: refId,
-      createdAt: new Date().toISOString()
-    };
-
-    this.db.transactions.unshift(tx);
-    this.save();
-    await this.syncToFirestore('wallets', userId, wallet);
-    await this.syncToFirestore('transactions', tx.id, tx);
-
-    this.getWallet(userId);
-    return true;
+    return await runLocalRefund();
   }
 
   public async creditWallet(
@@ -7459,172 +7588,275 @@ export class ProductionDatabase {
     return { action: 'ALLOW_RETRY' };
   }
 
+  /* =========================================================================
+     WINDOW 1 — ATTEMPT-SCOPED, FENCED AVATAR COORDINATOR (design v2)
+     One lock document per (userId, idempotencyKey). Every leader-side mutation is ONE transaction that
+     asserts (lockToken, leaderEpoch, attempt, expected predecessor phase). A fenced-out leader never
+     refunds, never writes a Generation, never binds, never dispatches.
+  ========================================================================= */
+
+  /** Current time, shifted by the isolated-test clock offset (no effect outside isolated tests). */
+  public static nowMs(): number {
+    return Date.now() + (isIsolatedTestEnv ? avatarTestClockOffsetMs : 0);
+  }
+
+  public static computePlannedGenerationId(lockId: string, attempt: number): string {
+    return `gen_av_${crypto.createHash('sha256').update(lockId).digest('hex').slice(0, 16)}_a${attempt}`;
+  }
+
+  public static isAvatarAttemptGenerationId(id: string | undefined | null): boolean {
+    return typeof id === 'string' && /^gen_av_[0-9a-f]{16}_a\d+$/.test(id);
+  }
+
+  private static isFenceOk(
+    lock: AiAvatarIdempotencyLock | null,
+    f: { lockToken: string; leaderEpoch: number; attempt: number }
+  ): lock is AiAvatarIdempotencyLock {
+    return Boolean(
+      lock && lock.lockToken === f.lockToken && lock.leaderEpoch === f.leaderEpoch && lock.attempt === f.attempt
+    );
+  }
+
+  private static cleanForFirestore<T>(obj: T): T {
+    const payload = JSON.parse(JSON.stringify(obj));
+    assertValidFirestoreEntity(payload);
+    return payload;
+  }
+
+  /**
+   * Generic single-transaction helper. Reads the lock and its Generation, runs a pure decision function and
+   * applies the writes it returns (lock, create-if-absent Generation, Generation patch) atomically.
+   * Firestore: runTransaction. Local development / isolated tests: per-lock mutex.
+   */
+  private async avatarAttemptTxn<T>(
+    lockId: string,
+    opts: {
+      genId?: string;
+      legacy?: { userId: string; key: string };
+      beforeWrite?: () => void | Promise<void>;
+    },
+    fn: (c: { lock: AiAvatarIdempotencyLock | null; gen: Generation | null; nowMs: number }) => {
+      result: T;
+      lock?: AiAvatarIdempotencyLock;
+      createGen?: Generation;
+      patchGen?: Partial<Generation>;
+    }
+  ): Promise<T> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError(
+        'Authoritative Firestore database is unavailable to coordinate atomic generation idempotency.'
+      );
+    }
+    const applyMemoryGen = (gen: Generation) => {
+      const idx = this.db.generations.findIndex((g) => g.id === gen.id);
+      if (idx >= 0) this.db.generations[idx] = gen;
+      else {
+        this.db.generations.unshift(gen);
+        if (this.db.users[gen.userId]) {
+          this.db.users[gen.userId].generationCount = (this.db.users[gen.userId].generationCount || 0) + 1;
+        }
+      }
+    };
+    const mergePatch = (gen: Generation, patch: Partial<Generation>): Generation => {
+      const merged: any = { ...gen, ...patch };
+      for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k];
+      return merged as Generation;
+    };
+
+    const fsDb = this.firestoreDb;
+    if (fsDb && typeof fsDb.runTransaction === 'function') {
+      return await fsDb.runTransaction(async (t: any) => {
+        const nowMs = ProductionDatabase.nowMs();
+        const lockRef = fsDb.collection('avatar_idempotency_locks').doc(lockId);
+        const lockSnap = await t.get(lockRef);
+        const lock = lockSnap.exists ? (lockSnap.data() as AiAvatarIdempotencyLock) : null;
+        const gid = opts.genId ?? lock?.plannedGenerationId ?? lock?.generationId;
+        let gen: Generation | null = null;
+        if (gid) {
+          const gSnap = await t.get(fsDb.collection('generations').doc(gid));
+          if (gSnap.exists) gen = gSnap.data() as Generation;
+        }
+        if (!gen && opts.legacy && !lock?.plannedGenerationId) {
+          const q = await t.get(
+            fsDb
+              .collection('generations')
+              .where('userId', '==', opts.legacy.userId)
+              .where('idempotencyKey', '==', opts.legacy.key)
+              .limit(1)
+          );
+          if (q && !q.empty && q.docs?.[0]) gen = q.docs[0].data() as Generation;
+        }
+        const d = fn({ lock, gen, nowMs });
+        if (opts.beforeWrite) await opts.beforeWrite();
+        let finalGen = gen;
+        if (d.createGen && !gen) {
+          finalGen = d.createGen;
+          t.set(fsDb.collection('generations').doc(finalGen.id), ProductionDatabase.cleanForFirestore(finalGen));
+          applyMemoryGen(finalGen);
+        }
+        if (d.patchGen && finalGen) {
+          finalGen = mergePatch(finalGen, d.patchGen);
+          t.set(fsDb.collection('generations').doc(finalGen.id), ProductionDatabase.cleanForFirestore(finalGen));
+          applyMemoryGen(finalGen);
+        }
+        if (d.lock) {
+          t.set(lockRef, ProductionDatabase.cleanForFirestore(d.lock));
+          if (!this.db.avatarIdempotencyLocks) this.db.avatarIdempotencyLocks = {};
+          this.db.avatarIdempotencyLocks[lockId] = d.lock;
+        }
+        return d.result;
+      });
+    }
+
+    return await this.withLocalAvatarIdemMutex(lockId, async () => {
+      const nowMs = ProductionDatabase.nowMs();
+      if (!this.db.avatarIdempotencyLocks) this.db.avatarIdempotencyLocks = {};
+      const lock = this.db.avatarIdempotencyLocks[lockId] || null;
+      const gid = opts.genId ?? lock?.plannedGenerationId ?? lock?.generationId;
+      let gen: Generation | null = gid ? this.db.generations.find((g) => g.id === gid) || null : null;
+      if (!gen && opts.legacy && !lock?.plannedGenerationId) {
+        gen =
+          this.db.generations.find(
+            (g) => g.userId === opts.legacy!.userId && g.idempotencyKey === opts.legacy!.key
+          ) || null;
+      }
+      const d = fn({ lock, gen, nowMs });
+      if (opts.beforeWrite) await opts.beforeWrite();
+      let finalGen = gen;
+      if (d.createGen && !gen) {
+        finalGen = d.createGen;
+        applyMemoryGen(finalGen);
+      }
+      if (d.patchGen && finalGen) {
+        finalGen = mergePatch(finalGen, d.patchGen);
+        applyMemoryGen(finalGen);
+      }
+      if (d.lock) this.db.avatarIdempotencyLocks[lockId] = d.lock;
+      if (d.createGen || d.patchGen || d.lock) this.save();
+      return d.result;
+    });
+  }
+
   public async claimOrJoinAvatarIdempotency(params: {
     userId: string;
     idempotencyKey: string;
     leaseMs?: number;
   }): Promise<
-    | { outcome: 'LEADER'; lockId: string; lockToken: string; leaseExpiresAt: string; staleTakeover?: boolean }
+    | {
+        outcome: 'LEADER';
+        lockId: string;
+        lockToken: string;
+        leaseExpiresAt: string;
+        staleTakeover?: boolean;
+        attempt: number;
+        leaderEpoch: number;
+        plannedGenerationId: string;
+        phase: AiAvatarAttemptPhase;
+        leaseStartedAt: string;
+      }
     | { outcome: 'EXISTING'; lockId: string; generation: Generation }
     | { outcome: 'IN_PROGRESS'; lockId: string; lockToken: string; leaseExpiresAt: string }
     | { outcome: 'RETRY_BLOCKED_REFUND_PENDING'; lockId: string; generation: Generation }
+    | { outcome: 'REFUND_RECOVERY'; lockId: string; generationId: string }
   > {
     const cleanKey = (params.idempotencyKey || '').trim();
     const userId = (params.userId || '').trim();
     if (!userId || !cleanKey) {
       throw new Error('INVALID_IDEMPOTENCY_PARAMS');
     }
-    if (this.isStrictAuthoritativeUnavailable()) {
-      throw new AuthoritativeDatabaseError(
-        'Authoritative Firestore database is unavailable to coordinate atomic generation idempotency.'
-      );
-    }
-
     const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(userId, cleanKey);
     const leaseMs = isIsolatedTestEnv
       ? Math.max(50, params.leaseMs ?? 90_000)
       : Math.max(5_000, params.leaseMs ?? 90_000);
-    const fsDb = this.firestoreDb;
+    const skewMs = getAvatarLeaseSkewMs();
 
-    if (fsDb && typeof fsDb.runTransaction === 'function') {
-      return await fsDb.runTransaction(async (t: any) => {
-        const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
-        const lockRef = fsDb.collection('avatar_idempotency_locks').doc(lockId);
-        const lockSnap = await t.get(lockRef);
-        const existingLock = lockSnap.exists ? (lockSnap.data() as AiAvatarIdempotencyLock) : null;
-
-        let existingGen: Generation | null = null;
-        if (existingLock?.generationId) {
-          const genSnap = await t.get(fsDb.collection('generations').doc(existingLock.generationId));
-          if (genSnap.exists) {
-            existingGen = genSnap.data() as Generation;
-          }
-        }
-        if (!existingGen) {
-          const dupQuerySnap = await t.get(
-            fsDb
-              .collection('generations')
-              .where('userId', '==', userId)
-              .where('idempotencyKey', '==', cleanKey)
-              .limit(1)
-          );
-          if (dupQuerySnap && !dupQuerySnap.empty && dupQuerySnap.docs?.[0]) {
-            existingGen = dupQuerySnap.docs[0].data() as Generation;
-          }
-        }
-
-        if (existingGen) {
-          const genEval = this.evaluateGenerationReuseForIdempotency(existingGen);
-          if (genEval.action === 'RETURN_EXISTING') {
-            if (!existingLock || existingLock.state !== 'BOUND' || existingLock.generationId !== existingGen.id) {
-              const boundLock: AiAvatarIdempotencyLock = {
-                id: lockId,
-                userId,
-                idempotencyKey: cleanKey,
-                state: 'BOUND',
-                lockToken: existingLock?.lockToken || `backfill_${crypto.randomBytes(8).toString('hex')}`,
-                generationId: existingGen.id,
-                leaseExpiresAt: nowIso,
-                createdAt: existingLock?.createdAt || nowIso,
-                updatedAt: nowIso
-              };
-              const payload = JSON.parse(JSON.stringify(boundLock));
-              assertValidFirestoreEntity(payload);
-              t.set(lockRef, payload);
-              if (!this.db.avatarIdempotencyLocks) this.db.avatarIdempotencyLocks = {};
-              this.db.avatarIdempotencyLocks[lockId] = boundLock;
-            }
-            return { outcome: 'EXISTING' as const, lockId, generation: existingGen };
-          }
-          if (genEval.action === 'BLOCK_REFUND_PENDING') {
-            return { outcome: 'RETRY_BLOCKED_REFUND_PENDING' as const, lockId, generation: existingGen };
-          }
-        }
-
-        const isLeaseActive =
-          existingLock?.state === 'IN_PROGRESS' &&
-          Number.isFinite(Date.parse(existingLock.leaseExpiresAt)) &&
-          Date.parse(existingLock.leaseExpiresAt) > nowMs;
-
-        if (isLeaseActive && existingLock) {
-          return {
-            outcome: 'IN_PROGRESS' as const,
-            lockId,
-            lockToken: existingLock.lockToken,
-            leaseExpiresAt: existingLock.leaseExpiresAt
-          };
-        }
-
-        const staleTakeover = existingLock?.state === 'IN_PROGRESS';
-        const lockToken = `avlock_${crypto.randomBytes(12).toString('hex')}`;
-        const leaseExpiresAt = new Date(nowMs + leaseMs).toISOString();
-        const nextLock: AiAvatarIdempotencyLock = {
-          id: lockId,
-          userId,
-          idempotencyKey: cleanKey,
-          state: 'IN_PROGRESS',
-          lockToken,
-          leaseExpiresAt,
-          createdAt: existingLock?.createdAt || nowIso,
-          updatedAt: nowIso
-        };
-        const payload = JSON.parse(JSON.stringify(nextLock));
-        assertValidFirestoreEntity(payload);
-        t.set(lockRef, payload);
-        if (!this.db.avatarIdempotencyLocks) this.db.avatarIdempotencyLocks = {};
-        this.db.avatarIdempotencyLocks[lockId] = nextLock;
-
-        return {
-          outcome: 'LEADER' as const,
-          lockId,
-          lockToken,
-          leaseExpiresAt,
-          ...(staleTakeover ? { staleTakeover: true } : {})
-        };
-      });
-    }
-
-    // Non-Firestore mutex fallback ONLY for non-production local development without Firestore
-    return await this.withLocalAvatarIdemMutex(lockId, async () => {
-      const nowMs = Date.now();
+    return await this.avatarAttemptTxn<any>(lockId, { legacy: { userId, key: cleanKey } }, ({ lock, gen, nowMs }) => {
       const nowIso = new Date(nowMs).toISOString();
-      if (!this.db.avatarIdempotencyLocks) this.db.avatarIdempotencyLocks = {};
-      const existingLock = this.db.avatarIdempotencyLocks[lockId] || null;
-      const existingGen =
-        (existingLock?.generationId
-          ? this.db.generations.find((g) => g.id === existingLock.generationId) || null
-          : null) ||
-        this.db.generations.find((g) => g.userId === userId && g.idempotencyKey === cleanKey) ||
-        null;
 
-      if (existingGen) {
-        const genEval = this.evaluateGenerationReuseForIdempotency(existingGen);
+      // A pending refund is completed (idempotently) by whoever sees it first; no new work starts meanwhile.
+      if (lock?.phase === 'REFUND_INTENT' && lock.plannedGenerationId) {
+        return { result: { outcome: 'REFUND_RECOVERY' as const, lockId, generationId: lock.plannedGenerationId } };
+      }
+
+      let retryAfterRefund = lock?.phase === 'FAILED_REFUNDED';
+      // An abandoned pre-dispatch attempt (bound, never authorized, lease expired) is RESUMED by a fenced takeover.
+      const resumableBound =
+        Boolean(lock && gen) &&
+        lock!.phase === 'GENERATION_BOUND' &&
+        lock!.dispatchEpoch === undefined &&
+        gen!.status === 'processing' &&
+        gen!.submissionState === 'RESERVED_NOT_DISPATCHED' &&
+        Number.isFinite(Date.parse(lock!.leaseExpiresAt)) &&
+        Date.parse(lock!.leaseExpiresAt) + skewMs <= nowMs;
+      if (gen && !resumableBound) {
+        const genEval = this.evaluateGenerationReuseForIdempotency(gen);
         if (genEval.action === 'RETURN_EXISTING') {
-          return { outcome: 'EXISTING' as const, lockId, generation: existingGen };
+          const needsLegacyBackfill =
+            !lock?.plannedGenerationId && (!lock || lock.state !== 'BOUND' || lock.generationId !== gen.id);
+          if (needsLegacyBackfill) {
+            const boundLock: AiAvatarIdempotencyLock = {
+              id: lockId,
+              userId,
+              idempotencyKey: cleanKey,
+              state: 'BOUND',
+              lockToken: lock?.lockToken || `backfill_${crypto.randomBytes(8).toString('hex')}`,
+              generationId: gen.id,
+              leaseExpiresAt: nowIso,
+              createdAt: lock?.createdAt || nowIso,
+              updatedAt: nowIso
+            };
+            return { result: { outcome: 'EXISTING' as const, lockId, generation: gen }, lock: boundLock };
+          }
+          return { result: { outcome: 'EXISTING' as const, lockId, generation: gen } };
         }
         if (genEval.action === 'BLOCK_REFUND_PENDING') {
-          return { outcome: 'RETRY_BLOCKED_REFUND_PENDING' as const, lockId, generation: existingGen };
+          return { result: { outcome: 'RETRY_BLOCKED_REFUND_PENDING' as const, lockId, generation: gen } };
         }
+        retryAfterRefund = true; // previous attempt is failed AND refunded -> next attempt
       }
 
-      const isLeaseActive =
-        existingLock?.state === 'IN_PROGRESS' &&
-        Number.isFinite(Date.parse(existingLock.leaseExpiresAt)) &&
-        Date.parse(existingLock.leaseExpiresAt) > nowMs;
+      // Fail closed if an attempt claims to be past reservation but its Generation is missing.
+      if (
+        lock &&
+        !gen &&
+        (lock.phase === 'GENERATION_BOUND' ||
+          lock.phase === 'DISPATCH_AUTHORIZED' ||
+          lock.phase === 'SUBMITTED' ||
+          lock.phase === 'SUBMISSION_UNKNOWN')
+      ) {
+        throw new AuthoritativeDatabaseError(
+          `Avatar attempt state is inconsistent (phase ${lock.phase} without a Generation). Failing closed.`
+        );
+      }
 
-      if (isLeaseActive && existingLock) {
+      const leaseActive =
+        lock?.state === 'IN_PROGRESS' &&
+        Number.isFinite(Date.parse(lock.leaseExpiresAt)) &&
+        Date.parse(lock.leaseExpiresAt) + skewMs > nowMs;
+      if (leaseActive && lock && !retryAfterRefund) {
         return {
-          outcome: 'IN_PROGRESS' as const,
-          lockId,
-          lockToken: existingLock.lockToken,
-          leaseExpiresAt: existingLock.leaseExpiresAt
+          result: {
+            outcome: 'IN_PROGRESS' as const,
+            lockId,
+            lockToken: lock.lockToken,
+            leaseExpiresAt: lock.leaseExpiresAt
+          }
         };
       }
 
-      const staleTakeover = existingLock?.state === 'IN_PROGRESS';
+      const prevAttempt = lock ? (lock.attempt ?? 1) : 0;
+      const attempt = !lock ? 1 : retryAfterRefund ? prevAttempt + 1 : prevAttempt;
+      const sameAttemptTakeover = Boolean(lock) && !retryAfterRefund;
+      const staleTakeover = sameAttemptTakeover && lock?.state === 'IN_PROGRESS';
+      const keptPhase: AiAvatarAttemptPhase =
+        sameAttemptTakeover &&
+        (lock?.phase === 'RESERVED' || lock?.phase === 'CLAIMED' || lock?.phase === 'GENERATION_BOUND')
+          ? lock.phase
+          : 'CLAIMED';
       const lockToken = `avlock_${crypto.randomBytes(12).toString('hex')}`;
       const leaseExpiresAt = new Date(nowMs + leaseMs).toISOString();
+      const plannedGenerationId = ProductionDatabase.computePlannedGenerationId(lockId, attempt);
+      const leaderEpoch = (lock?.leaderEpoch ?? 0) + 1;
       const nextLock: AiAvatarIdempotencyLock = {
         id: lockId,
         userId,
@@ -7632,19 +7864,543 @@ export class ProductionDatabase {
         state: 'IN_PROGRESS',
         lockToken,
         leaseExpiresAt,
-        createdAt: existingLock?.createdAt || nowIso,
-        updatedAt: nowIso
+        createdAt: lock?.createdAt || nowIso,
+        updatedAt: nowIso,
+        attempt,
+        plannedGenerationId,
+        leaderEpoch,
+        phase: keptPhase,
+        // Same-attempt takeover keeps the ORIGINAL start so the 300s total renewal bound can never be restarted.
+        leaseStartedAt: sameAttemptTakeover && lock?.leaseStartedAt ? lock.leaseStartedAt : nowIso,
+        ...(sameAttemptTakeover && lock?.reservedCredits ? { reservedCredits: lock.reservedCredits } : {}),
+        ...(sameAttemptTakeover && lock?.generationBoundAt ? { generationBoundAt: lock.generationBoundAt } : {}),
+        ...(sameAttemptTakeover && lock?.generationId ? { generationId: lock.generationId } : {})
       };
-      this.db.avatarIdempotencyLocks[lockId] = nextLock;
-      this.save();
       return {
-        outcome: 'LEADER' as const,
-        lockId,
-        lockToken,
-        leaseExpiresAt,
-        ...(staleTakeover ? { staleTakeover: true } : {})
+        result: {
+          outcome: 'LEADER' as const,
+          lockId,
+          lockToken,
+          leaseExpiresAt,
+          attempt,
+          leaderEpoch,
+          plannedGenerationId,
+          phase: keptPhase,
+          leaseStartedAt: nextLock.leaseStartedAt!,
+          ...(staleTakeover ? { staleTakeover: true } : {})
+        },
+        lock: nextLock
       };
     });
+  }
+
+  /** T2d: reservation verified -> RESERVED (fenced). */
+  public async markAvatarAttemptReserved(
+    f: { lockId: string; lockToken: string; leaderEpoch: number; attempt: number },
+    reservedCredits: number
+  ): Promise<{ ok: boolean; reason?: string }> {
+    return await this.avatarAttemptTxn<any>(f.lockId, {}, ({ lock, nowMs }) => {
+      if (!ProductionDatabase.isFenceOk(lock, f)) return { result: { ok: false, reason: 'FENCED_OUT' } };
+      if (lock.phase === 'RESERVED' || lock.phase === 'GENERATION_BOUND') return { result: { ok: true } };
+      if (lock.phase !== 'CLAIMED') return { result: { ok: false, reason: `BAD_PHASE_${lock.phase}` } };
+      return {
+        result: { ok: true },
+        lock: {
+          ...lock,
+          phase: 'RESERVED',
+          reservedCredits,
+          updatedAt: new Date(nowMs).toISOString()
+        }
+      };
+    });
+  }
+
+  /** T3: create the Generation (create-if-absent) AND bind it, in ONE transaction (fenced). */
+  public async createAvatarAttemptGenerationAndBind(
+    f: { lockId: string; lockToken: string; leaderEpoch: number; attempt: number },
+    generation: Generation,
+    hooks?: { beforeWrite?: () => void | Promise<void> }
+  ): Promise<{ ok: boolean; reason?: string; generation?: Generation | null }> {
+    return await this.avatarAttemptTxn<any>(
+      f.lockId,
+      { genId: generation.id, beforeWrite: hooks?.beforeWrite },
+      ({ lock, gen, nowMs }) => {
+        if (!ProductionDatabase.isFenceOk(lock, f)) {
+          return { result: { ok: false, reason: 'FENCED_OUT', generation: gen } };
+        }
+        if (generation.id !== lock.plannedGenerationId) {
+          return { result: { ok: false, reason: 'GENERATION_ID_MISMATCH', generation: gen } };
+        }
+        if (lock.phase === 'GENERATION_BOUND' && gen) {
+          return {
+            result: { ok: true, generation: gen },
+            lock: { ...lock, state: 'BOUND', generationId: gen.id, updatedAt: new Date(nowMs).toISOString() }
+          };
+        }
+        if (lock.phase !== 'RESERVED') {
+          return { result: { ok: false, reason: `BAD_PHASE_${lock.phase}`, generation: gen } };
+        }
+        const nowIso = new Date(nowMs).toISOString();
+        const toCreate: Generation = {
+          ...generation,
+          submissionState: 'RESERVED_NOT_DISPATCHED',
+          idempotencyAttempt: lock.attempt
+        };
+        return {
+          result: { ok: true, generation: gen || toCreate },
+          createGen: toCreate,
+          lock: {
+            ...lock,
+            state: 'BOUND',
+            phase: 'GENERATION_BOUND',
+            generationId: generation.id,
+            generationBoundAt: nowIso,
+            updatedAt: nowIso
+          }
+        };
+      }
+    );
+  }
+
+  /** O2: fenced, bounded lease renewal. */
+  public async renewAvatarLease(
+    f: { lockId: string; lockToken: string; leaderEpoch: number; attempt: number },
+    leaseMs: number
+  ): Promise<{ renewed: boolean; reason?: string; leaseExpiresAt?: string }> {
+    return await this.avatarAttemptTxn<any>(f.lockId, {}, ({ lock, nowMs }) => {
+      if (!ProductionDatabase.isFenceOk(lock, f)) return { result: { renewed: false, reason: 'FENCED_OUT' } };
+      if (lock.phase !== 'CLAIMED' && lock.phase !== 'RESERVED' && lock.phase !== 'GENERATION_BOUND') {
+        return { result: { renewed: false, reason: `NOT_RENEWABLE_${lock.phase}` } };
+      }
+      const startedMs = Date.parse(lock.leaseStartedAt || lock.createdAt);
+      const hardEnd = startedMs + AVATAR_MAX_LEASE_TOTAL_MS;
+      if (nowMs >= hardEnd) return { result: { renewed: false, reason: 'MAX_LEASE_REACHED' } };
+      const leaseExpiresAt = new Date(Math.min(nowMs + leaseMs, hardEnd)).toISOString();
+      return {
+        result: { renewed: true, leaseExpiresAt },
+        lock: { ...lock, leaseExpiresAt, updatedAt: new Date(nowMs).toISOString() }
+      };
+    });
+  }
+
+  /** T4: the ONLY transition that authorizes a provider POST (single assignment, fenced, lease-valid). */
+  public async authorizeAvatarDispatch(
+    f: { lockId: string; lockToken: string; leaderEpoch: number; attempt: number },
+    instanceId: string
+  ): Promise<{ authorized: boolean; reason?: string; dispatchEpoch?: number; dispatchDeadlineAt?: string }> {
+    const skewMs = getAvatarLeaseSkewMs();
+    return await this.avatarAttemptTxn<any>(f.lockId, {}, ({ lock, nowMs }) => {
+      if (!ProductionDatabase.isFenceOk(lock, f)) return { result: { authorized: false, reason: 'FENCED_OUT' } };
+      if (lock.phase !== 'GENERATION_BOUND' || lock.dispatchEpoch !== undefined) {
+        return { result: { authorized: false, reason: `BAD_PHASE_${lock.phase}` } };
+      }
+      if (!(nowMs < Date.parse(lock.leaseExpiresAt) - skewMs)) {
+        return { result: { authorized: false, reason: 'LEASE_EXPIRED' } };
+      }
+      const nowIso = new Date(nowMs).toISOString();
+      const dispatchDeadlineAt = new Date(nowMs + AVATAR_DISPATCH_DEADLINE_MS).toISOString();
+      return {
+        result: { authorized: true, dispatchEpoch: lock.leaderEpoch!, dispatchDeadlineAt },
+        lock: {
+          ...lock,
+          phase: 'DISPATCH_AUTHORIZED',
+          dispatchEpoch: lock.leaderEpoch,
+          dispatchAuthorizedAt: nowIso,
+          dispatchDeadlineAt,
+          dispatchInstanceId: instanceId.slice(0, 80),
+          updatedAt: nowIso
+        },
+        patchGen: { submissionState: 'DISPATCHING' }
+      };
+    });
+  }
+
+  /** Pre-send guard read: is this dispatch authorization still the live one? */
+  public async verifyAvatarDispatchOwnership(p: {
+    lockId: string;
+    lockToken: string;
+    attempt: number;
+    dispatchEpoch: number;
+  }): Promise<{ ok: boolean; reason?: string }> {
+    return await this.avatarAttemptTxn<any>(p.lockId, {}, ({ lock }) => {
+      if (
+        lock &&
+        lock.lockToken === p.lockToken &&
+        lock.attempt === p.attempt &&
+        lock.dispatchEpoch === p.dispatchEpoch &&
+        lock.phase === 'DISPATCH_AUTHORIZED'
+      ) {
+        return { result: { ok: true } };
+      }
+      return { result: { ok: false, reason: lock ? `PHASE_${lock.phase}` : 'NO_LOCK' } };
+    });
+  }
+
+  /**
+   * T5: record the provider outcome. Fenced by (attempt, dispatchEpoch) - NOT by the leader token, because the
+   * dispatch owner may legitimately finish after its lease expired. Rejected once the attempt is terminal.
+   */
+  public async recordAvatarDispatchOutcome(p: {
+    lockId: string;
+    attempt: number;
+    dispatchEpoch: number;
+    outcome: 'SUBMITTED' | 'SUBMISSION_UNKNOWN' | 'REFUND_INTENT';
+    genPatch?: Partial<Generation>;
+  }): Promise<{ accepted: boolean; orphan?: boolean; reason?: string }> {
+    return await this.avatarAttemptTxn<any>(p.lockId, {}, ({ lock, gen, nowMs }) => {
+      if (!lock || lock.attempt !== p.attempt || lock.dispatchEpoch !== p.dispatchEpoch) {
+        return { result: { accepted: false, orphan: true, reason: 'FENCED_OUT' } };
+      }
+      const nowIso = new Date(nowMs).toISOString();
+      const terminal =
+        lock.phase === 'REFUND_INTENT' ||
+        lock.phase === 'FAILED_REFUNDED' ||
+        gen?.status === 'failed' ||
+        gen?.lateDispatchGuard === true;
+      if (terminal) return { result: { accepted: false, orphan: true, reason: 'ATTEMPT_TERMINAL' } };
+      if (lock.phase === 'SUBMITTED') return { result: { accepted: false, reason: 'ALREADY_SUBMITTED' } };
+      if (lock.phase !== 'DISPATCH_AUTHORIZED' && lock.phase !== 'SUBMISSION_UNKNOWN') {
+        return { result: { accepted: false, reason: `BAD_PHASE_${lock.phase}` } };
+      }
+      if (p.outcome === 'REFUND_INTENT') {
+        if (lock.phase !== 'DISPATCH_AUTHORIZED') return { result: { accepted: false, reason: `BAD_PHASE_${lock.phase}` } };
+        return {
+          result: { accepted: true },
+          lock: {
+            ...lock,
+            phase: 'REFUND_INTENT',
+            refundIntentAt: nowIso,
+            refundIntentKind: 'PROVIDER_DEFINITIVE_FAILURE',
+            updatedAt: nowIso
+          }
+        };
+      }
+      return {
+        result: { accepted: true },
+        lock: { ...lock, phase: p.outcome, updatedAt: nowIso },
+        ...(p.genPatch ? { patchGen: p.genPatch } : {})
+      };
+    });
+  }
+
+  /**
+   * Recovery (pollers): an AVATAR job stuck in DISPATCH_AUTHORIZED without a provider handle is AMBIGUOUS.
+   * Freeze it as SUBMISSION_UNKNOWN. Never refunds, never resubmits.
+   */
+  public async markAvatarDispatchAmbiguous(p: {
+    userId: string;
+    idempotencyKey: string;
+    minAgeMs: number;
+    errorMessage: string;
+  }): Promise<{ marked: boolean }> {
+    const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(p.userId, p.idempotencyKey);
+    return await this.avatarAttemptTxn<any>(lockId, {}, ({ lock, gen, nowMs }) => {
+      if (
+        !lock ||
+        lock.phase !== 'DISPATCH_AUTHORIZED' ||
+        !gen ||
+        gen.providerRequestId ||
+        gen.providerStatusUrl ||
+        nowMs < Date.parse(lock.dispatchAuthorizedAt || '') + p.minAgeMs
+      ) {
+        return { result: { marked: false } };
+      }
+      return {
+        result: { marked: true },
+        lock: { ...lock, phase: 'SUBMISSION_UNKNOWN', updatedAt: new Date(nowMs).toISOString() },
+        patchGen: {
+          status: 'submission_unknown',
+          submissionState: 'SUBMISSION_UNKNOWN',
+          providerStatus: 'submission_unknown',
+          error: p.errorMessage
+        }
+      };
+    });
+  }
+
+  /**
+   * Atomic REFUND_INTENT transition. Allowed predecessors depend on `kind`:
+   *  - PRE_DISPATCH_AUTO: CLAIMED/RESERVED/GENERATION_BOUND, dispatchEpoch unset. Either the current leader
+   *    (fence) or the lazy sweeper (grace elapsed + lease expired; the sweeper bumps leaderEpoch + token in the
+   *    same transaction, fencing every older leader).
+   *  - PROVIDER_DEFINITIVE_FAILURE: SUBMITTED (or SUBMISSION_UNKNOWN only with providerTaskConfirmed).
+   *  - ADMIN_RISK_ACCEPTED: DISPATCH_AUTHORIZED/SUBMISSION_UNKNOWN after quiet period + hold, with audit.
+   * DISPATCH_AUTHORIZED and SUBMISSION_UNKNOWN are NEVER refunded by any automatic kind.
+   */
+  public async beginAvatarRefundIntent(p: {
+    lockId: string;
+    kind: AiAvatarRefundIntentKind;
+    fence?: { lockToken: string; leaderEpoch: number; attempt: number };
+    sweep?: { graceMs: number };
+    expectedAttempt?: number;
+    providerTaskConfirmed?: boolean;
+    adminAudit?: AiAvatarAdminRiskRefundAudit;
+    holdMs?: number;
+  }): Promise<{ outcome: 'INTENT' | 'DENIED'; reason?: string; alreadyPending?: boolean; lock?: AiAvatarIdempotencyLock }> {
+    const skewMs = getAvatarLeaseSkewMs();
+    return await this.avatarAttemptTxn<any>(p.lockId, {}, ({ lock, nowMs }) => {
+      if (!lock) return { result: { outcome: 'DENIED' as const, reason: 'NO_LOCK' } };
+      if (p.expectedAttempt !== undefined && lock.attempt !== p.expectedAttempt) {
+        return { result: { outcome: 'DENIED' as const, reason: 'ATTEMPT_MISMATCH' } };
+      }
+      if (lock.phase === 'FAILED_REFUNDED') return { result: { outcome: 'DENIED' as const, reason: 'ALREADY_REFUNDED' } };
+      if (lock.phase === 'REFUND_INTENT') {
+        return { result: { outcome: 'INTENT' as const, alreadyPending: true, lock } };
+      }
+      const nowIso = new Date(nowMs).toISOString();
+      const intentBase: AiAvatarIdempotencyLock = {
+        ...lock,
+        phase: 'REFUND_INTENT',
+        refundIntentAt: nowIso,
+        refundIntentKind: p.kind,
+        updatedAt: nowIso
+      };
+
+      if (p.kind === 'PRE_DISPATCH_AUTO') {
+        const pre = lock.phase === 'CLAIMED' || lock.phase === 'RESERVED' || lock.phase === 'GENERATION_BOUND';
+        if (!pre || lock.dispatchEpoch !== undefined) {
+          return { result: { outcome: 'DENIED' as const, reason: `NOT_PRE_DISPATCH_${lock.phase}` } };
+        }
+        if (p.fence) {
+          if (!ProductionDatabase.isFenceOk(lock, p.fence)) {
+            return { result: { outcome: 'DENIED' as const, reason: 'FENCED_OUT' } };
+          }
+          return { result: { outcome: 'INTENT' as const, lock: intentBase }, lock: intentBase };
+        }
+        if (!p.sweep) return { result: { outcome: 'DENIED' as const, reason: 'NO_AUTHORITY' } };
+        const startedMs = Math.max(
+          Date.parse(lock.leaseStartedAt || lock.createdAt) || 0,
+          Date.parse(lock.generationBoundAt || '') || 0
+        );
+        if (nowMs < startedMs + p.sweep.graceMs) {
+          return { result: { outcome: 'DENIED' as const, reason: 'GRACE_NOT_ELAPSED' } };
+        }
+        if (!(Date.parse(lock.leaseExpiresAt) + skewMs < nowMs)) {
+          return { result: { outcome: 'DENIED' as const, reason: 'LEASE_STILL_ACTIVE' } };
+        }
+        const sweepLock: AiAvatarIdempotencyLock = {
+          ...intentBase,
+          lockToken: `avlock_sweep_${crypto.randomBytes(8).toString('hex')}`,
+          leaderEpoch: (lock.leaderEpoch ?? 0) + 1
+        };
+        return { result: { outcome: 'INTENT' as const, lock: sweepLock }, lock: sweepLock };
+      }
+
+      if (p.kind === 'PROVIDER_DEFINITIVE_FAILURE') {
+        const ok = lock.phase === 'SUBMITTED' || (lock.phase === 'SUBMISSION_UNKNOWN' && p.providerTaskConfirmed === true);
+        if (!ok) return { result: { outcome: 'DENIED' as const, reason: `NOT_PROVIDER_CONFIRMED_${lock.phase}` } };
+        return { result: { outcome: 'INTENT' as const, lock: intentBase }, lock: intentBase };
+      }
+
+      // ADMIN_RISK_ACCEPTED
+      if (lock.phase !== 'DISPATCH_AUTHORIZED' && lock.phase !== 'SUBMISSION_UNKNOWN') {
+        return { result: { outcome: 'DENIED' as const, reason: `NOT_AMBIGUOUS_${lock.phase}` } };
+      }
+      if (!p.adminAudit || p.adminAudit.riskAcceptedLateProviderTask !== true) {
+        return { result: { outcome: 'DENIED' as const, reason: 'RISK_ACCEPTANCE_REQUIRED' } };
+      }
+      const quietUntilMs = computeAvatarDispatchQuietUntilMs(lock);
+      const holdMs = Math.max(p.holdMs ?? AVATAR_AMBIGUOUS_HOLD_MIN_MS, AVATAR_AMBIGUOUS_HOLD_MIN_MS);
+      if (!Number.isFinite(quietUntilMs) || nowMs < quietUntilMs + holdMs) {
+        return { result: { outcome: 'DENIED' as const, reason: 'HOLD_PERIOD_NOT_ELAPSED' } };
+      }
+      // The audit and the late-result guard are written in the SAME transaction as the intent, so a crash can
+      // never leave an Admin refund recoverable as a generic refund.
+      const adminIntent: AiAvatarIdempotencyLock = {
+        ...intentBase,
+        adminRiskAudit: JSON.parse(JSON.stringify(p.adminAudit)),
+        lateDispatchGuard: true
+      };
+      return {
+        result: { outcome: 'INTENT' as const, lock: adminIntent },
+        lock: adminIntent,
+        patchGen: { lateDispatchGuard: true, adminRiskRefund: adminIntent.adminRiskAudit }
+      };
+    });
+  }
+
+  /** Final refund bookkeeping: REFUND_INTENT -> FAILED_REFUNDED (+ Generation failed/refunded). */
+  public async finalizeAvatarAttemptRefund(p: {
+    lockId: string;
+    attempt: number;
+    genPatch: Partial<Generation>;
+  }): Promise<{ ok: boolean; reason?: string }> {
+    return await this.avatarAttemptTxn<any>(p.lockId, {}, ({ lock, gen, nowMs }) => {
+      if (!lock || lock.attempt !== p.attempt) return { result: { ok: false, reason: 'ATTEMPT_MISMATCH' } };
+      if (lock.phase === 'FAILED_REFUNDED') return { result: { ok: true } };
+      if (lock.phase !== 'REFUND_INTENT') return { result: { ok: false, reason: `BAD_PHASE_${lock.phase}` } };
+      const nowIso = new Date(nowMs).toISOString();
+      return {
+        result: { ok: true },
+        lock: { ...lock, phase: 'FAILED_REFUNDED', refundedAt: nowIso, updatedAt: nowIso },
+        ...(gen ? { patchGen: p.genPatch } : {})
+      };
+    });
+  }
+
+  public async getAvatarLockById(lockId: string): Promise<AiAvatarIdempotencyLock | null> {
+    return await this.avatarAttemptTxn(lockId, {}, ({ lock }) => ({ result: lock }));
+  }
+
+  /** READ-ONLY. All wallet transactions for an exact reference, classified. */
+  public async getReservationByReference(
+    userId: string,
+    ref: string
+  ): Promise<{
+    reservation: CreditTransaction | null;
+    duplicateReservations: number;
+    refunds: CreditTransaction[];
+    unrelated: CreditTransaction[];
+  }> {
+    let txs: CreditTransaction[] = [];
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const snap = await fsDb.collection('transactions').where('referenceId', '==', ref).get();
+      snap.forEach((d: any) => txs.push(d.data() as CreditTransaction));
+    } else {
+      txs = (this.db.transactions || []).filter((t) => t.referenceId === ref);
+    }
+    const reservations = txs.filter(
+      (t) => t.userId === userId && t.type === 'generation' && t.referenceId === ref && t.amount < 0
+    );
+    const refunds = txs.filter((t) => t.userId === userId && t.type === 'refund' && t.referenceId === ref);
+    const unrelated = txs.filter((t) => !reservations.includes(t) && !refunds.includes(t));
+    return {
+      reservation: reservations[0] || null,
+      duplicateReservations: Math.max(0, reservations.length - 1),
+      refunds,
+      unrelated
+    };
+  }
+
+  /** READ-ONLY. A user's avatar locks that are still pre-dispatch (for the lazy sweeper). */
+  public async listUserAvatarPreDispatchLocks(userId: string): Promise<AiAvatarIdempotencyLock[]> {
+    let locks: AiAvatarIdempotencyLock[] = [];
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const snap = await fsDb.collection('avatar_idempotency_locks').where('userId', '==', userId).get();
+      snap.forEach((d: any) => locks.push(d.data() as AiAvatarIdempotencyLock));
+    } else {
+      locks = Object.values(this.db.avatarIdempotencyLocks || {}).filter((l) => l.userId === userId);
+    }
+    return locks.filter(
+      (l) =>
+        (l.phase === 'CLAIMED' || l.phase === 'RESERVED' || l.phase === 'GENERATION_BOUND' || l.phase === 'REFUND_INTENT') &&
+        l.dispatchEpoch === undefined
+    );
+  }
+
+  /**
+   * READ-ONLY (O4). Avatar debits older than minAgeMs that have no matching Generation document.
+   * Oldest-first, genuinely cursor-paginated and bounded: each call scans at most `maxPages` pages of `pageSize`
+   * transactions using Firestore keyset pagination (`where createdAt >= since`, `orderBy createdAt`, `orderBy documentId`,
+   * `startAfter(createdAt, docId)`, `limit(pageSize)`), so identical timestamps can neither hide nor repeat a document.
+   * Returns `nextCursor` until the window is exhausted. No over-fetch window and no in-memory filtering of a limited result.
+   */
+  public async listAvatarDebitsWithoutGeneration(p: {
+    sinceIso: string;
+    minAgeMs: number;
+    limit: number;
+    cursor?: string;
+    pageSize?: number;
+    maxPages?: number;
+  }): Promise<{
+    items: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }>;
+    nextCursor: string | null;
+    scanned: number;
+    exhausted: boolean;
+  }> {
+    const limit = Math.max(1, Math.min(200, p.limit));
+    const pageSize = Math.max(10, Math.min(500, p.pageSize ?? 200));
+    const maxPages = Math.max(1, Math.min(20, p.maxPages ?? 10));
+    const nowMs = ProductionDatabase.nowMs();
+    let cur: { c: string; i: string } | null = null;
+    if (p.cursor) {
+      try {
+        const d = JSON.parse(Buffer.from(p.cursor, 'base64url').toString('utf8'));
+        if (typeof d?.c === 'string' && typeof d?.i === 'string') cur = { c: d.c, i: d.i };
+      } catch {}
+    }
+    const fsDb = this.firestoreDb;
+    // Genuine Firestore keyset pagination: deterministic order (createdAt, document ID) + startAfter(createdAt, docId).
+    // No over-fetch and no in-memory re-filtering of a limited result: every page is exactly the next `pageSize`
+    // documents after the cursor, so identical timestamps can never hide or repeat a document.
+    const fetchPage = async (from: { c: string; i: string } | null): Promise<Array<{ tx: CreditTransaction; docId: string }>> => {
+      if (fsDb) {
+        let q = fsDb
+          .collection('transactions')
+          .where('createdAt', '>=', p.sinceIso)
+          .orderBy('createdAt', 'asc')
+          .orderBy(FieldPath.documentId(), 'asc');
+        if (from) q = q.startAfter(from.c, from.i);
+        const snap = await q.limit(pageSize).get();
+        const out: Array<{ tx: CreditTransaction; docId: string }> = [];
+        snap.forEach((d: any) => out.push({ tx: d.data() as CreditTransaction, docId: String(d.id) }));
+        return out;
+      }
+      // Local-file fallback (no Firestore): same (createdAt, id) keyset order over the in-process array.
+      const all = (this.db.transactions || [])
+        .filter((t) => t.createdAt >= p.sinceIso)
+        .map((t) => ({ tx: t, docId: String(t.id) }))
+        .sort((a, b) =>
+          a.tx.createdAt === b.tx.createdAt ? (a.docId < b.docId ? -1 : a.docId > b.docId ? 1 : 0) : a.tx.createdAt < b.tx.createdAt ? -1 : 1
+        );
+      const after = from
+        ? all.filter((r) => r.tx.createdAt > from.c || (r.tx.createdAt === from.c && r.docId > from.i))
+        : all;
+      return after.slice(0, pageSize);
+    };
+
+    const items: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }> = [];
+    let scanned = 0;
+    let exhausted = false;
+    let lastSeen: { c: string; i: string } | null = cur;
+    let resumeAfter: { c: string; i: string } | null = cur;
+    for (let page = 0; page < maxPages && items.length < limit; page++) {
+      const rows = await fetchPage(lastSeen);
+      if (rows.length === 0) {
+        exhausted = true;
+        break;
+      }
+      for (const { tx, docId } of rows) {
+        scanned++;
+        lastSeen = { c: tx.createdAt, i: docId };
+        const eligible =
+          tx.type === 'generation' &&
+          tx.amount < 0 &&
+          typeof tx.referenceId === 'string' &&
+          tx.referenceId.startsWith('gen_av_') &&
+          nowMs - Date.parse(tx.createdAt) >= p.minAgeMs;
+        if (eligible) {
+          const gen = await this.getGenerationAuthoritative(tx.referenceId!);
+          if (!gen) {
+            const userLocks = await this.listAvatarLocksForUser(tx.userId);
+            const match = userLocks.find((l) => l.plannedGenerationId === tx.referenceId);
+            items.push({ transaction: tx, lockPhase: match?.phase, attempt: match?.attempt });
+          }
+        }
+        resumeAfter = lastSeen;
+        if (items.length >= limit) break;
+      }
+      if (rows.length < pageSize) {
+        exhausted = true;
+        break;
+      }
+    }
+    const nextCursor =
+      !exhausted && resumeAfter ? Buffer.from(JSON.stringify(resumeAfter), 'utf8').toString('base64url') : null;
+    return { items, nextCursor, scanned, exhausted };
+  }
+
+  private async listAvatarLocksForUser(userId: string): Promise<AiAvatarIdempotencyLock[]> {
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const locks: AiAvatarIdempotencyLock[] = [];
+      const snap = await fsDb.collection('avatar_idempotency_locks').where('userId', '==', userId).get();
+      snap.forEach((d: any) => locks.push(d.data() as AiAvatarIdempotencyLock));
+      return locks;
+    }
+    return Object.values(this.db.avatarIdempotencyLocks || {}).filter((l) => l.userId === userId);
   }
 
   public async verifyAvatarIdempotencyLockOwnership(
