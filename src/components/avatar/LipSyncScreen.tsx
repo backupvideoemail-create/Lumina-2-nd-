@@ -1,21 +1,41 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  ArrowLeft,
-  Music2,
-  UserPlus,
   AlertCircle,
-  Sparkles,
-  Lock,
+  AlertTriangle,
+  ArrowRight,
+  ChevronRight,
+  FolderOpen,
   HelpCircle,
-  Calculator,
+  Info,
+  Layers,
+  Lock,
+  Mic,
+  Play,
   RefreshCw,
-  ShieldCheck,
-  AlertTriangle
+  SlidersHorizontal,
+  Upload,
+  Wallet
 } from 'lucide-react';
 import { AiAvatarProfile, AiAvatarDemoResult, AiAvatarQuoteResponse } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 import { AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
+import modeAArt from '../../assets/images/avatar_modea_art.webp';
+import {
+  AvatarPageHeader,
+  AvatarScreenShell,
+  FOCUS,
+  FRAME,
+  FRAME_OFF,
+  GOLD_CTA,
+  GOLD_OFF,
+  InfoChip,
+  INNER,
+  INNER_OFF,
+  PermissionRow,
+  PURPLE_CTA,
+  PURPLE_OFF
+} from './avatarUi';
 
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 
@@ -79,6 +99,8 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     quote?: AiAvatarQuoteResponse;
   } | null>(null);
 
+  const [audioRightsConfirmed, setAudioRightsConfirmed] = useState(false);
+  const [directionOpen, setDirectionOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -107,6 +129,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       setAudioPreviewUrl(URL.createObjectURL(file));
       setAudioBase64(dataUrl);
       setQuote(null);
+      setAudioRightsConfirmed(false);
       setJobSessionId(createJobSessionId());
     } catch {
       setFormError('Could not read the selected audio track.');
@@ -126,6 +149,10 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       setFormError('Please upload a song or audio clip to preview live pricing.');
       return;
     }
+    if (!isDemoMode && !audioRightsConfirmed) {
+      setFormError('Please confirm you own this audio or have permission to use it.');
+      return;
+    }
     if (isQuoting || isSubmitting) return;
 
     setFormError(null);
@@ -143,7 +170,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         visualDirection: visualDirection.trim() || undefined
       });
       if (!res.ok || !res.quote) {
-        setFormError(res.error || 'Unable to fetch official WaveSpeed pricing quote.');
+        setFormError(res.error || 'Unable to get the price right now. Please try again.');
         return;
       }
       setQuote(res.quote);
@@ -190,7 +217,12 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     }
 
     if (isGateOff || !isModeAReady) {
-      setFormError('AI Avatar Mode A is currently unavailable on the server.');
+      setFormError('Lip-Sync video creation is not available right now.');
+      return;
+    }
+
+    if (!isDemoMode && !audioRightsConfirmed) {
+      setFormError('Please confirm you own this audio or have permission to use it.');
       return;
     }
 
@@ -266,286 +298,245 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     }
   };
 
-  return (
-    <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
-      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBack}
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-stone-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              aria-label="Back to AI Avatar Studio"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
-                Sing / Lip-Sync with My Audio
-              </h1>
-              <p className="text-xs text-stone-400 truncate">
-                Direct Photo + Audio → WaveSpeed InfiniteTalk Fast
-              </p>
-            </div>
-          </div>
+  const generateDisabled =
+    isSubmitting || isQuoting || !selectedAvatar || !audioPreviewUrl || (!isDemoMode && (isGateOff || !isModeAReady));
+  const previewDisabled =
+    isQuoting || isSubmitting || !audioPreviewUrl || !selectedAvatar || isGateOff || !isModeAReady;
 
+  return (
+    <AvatarScreenShell>
+      <AvatarPageHeader onBack={onBack} backLabel="Back to AI Avatar Studio">
+        Sing / Lip-Sync
+        <br />
+        with My Audio
+      </AvatarPageHeader>
+
+      {formError && (
+        <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-rose-500/45 bg-rose-950/60 p-3.5 text-xs text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+          <span>{formError}</span>
+        </div>
+      )}
+
+      {/* My Avatar */}
+      {avatars.length === 0 ? (
+        <button type="button" onClick={onCreateNewAvatar} className={`${FRAME} mb-3 block w-full cursor-pointer text-left ${FOCUS}`}>
+          <span className={`${INNER} flex min-h-[52px] items-center gap-3 px-3`}>
+            <span className="flex-1 text-base font-bold text-white">Create My Avatar first</span>
+            <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />
+          </span>
+        </button>
+      ) : (
+        <div className="mb-3">
+          <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
+            {avatars.map((avatar) => {
+              const isSelected = selectedAvatar?.id === avatar.id;
+              return (
+                <button
+                  key={avatar.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setSelectedAvatarId(avatar.id);
+                    setQuote(null);
+                    setPriceIncreasePrompt(null);
+                    setIdempotencyKey(null);
+                  }}
+                  className={`${isSelected ? FRAME : FRAME_OFF} min-w-[190px] shrink-0 cursor-pointer text-left ${avatars.length === 1 ? 'w-full' : ''} ${FOCUS}`}
+                >
+                  <span className={`${isSelected ? INNER : INNER_OFF} flex min-h-[52px] items-center gap-3 px-2.5`}>
+                    <AuthorizedAvatarImage src={avatar.photoPreviewUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-white/30" />
+                    <span className="min-w-0 flex-1 truncate text-base font-bold text-white">{avatar.name}</span>
+                    {avatars.length === 1 && <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
-            onClick={() => setTutorialOpen(true)}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl luxury-irid-thin text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            onClick={onCreateNewAvatar}
+            className={`mt-1 min-h-11 cursor-pointer rounded-xl px-2 text-xs font-bold text-[#f5d77f] hover:bg-white/10 ${FOCUS}`}
           >
-            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>How It Works</span>
+            + New Avatar
           </button>
         </div>
-      </header>
+      )}
 
-      <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
-        {formError && (
-          <div className="p-3.5 rounded-2xl bg-rose-950/60 border border-rose-500/45 text-xs text-rose-200 flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{formError}</span>
-          </div>
-        )}
-
-        {/* 1. Select Avatar (1-tap reuse of saved consent — zero repeated consent prompts) */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/10 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm sm:text-base font-extrabold text-white">1. Select Saved Avatar</h2>
-            <button
-              type="button"
-              onClick={onCreateNewAvatar}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-[#f5d77f] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>New Avatar</span>
-            </button>
-          </div>
-
-          {avatars.length === 0 ? (
-            <div className="p-4 rounded-xl bg-[#07080C] border border-dashed border-white/15 text-center space-y-2">
-              <p className="text-xs text-stone-300">No saved Avatar Profiles yet.</p>
-              <button
-                type="button"
-                onClick={onCreateNewAvatar}
-                className="min-h-[40px] px-4 py-2 rounded-xl gold-button text-xs font-bold cursor-pointer"
-              >
-                Create My Avatar
-              </button>
-            </div>
-          ) : (
-            <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-              {avatars.map((avatar) => {
-                const isSelected = selectedAvatar?.id === avatar.id;
-                return (
-                  <button
-                    key={avatar.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedAvatarId(avatar.id);
-                      setQuote(null);
-                      setPriceIncreasePrompt(null);
-                      setIdempotencyKey(null);
-                    }}
-                    className={`min-w-[140px] max-w-[160px] p-2.5 rounded-2xl border text-left transition-all cursor-pointer shrink-0 ${
-                      isSelected
-                        ? 'bg-[#1B1F29] border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.2)]'
-                        : 'bg-[#07080C] border-white/10 hover:border-white/25'
-                    }`}
-                  >
-                    <AuthorizedAvatarImage
-                      src={avatar.photoPreviewUrl}
-                      alt={avatar.name}
-                      className="w-full h-24 rounded-xl object-cover mb-2"
-                    />
-                    <p className="text-xs font-bold text-white truncate">{avatar.name}</p>
-                    <p className="text-[10px] text-emerald-300 truncate">Consent saved</p>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* 2. Upload Audio / Song */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-cyan-500/35 space-y-3">
-          <h2 className="text-sm sm:text-base font-extrabold text-white">
-            2. Upload Your Song or Audio Track
-          </h2>
-          <input
-            ref={audioInputRef}
-            type="file"
-            accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/*"
-            onChange={handleAudioSelect}
-            className="hidden"
-          />
-
+      {/* Add audio */}
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/*"
+        onChange={handleAudioSelect}
+        className="hidden"
+      />
+      <div className={FRAME}>
+        <div className={`${INNER} px-3 pb-3 pt-2 text-center`}>
+          <span className="relative mx-auto block aspect-[246/111] w-[88%] overflow-hidden rounded-xl">
+            <img src={modeAArt} alt="" className="absolute inset-0 h-full w-full object-cover" />
+          </span>
+          <p className="mt-1 text-xl font-extrabold text-white">Add Your Audio</p>
           {audioPreviewUrl ? (
-            <div className="p-3 rounded-xl bg-[#07080C] border border-cyan-400/35 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-cyan-200 truncate">{audioName}</span>
-                <button
-                  type="button"
-                  onClick={() => audioInputRef.current?.click()}
-                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-                >
-                  Change Audio
-                </button>
-              </div>
-              <audio controls src={audioPreviewUrl} className="w-full h-10" />
+            <div className="mt-2 space-y-2 text-left">
+              <p className="truncate text-center text-[13px] font-semibold text-cyan-200">{audioName}</p>
+              <audio controls src={audioPreviewUrl} className="h-10 w-full" />
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => audioInputRef.current?.click()}
-              className="w-full min-h-[100px] rounded-2xl border border-dashed border-cyan-400/45 bg-[#20242F]/70 hover:bg-[#20242F] flex flex-col items-center justify-center gap-2 p-4 text-center cursor-pointer transition-colors"
-            >
-              <Music2 className="w-6 h-6 text-cyan-300" />
-              <span className="text-sm font-bold text-white">Tap to Upload Song or Audio Clip</span>
-              <span className="text-xs text-stone-400">MP3, WAV, or M4A · Max 20 MB · Direct InfiniteTalk Fast route</span>
-            </button>
+            <p className="text-[13px] text-stone-300">Upload any music or audio clip.</p>
           )}
-        </section>
-
-        {/* 3. Optional Visual Direction */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/10 space-y-2">
-          <label htmlFor="lipsync-visual-direction" className="text-sm sm:text-base font-extrabold text-white block">
-            3. Visual Direction (Optional)
-          </label>
-          <textarea
-            id="lipsync-visual-direction"
-            rows={2}
-            maxLength={400}
-            value={visualDirection}
-            onChange={(e) => {
-              setVisualDirection(e.target.value);
-              setPriceIncreasePrompt(null);
-            }}
-            placeholder="e.g., Expressive singing mood, natural head movement, warm stage lighting"
-            className="w-full p-3 rounded-xl bg-[#07080C] border border-white/15 text-sm text-white placeholder-stone-500 focus:outline-none focus:border-cyan-400 resize-y"
-          />
-        </section>
-
-        {/* 4. Preview Price (Short Audio Rights Disclosure — Zero Extra Checkbox) & Generate */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-[#d4af37]/35 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-stone-400">
-              Available Balance:{' '}
-              <strong className="text-white tabular-nums">{walletBalance} Credits</strong>
-            </span>
-            <span className="text-[#f5d77f] font-semibold tabular-nums">
-              {quote ? `Quoted: ${quote.creditsRequired} Credits` : 'Live WaveSpeed quote via Preview Price'}
-            </span>
-          </div>
-
-          {!isDemoMode && (
-            <div className="p-3.5 rounded-xl bg-[#07080C] border border-white/10 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <p className="text-xs text-stone-300 leading-relaxed flex-1">
-                  <ShieldCheck className="w-3.5 h-3.5 text-cyan-300 inline mr-1.5 -mt-0.5" />
-                  By clicking Preview Price or Generate, you confirm you own or have permission to use this audio track for AI Avatar Lip-Sync.
-                </p>
-                <button
-                  type="button"
-                  disabled={isQuoting || isSubmitting || !audioPreviewUrl || !selectedAvatar || isGateOff || !isModeAReady}
-                  onClick={handlePreviewPrice}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#1B1F29] hover:bg-[#252A38] border border-cyan-400/45 text-xs font-bold text-cyan-200 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
-                >
-                  {isQuoting ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Calculator className="w-3.5 h-3.5" />
-                  )}
-                  <span>{quote ? 'Refresh Price' : 'Preview Price'}</span>
-                </button>
-              </div>
-
-              {quote && (
-                <div className="pt-2.5 border-t border-white/10 grid grid-cols-3 gap-2 text-xs">
-                  <div>
-                    <span className="text-stone-400 block text-[11px]">Provider Quote</span>
-                    <span className="font-mono font-bold text-white tabular-nums">
-                      ${quote.providerDiscountedPriceUsd.toFixed(4)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-stone-400 block text-[11px]">FX (+40% Margin)</span>
-                    <span className="font-mono font-semibold text-stone-200 tabular-nums">
-                      ₹{quote.usdToInrRate.toFixed(2)}/USD
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-stone-400 block text-[11px]">Customer Price</span>
-                    <span className="font-mono font-extrabold text-[#f5d77f] tabular-nums">
-                      {quote.creditsRequired} Credits
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {priceIncreasePrompt && (
-            <div className="p-3.5 rounded-xl bg-amber-950/50 border border-amber-400/50 space-y-2.5 text-xs">
-              <div className="flex items-start gap-2 text-amber-200">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <span>
-                  Live provider price increased from{' '}
-                  <strong>{priceIncreasePrompt.previousCredits} Credits</strong> to{' '}
-                  <strong>{priceIncreasePrompt.newRequiredCredits} Credits</strong>. Zero credits were deducted.
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => submitGeneration(priceIncreasePrompt.newRequiredCredits)}
-                className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold cursor-pointer disabled:opacity-50"
-              >
-                Confirm Updated Price ({priceIncreasePrompt.newRequiredCredits} Credits) &amp; Generate
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={isSubmitting || isQuoting || !selectedAvatar || !audioPreviewUrl || (!isDemoMode && (isGateOff || !isModeAReady))}
-            onClick={() => submitGeneration()}
-            className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl gold-button text-sm sm:text-base font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {isSubmitting ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Starting Lip-Sync Generation…</span>
-              </>
-            ) : isDemoMode ? (
-              <>
-                <Lock className="w-4 h-4" />
-                <span>Preview Result Screen (Demo · Gate OFF)</span>
-              </>
-            ) : isGateOff || !isModeAReady ? (
-              <>
-                <Lock className="w-4 h-4" />
-                <span>Mode A Unavailable (AI_AVATAR_ENABLED=false)</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-4 h-4" />
-                <span>
-                  {quote
-                    ? `Generate Lip-Sync Video (${quote.creditsRequired} Credits)`
-                    : 'Generate Lip-Sync Video'}
-                </span>
-              </>
-            )}
-          </button>
-        </section>
+        </div>
       </div>
 
-      <TutorialPlayerModal
-        isOpen={tutorialOpen}
-        onClose={() => setTutorialOpen(false)}
-        placement="ai_avatar_lipsync"
-      />
-    </div>
+      <div className="mt-3 grid grid-cols-3 gap-2.5">
+        <button type="button" onClick={() => audioInputRef.current?.click()} className={`${FRAME} block cursor-pointer ${FOCUS}`}>
+          <span className={`${INNER} flex min-h-[88px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
+            <Upload className="h-6 w-6 text-fuchsia-300" aria-hidden="true" />
+            <span className="text-[13.5px] font-bold leading-tight text-white">{audioPreviewUrl ? 'Change Audio' : 'Upload Audio'}</span>
+          </span>
+        </button>
+        {[
+          { label: 'Record Audio', icon: <Mic className="h-6 w-6" aria-hidden="true" /> },
+          { label: 'From Library', icon: <FolderOpen className="h-6 w-6" aria-hidden="true" /> }
+        ].map((t) => (
+          <div key={t.label} aria-disabled="true" className={`${FRAME_OFF} relative cursor-not-allowed`}>
+            <span className={`${INNER_OFF} flex min-h-[88px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
+              <span className="text-white/40">{t.icon}</span>
+              <span className="text-[13.5px] font-bold leading-tight text-white/55">{t.label}</span>
+            </span>
+            <span className="absolute right-1.5 top-1.5 rounded-full border border-[#f5d77f]/50 bg-[#0f0c1e] px-1.5 text-[10px] font-bold leading-4 text-[#f5d77f]">Soon</span>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-3 flex items-start gap-2.5 text-[13px] leading-snug text-stone-200">
+        <Info className="mt-0.5 h-5 w-5 shrink-0 text-white/80" aria-hidden="true" />
+        Use any permitted audio: song, rap, reel soundtrack or dialogue. MP3, WAV or M4A, up to 20 MB.
+      </p>
+      {!isDemoMode && (
+        <PermissionRow
+          checked={audioRightsConfirmed}
+          onChange={(v) => {
+            setAudioRightsConfirmed(v);
+            setFormError(null);
+          }}
+        >
+          I own this audio or have permission to use it.
+        </PermissionRow>
+      )}
+
+      {/* Visual direction (optional) */}
+      <button
+        type="button"
+        aria-expanded={directionOpen}
+        onClick={() => setDirectionOpen((o) => !o)}
+        className={`${FRAME} mt-3 block w-full cursor-pointer text-left ${FOCUS}`}
+      >
+        <span className={`${INNER} flex min-h-[52px] items-center gap-3 px-3`}>
+          <SlidersHorizontal className="h-5 w-5 text-white" aria-hidden="true" />
+          <span className="flex-1 text-[15px] font-bold text-white">Visual Direction (Optional)</span>
+          <ChevronRight className={`h-5 w-5 text-white transition-transform ${directionOpen ? 'rotate-90' : ''}`} aria-hidden="true" />
+        </span>
+      </button>
+      {directionOpen && (
+        <textarea
+          id="lipsync-visual-direction"
+          aria-label="Visual direction"
+          rows={2}
+          maxLength={400}
+          value={visualDirection}
+          onChange={(e) => {
+            setVisualDirection(e.target.value);
+            setPriceIncreasePrompt(null);
+          }}
+          placeholder="e.g., Expressive singing mood, natural head movement, warm stage lighting"
+          className="mt-2 w-full resize-y rounded-xl border border-white/15 bg-[#0c0b14] p-3 text-sm text-white placeholder-stone-500 focus:border-fuchsia-400 focus:outline-none"
+        />
+      )}
+
+      {/* Credits */}
+      <div className="mt-3 grid grid-cols-2 gap-2.5">
+        <InfoChip
+          icon={<Layers className="h-5 w-5" aria-hidden="true" />}
+          label="Required Credits"
+          sub={quote ? `${quote.creditsRequired} Credits` : '(Live Quote)'}
+        />
+        <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
+      </div>
+
+      {priceIncreasePrompt && (
+        <div role="alert" className="mt-3 space-y-2.5 rounded-xl border border-amber-400/50 bg-amber-950/50 p-3.5 text-xs">
+          <div className="flex items-start gap-2 text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              The price changed from <strong>{priceIncreasePrompt.previousCredits} Credits</strong> to{' '}
+              <strong>{priceIncreasePrompt.newRequiredCredits} Credits</strong>. No credits were deducted.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => submitGeneration(priceIncreasePrompt.newRequiredCredits)}
+            className={`min-h-11 w-full cursor-pointer rounded-xl bg-amber-400 px-4 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50 ${FOCUS}`}
+          >
+            Confirm New Price ({priceIncreasePrompt.newRequiredCredits} Credits) &amp; Generate
+          </button>
+        </div>
+      )}
+
+      {!isDemoMode && (
+        <button
+          type="button"
+          disabled={previewDisabled}
+          onClick={handlePreviewPrice}
+          className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-lg disabled:cursor-not-allowed ${
+            previewDisabled ? PURPLE_OFF : PURPLE_CTA
+          } ${FOCUS}`}
+        >
+          {isQuoting ? <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
+          <span>{quote ? 'Refresh Price' : 'Preview Price'}</span>
+          {!isQuoting && <ArrowRight className="h-5 w-5" aria-hidden="true" />}
+        </button>
+      )}
+
+      <button
+        type="button"
+        disabled={generateDisabled}
+        onClick={() => submitGeneration()}
+        className={`mt-3 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-full px-4 text-lg active:scale-[0.98] disabled:cursor-not-allowed ${
+          generateDisabled ? GOLD_OFF : GOLD_CTA
+        } ${FOCUS}`}
+      >
+        {isSubmitting ? (
+          <>
+            <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+            <span>Starting…</span>
+          </>
+        ) : !isDemoMode && (isGateOff || !isModeAReady) ? (
+          <>
+            <Lock className="h-5 w-5" aria-hidden="true" />
+            <span>Not Available Right Now</span>
+          </>
+        ) : (
+          <>
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
+              <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
+            </span>
+            <span>{isDemoMode ? 'Preview Result' : 'Generate Video'}</span>
+          </>
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setTutorialOpen(true)}
+        className={`mx-auto mt-3 flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-bold text-[#f5d77f] hover:bg-white/10 ${FOCUS}`}
+      >
+        <HelpCircle className="h-4 w-4" aria-hidden="true" />
+        How It Works
+      </button>
+
+      <TutorialPlayerModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} placement="ai_avatar_lipsync" />
+    </AvatarScreenShell>
   );
 };

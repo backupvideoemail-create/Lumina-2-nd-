@@ -1,16 +1,32 @@
 import React, { useState, useRef } from 'react';
 import {
-  ArrowLeft,
   Camera,
+  ChevronRight,
+  Image as ImageIcon,
   Mic,
   ShieldCheck,
   AlertCircle,
-  CheckCircle2,
-  Info,
-  RefreshCw
+  Check,
+  Pencil,
+  RefreshCw,
+  Video
 } from 'lucide-react';
 import { AiAvatarProfile } from '../../types';
 import { AuthorizedAvatarImage, AuthorizedAvatarAudio } from './AuthorizedAvatarMedia';
+import {
+  AvatarPageHeader,
+  AvatarScreenShell,
+  FOCUS,
+  FRAME,
+  FRAME_OFF,
+  GOLD_CTA,
+  GOLD_OFF,
+  IconTile,
+  INNER,
+  INNER_OFF,
+  PermissionRow,
+  SoonPill
+} from './avatarUi';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
@@ -93,6 +109,10 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   const needsPhotoConsent = !isEditing || photoReplaced;
   const hasVoiceAttached = Boolean(voiceSamplePreviewUrl && !voiceRemoved);
   const needsVoiceConsent = hasVoiceAttached && (!isEditing || voiceReplacedOrAdded);
+
+  const hasPhoto = Boolean(photoPreviewUrl || newPhotoBase64);
+  const canSave =
+    Boolean(name.trim()) && hasPhoto && (!needsPhotoConsent || photoConsentAccepted) && (!needsVoiceConsent || voiceConsentAccepted);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -242,269 +262,222 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
-      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBack}
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-stone-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              aria-label="Back to AI Avatar Studio"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
-                {isEditing ? 'Edit Avatar Profile' : 'Create My Avatar'}
-              </h1>
-              <p className="text-xs text-stone-400 truncate">
-                {isDemoMode
-                  ? 'Demo preview mode (not uploaded to cloud)'
-                  : `Saved privately to your account (${Math.min(activeCount, maxProfiles)} / ${maxProfiles} slots)`}
-              </p>
-            </div>
-          </div>
+    <AvatarScreenShell>
+      <AvatarPageHeader onBack={onBack} backLabel="Back to AI Avatar Studio">
+        {isEditing ? 'Edit Avatar Profile' : 'Create My Avatar'}
+      </AvatarPageHeader>
+
+      <div className="mb-3 flex justify-center">
+        <span className="rounded-full border border-violet-300/40 bg-gradient-to-b from-[#6d28d9] to-[#4c1d95] px-4 py-1.5 text-sm font-bold text-white shadow-[0_0_18px_-4px_rgba(139,92,246,0.9)]">
+          {hasPhoto ? 'Step 2 of 2 · Review & Save' : 'Step 1 of 2 · Add Your Photo'}
+        </span>
+      </div>
+
+      {formError && (
+        <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-rose-500/45 bg-rose-950/60 p-3.5 text-xs text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+          <span>{formError}</span>
         </div>
-      </header>
+      )}
 
-      <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
-        {formError && (
-          <div className="p-3.5 rounded-2xl bg-rose-950/60 border border-rose-500/45 text-xs text-rose-200 flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{formError}</span>
-          </div>
-        )}
+      <input ref={photoInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={handlePhotoSelect} className="hidden" />
+      <input
+        ref={voiceInputRef}
+        type="file"
+        accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/*"
+        onChange={handleVoiceSelect}
+        className="hidden"
+      />
 
-        {/* Avatar Profile Label */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/10 space-y-2">
-          <label htmlFor="avatar-profile-name" className="block text-sm font-bold text-white">
-            Avatar Profile Name
-          </label>
-          <input
-            id="avatar-profile-name"
-            type="text"
-            value={name}
-            maxLength={80}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g., Nikhil Studio Portrait"
-            className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#07080C] border border-white/15 text-sm text-white placeholder-stone-500 focus:outline-none focus:border-[#d4af37]"
-          />
-        </section>
-
-        {/* 1. REQUIRED PHOTO */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-[#d4af37]/35 space-y-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#d4af37]/15 border border-[#d4af37]/35 flex items-center justify-center text-[#f5d77f]">
-              <Camera className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-white">
-                1. Portrait Photo (Required)
-              </h2>
-              <p className="text-xs text-stone-400">
-                Saved privately in your account — not a provider-trained Digital Twin.
-              </p>
-            </div>
-          </div>
-
-          <input
-            ref={photoInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            onChange={handlePhotoSelect}
-            className="hidden"
-          />
-
-          {photoPreviewUrl ? (
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3 rounded-xl bg-[#07080C] border border-white/10">
-              <AuthorizedAvatarImage
-                src={photoPreviewUrl}
-                alt="Selected avatar portrait"
-                className="w-24 h-24 rounded-xl object-cover border border-[#d4af37]/50 shrink-0"
+      {/* Photo */}
+      <div className={FRAME}>
+        <div className="relative aspect-[5/4] overflow-hidden rounded-[14.5px] bg-[#14101f]">
+          {hasPhoto ? (
+            <>
+              <AuthorizedAvatarImage src={photoPreviewUrl} alt="Selected avatar portrait" className="absolute inset-0 h-full w-full object-cover" />
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0 right-0 h-24 w-24 bg-[radial-gradient(circle_at_bottom_right,rgba(10,8,20,0.97)_35%,transparent_72%)]"
               />
-              <div className="space-y-2 flex-1">
-                <p className="text-xs text-emerald-300 font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" />
-                  {photoReplaced
-                    ? 'New portrait photo ready to upload'
-                    : isEditing
-                    ? 'Saved portrait active (consent already recorded)'
-                    : 'Portrait photo ready'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => photoInputRef.current?.click()}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
-                >
-                  {isEditing ? 'Replace Photo' : 'Change Photo'}
-                </button>
-              </div>
-            </div>
+              <button
+                type="button"
+                aria-label={isEditing ? 'Replace photo' : 'Change photo'}
+                onClick={() => photoInputRef.current?.click()}
+                className={`absolute bottom-2.5 right-2.5 flex h-12 w-12 cursor-pointer items-center justify-center rounded-xl border border-white/30 bg-black/70 text-white ${FOCUS}`}
+              >
+                <ImageIcon className="h-6 w-6" aria-hidden="true" />
+              </button>
+            </>
           ) : (
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="w-full min-h-[110px] rounded-2xl border border-dashed border-[#d4af37]/45 bg-[#20242F]/70 hover:bg-[#20242F] flex flex-col items-center justify-center gap-2 p-4 text-center cursor-pointer transition-colors"
+              className={`absolute inset-2 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#d4af37]/50 bg-[#20242F]/60 px-3 text-center ${FOCUS}`}
             >
-              <Camera className="w-6 h-6 text-[#f5d77f]" />
-              <span className="text-sm font-bold text-white">Tap to Upload Clear Portrait Photo</span>
-              <span className="text-xs text-stone-400">JPG, PNG, or WebP · Max 10 MB · Front-facing, even lighting</span>
+              <ImageIcon className="h-10 w-10 text-[#f5d77f]" aria-hidden="true" />
+              <span className="text-base font-bold text-white">Add a clear portrait photo</span>
+              <span className="text-xs text-stone-300">Required · JPG, PNG or WebP · up to 10 MB</span>
             </button>
           )}
-        </section>
-
-        {/* 2. OPTIONAL ADD MY VOICE */}
-        <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-purple-500/35 space-y-3">
-          <div className="flex items-start gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-400/35 flex items-center justify-center text-pink-300 shrink-0">
-              <Mic className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-white">
-                2. Add My Voice (Optional)
-              </h2>
-              <p className="text-xs text-stone-300 mt-0.5 leading-relaxed">
-                Optional private Voice Sample saved on your profile for future Speak My Script mode. Not required for Lip-Sync with My Audio.
-              </p>
-            </div>
-          </div>
-
-          <input
-            ref={voiceInputRef}
-            type="file"
-            accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/*"
-            onChange={handleVoiceSelect}
-            className="hidden"
-          />
-
-          {hasVoiceAttached ? (
-            <div className="p-3 rounded-xl bg-[#07080C] border border-purple-400/30 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-purple-200 truncate">
-                  {voiceSampleName || 'Voice Reference Sample'}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => voiceInputRef.current?.click()}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    Replace
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleRemoveVoice}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/50 text-xs font-semibold text-rose-200 cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-              <AuthorizedAvatarAudio src={voiceSamplePreviewUrl} />
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => voiceInputRef.current?.click()}
-              className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#1B1F29] hover:bg-[#232836] border border-purple-400/35 text-xs sm:text-sm font-bold text-purple-200 flex items-center justify-center gap-2 cursor-pointer transition-colors"
-            >
-              <Mic className="w-4 h-4 text-pink-300" />
-              <span>Add Optional Voice Sample (MP3 / WAV / M4A)</span>
-            </button>
-          )}
-
-          <p className="text-[11px] text-stone-400 flex items-start gap-1.5">
-            <Info className="w-3.5 h-3.5 text-purple-300 shrink-0 mt-0.5" />
-            <span>
-              Voice samples stay private to your account and are never used until Speak My Script is approved and enabled.
-            </span>
-          </p>
-        </section>
-
-        {/* 3. ONE-TIME EXPLICIT CONSENTS (Shown ONLY on initial creation or when media is replaced) */}
-        {(needsPhotoConsent || needsVoiceConsent) ? (
-          <section className="p-4 sm:p-5 rounded-2xl bg-[#12151D] border border-white/15 space-y-4">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-[#d4af37]" />
-              <h2 className="text-sm sm:text-base font-extrabold text-white">
-                3. One-Time Profile Consent
-              </h2>
-            </div>
-
-            {/* A. Photo / Likeness Consent */}
-            {needsPhotoConsent && (
-              <label className="flex items-start gap-3 p-3 rounded-xl bg-[#07080C] border border-white/10 cursor-pointer min-h-[44px]">
-                <input
-                  type="checkbox"
-                  checked={photoConsentAccepted}
-                  onChange={(e) => {
-                    setPhotoConsentAccepted(e.target.checked);
-                    setFormError(null);
-                  }}
-                  className="mt-0.5 w-5 h-5 accent-[#d4af37] shrink-0 cursor-pointer"
-                />
-                <span className="text-xs text-stone-200 leading-relaxed">
-                  <strong className="text-white block mb-0.5">
-                    Photo / Likeness Consent (Required)
-                  </strong>
-                  I confirm that this photo is my own or I have permission from the depicted person to use their likeness for AI Avatar processing.
-                </span>
-              </label>
-            )}
-
-            {/* B. Voice Cloning Consent (Shown separately and ONLY when an optional Voice Sample is attached) */}
-            {needsVoiceConsent && (
-              <label className="flex items-start gap-3 p-3 rounded-xl bg-[#07080C] border border-purple-400/45 cursor-pointer min-h-[44px]">
-                <input
-                  type="checkbox"
-                  checked={voiceConsentAccepted}
-                  onChange={(e) => {
-                    setVoiceConsentAccepted(e.target.checked);
-                    setFormError(null);
-                  }}
-                  className="mt-0.5 w-5 h-5 accent-pink-500 shrink-0 cursor-pointer"
-                />
-                <span className="text-xs text-stone-200 leading-relaxed">
-                  <strong className="text-pink-200 block mb-0.5">
-                    Voice Cloning Consent (Required for Voice Sample)
-                  </strong>
-                  I confirm that this voice sample is my own voice or I hold explicit permission from the speaker for AI voice processing.
-                </span>
-              </label>
-            )}
-          </section>
-        ) : (
-          <section className="p-3.5 rounded-2xl bg-emerald-950/25 border border-emerald-500/30 flex items-center gap-2.5 text-xs text-emerald-200">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>
-              Active one-time consent is already recorded for your saved media. Renaming does not require re-confirming consent.
-            </span>
-          </section>
-        )}
-
-        {/* Save Actions */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => validateAndSave(false)}
-            className="min-h-[48px] py-3 px-4 rounded-2xl bg-[#1B1F29] hover:bg-[#252A38] border border-white/15 text-sm font-bold text-white cursor-pointer transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
-          >
-            {isSaving && <RefreshCw className="w-4 h-4 animate-spin" />}
-            <span>{isEditing ? 'Save Changes' : 'Save Avatar Profile'}</span>
-          </button>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => validateAndSave(true)}
-            className="min-h-[48px] py-3 px-4 rounded-2xl gold-button text-sm font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
-          >
-            {isSaving && <RefreshCw className="w-4 h-4 animate-spin" />}
-            <span>{isEditing ? 'Save & Open Lip-Sync' : 'Save & Open Lip-Sync'}</span>
-          </button>
         </div>
       </div>
-    </div>
+      {hasPhoto && (
+        <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+          <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {photoReplaced ? 'New photo ready to save' : isEditing ? 'Saved photo active (permission already recorded)' : 'Photo ready'}
+        </p>
+      )}
+
+      {/* Name (required by the existing save flow) */}
+      <label className="mt-3 flex min-h-12 cursor-text items-center gap-2 rounded-xl border border-white/15 bg-[#0c0b14] px-3">
+        <span className="shrink-0 text-xs font-semibold text-stone-400">Profile name</span>
+        <input
+          id="avatar-profile-name"
+          type="text"
+          value={name}
+          maxLength={80}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g., My Avatar"
+          className="min-h-11 min-w-0 flex-1 bg-transparent text-right text-sm font-semibold text-white placeholder-stone-500 outline-none"
+        />
+        <Pencil className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+      </label>
+
+      <h2 className="mb-1 mt-4 font-display text-xl font-extrabold text-white">Photo Tips</h2>
+      <ul className="space-y-1.5">
+        {['Face clearly visible', 'One person only', 'Good lighting'].map((t) => (
+          <li key={t} className="flex items-center gap-3 text-[15px] text-stone-100">
+            <Check className="h-4 w-4 shrink-0 text-white" strokeWidth={3} aria-hidden="true" />
+            {t}
+          </li>
+        ))}
+      </ul>
+
+      <button
+        type="button"
+        onClick={() => photoInputRef.current?.click()}
+        className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl text-lg active:scale-[0.98] ${GOLD_CTA} ${FOCUS}`}
+      >
+        <Camera className="h-5 w-5" aria-hidden="true" />
+        {hasPhoto ? (isEditing ? 'Replace Photo' : 'Change Photo') : 'Choose Photo'}
+      </button>
+
+      {/* Optional */}
+      <p className="mb-2 mt-4 text-[15px]">
+        <span className="font-bold text-white">Optional </span>
+        <span className="font-semibold text-violet-300">(Subject to Availability)</span>
+      </p>
+
+      <div className="space-y-2.5">
+        {hasVoiceAttached ? (
+          <div className={FRAME}>
+            <div className={`${INNER} space-y-2.5 p-3`}>
+              <div className="flex items-center gap-3">
+                <IconTile>
+                  <Mic className="h-5 w-5" aria-hidden="true" />
+                </IconTile>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-bold leading-tight text-white">My Voice</span>
+                  <span className="block truncate text-[12.5px] text-stone-300">{voiceSampleName || 'Voice sample'}</span>
+                </span>
+              </div>
+              <AuthorizedAvatarAudio src={voiceSamplePreviewUrl} />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => voiceInputRef.current?.click()}
+                  className={`min-h-11 flex-1 cursor-pointer rounded-xl bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 ${FOCUS}`}
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRemoveVoice}
+                  className={`min-h-11 flex-1 cursor-pointer rounded-xl bg-rose-950/50 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-900/50 ${FOCUS}`}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <button type="button" onClick={() => voiceInputRef.current?.click()} className={`${FRAME} block w-full cursor-pointer text-left ${FOCUS}`}>
+            <span className={`${INNER} flex min-h-[68px] items-center gap-3 px-3 py-2`}>
+              <IconTile>
+                <Mic className="h-5 w-5" aria-hidden="true" />
+              </IconTile>
+              <span className="min-w-0 flex-1">
+                <span className="block text-base font-bold leading-tight text-white">Add My Voice</span>
+                <span className="mt-0.5 block text-[12.5px] leading-snug text-stone-300">Add a voice sample (MP3, WAV or M4A).</span>
+              </span>
+              <ChevronRight className="h-5 w-5 shrink-0 text-white" aria-hidden="true" />
+            </span>
+          </button>
+        )}
+
+        <div aria-disabled="true" className={`${FRAME_OFF} cursor-not-allowed`}>
+          <div className={`${INNER_OFF} flex min-h-[68px] items-center gap-3 px-3 py-2 opacity-90`}>
+            <IconTile tone="off">
+              <Video className="h-5 w-5" aria-hidden="true" />
+            </IconTile>
+            <span className="min-w-0 flex-1">
+              <span className="block text-base font-bold leading-tight text-white/80">Use My Video Clip</span>
+              <span className="mt-0.5 block text-[12.5px] leading-snug text-stone-400">Use an existing clip for this video.</span>
+            </span>
+            <SoonPill />
+          </div>
+        </div>
+      </div>
+
+      {/* Permissions (existing rules: photo permission on new/replaced photo; voice permission only when a voice is attached) */}
+      <div className="mt-3">
+        {needsPhotoConsent && (
+          <PermissionRow
+            checked={photoConsentAccepted}
+            onChange={(v) => {
+              setPhotoConsentAccepted(v);
+              setFormError(null);
+            }}
+          >
+            I have permission to use this photo.
+          </PermissionRow>
+        )}
+        {needsVoiceConsent && (
+          <PermissionRow
+            checked={voiceConsentAccepted}
+            onChange={(v) => {
+              setVoiceConsentAccepted(v);
+              setFormError(null);
+            }}
+          >
+            This voice is mine, or I have the speaker&apos;s permission to use it.
+          </PermissionRow>
+        )}
+        {!needsPhotoConsent && !needsVoiceConsent && (
+          <p className="flex items-center gap-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-950/25 p-3 text-xs text-emerald-200">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+            Permission is already saved for your media. Renaming doesn&apos;t need it again.
+          </p>
+        )}
+      </div>
+
+      <button
+        type="button"
+        disabled={isSaving}
+        aria-disabled={!canSave}
+        onClick={() => validateAndSave(false)}
+        className={`mt-2 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-lg disabled:opacity-60 ${
+          canSave ? `${GOLD_CTA} active:scale-[0.98]` : GOLD_OFF
+        } ${FOCUS}`}
+      >
+        {isSaving && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        <span>{isEditing ? 'Save Changes' : 'Save Avatar Profile'}</span>
+      </button>
+      <p className="mt-2 text-center text-xs text-stone-400">
+        {isDemoMode
+          ? 'Preview mode — not uploaded to your account.'
+          : `Saved privately to your account. Up to ${maxProfiles} profiles (${Math.min(activeCount, maxProfiles)} used).`}
+      </p>
+    </AvatarScreenShell>
   );
 };
