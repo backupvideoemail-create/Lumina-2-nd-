@@ -137,6 +137,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         isGateOff={isGateOff}
         isModeBReady={isModeBReady}
         onBack={() => setScreen('home')}
+        onTryLipSync={() => setScreen('lip_sync')}
         onCreateNewAvatar={() => {
           if (!isAuthenticated && !isDemoMode) {
             setAuthModalOpen(true);

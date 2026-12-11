@@ -77,7 +77,7 @@ async function runSuite() {
 
   // 5. Preview Price & Available Balance + Expiry Check
   assert(
-    lipSyncSrc.includes('Available Balance:') &&
+    lipSyncSrc.includes('Available Balance') &&
       lipSyncSrc.includes('isQuoteExpired') &&
       lipSyncSrc.includes('hasInsufficientCredits') &&
       lipSyncSrc.includes('Refresh Expired Quote Above'),
@@ -149,8 +149,13 @@ async function runSuite() {
 
   // 11. Mode B HTTP 501 / NOT READY Behavior
   assert(
-    speakSrc.includes('disabled={!isModeBReady}') &&
-      speakSrc.includes('Speak My Script — NOT READY (Disabled in Batch 2)') &&
+    // UI restyle: customer copy is "Coming Soon"; internal strings must not be shown to customers.
+    speakSrc.includes('Generate Video') &&
+      speakSrc.includes('Coming Soon') &&
+      /<button type="button" disabled className=\{`[^`]*\$\{GOLD_OFF\}`\}>/.test(speakSrc) &&
+      !speakSrc.includes('MODE_B_NOT_READY') &&
+      !speakSrc.includes('Batch 2') &&
+      !speakSrc.includes('useApp') &&
       !speakSrc.includes('/api/ai-avatar/generate') &&
       !speakSrc.includes('/api/ai-avatar/quote'),
     'Item 11: Mode B remains strictly disabled with zero quote/generate API calls'
@@ -160,7 +165,7 @@ async function runSuite() {
   assert(
     homeSrc.includes('Cinematic Avatar Reels') &&
       homeSrc.includes('aria-disabled="true"') &&
-      homeSrc.includes('— COMING SOON'),
+      homeSrc.includes('SoonPill'),
     'Item 12: Mode C stays Coming Soon and disabled'
   );
 
