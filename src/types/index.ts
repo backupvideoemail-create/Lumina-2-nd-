@@ -370,6 +370,13 @@ export interface Generation {
   actualProviderCostUsd?: number;
   providerRequestId?: string;
   providerStatusUrl?: string;
+  /** C3 follow-up (all optional, backward-compatible; null = cleared). Active HTTP 404/410 "unreachable prediction" episode. */
+  providerUnreachableSince?: string | null;
+  providerUnreachableLastAt?: string | null;
+  providerUnreachableCount?: number | null;
+  providerUnreachableLastHttp?: number | null;
+  /** Set once when the same episode reaches the review threshold. Review flag only: no refund, no status change. */
+  providerUnreachableReviewAt?: string | null;
   providerCancelUrl?: string;
   providerEndpoint?: string;
   providerSubmittedAt?: string;

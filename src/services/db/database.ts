@@ -4029,6 +4029,195 @@ export class ProductionDatabase {
     return this.getGeneration(genId);
   }
 
+  /**
+   * Shared read-modify-write for small Generation patches (C3 follow-up tracking). Transactional on Firestore, in-process
+   * fallback otherwise. The mutator sees the authoritative document and returns a patch, or null for "no change".
+   * It never touches status, credits, refund fields or the poll lease.
+   */
+  private async patchGenerationTracking(
+    genId: string,
+    mutate: (gen: Generation) => Partial<Generation> | null
+  ): Promise<{ generation: Generation | null; patch: Partial<Generation> | null }> {
+    const fsDb = this.firestoreDb;
+    if (fsDb && typeof fsDb.runTransaction === 'function') {
+      try {
+        return await fsDb.runTransaction(async (t: any) => {
+          const genRef = fsDb.collection('generations').doc(genId);
+          const snap = await t.get(genRef);
+          const genData = snap.exists
+            ? (snap.data() as Generation)
+            : this.db.generations.find((g) => g.id === genId) || null;
+          if (!genData) return { generation: null, patch: null };
+          const patch = mutate(genData);
+          if (!patch) return { generation: genData, patch: null };
+          const merged: Generation = { ...genData, ...patch };
+          t.set(genRef, JSON.parse(JSON.stringify(patch)), { merge: true });
+          const idx = this.db.generations.findIndex((g) => g.id === genId);
+          if (idx >= 0) this.db.generations[idx] = merged;
+          else this.db.generations.unshift(merged);
+          this.save();
+          return { generation: merged, patch };
+        });
+      } catch (err: any) {
+        console.warn('[Firestore] patchGenerationTracking note:', err?.message || err);
+        if (process.env.NODE_ENV === 'production' && !isIsolatedTestEnv) {
+          return { generation: await this.getGenerationAuthoritative(genId), patch: null };
+        }
+      }
+    }
+    const gen = this.db.generations.find((g) => g.id === genId) || null;
+    if (!gen) return { generation: null, patch: null };
+    const patch = mutate(gen);
+    if (!patch) return { generation: { ...gen }, patch: null };
+    Object.assign(gen, patch);
+    this.save();
+    return { generation: { ...gen }, patch };
+  }
+
+  /**
+   * C3 follow-up: record one confirmed provider HTTP 404/410 for a still-processing Generation.
+   * The 24 h clock starts at the FIRST confirmed 404/410 of the episode (not at Generation creation). The review flag is set
+   * exactly once per episode. Review flag only: no refund, no status change, no provider call.
+   */
+  public async recordProviderUnreachable(
+    genId: string,
+    p: { httpStatus: number; thresholdMs: number }
+  ): Promise<{ generation: Generation | null; flaggedNow: boolean; recorded: boolean }> {
+    const nowMs = ProductionDatabase.nowMs();
+    const nowIso = new Date(nowMs).toISOString();
+    let flaggedNow = false;
+    const res = await this.patchGenerationTracking(genId, (gen) => {
+      if (gen.status !== 'processing') return null; // terminal jobs are never tracked
+      const since = gen.providerUnreachableSince || nowIso;
+      const patch: Partial<Generation> = {
+        providerUnreachableSince: since,
+        providerUnreachableLastAt: nowIso,
+        providerUnreachableCount: (gen.providerUnreachableCount || 0) + 1,
+        providerUnreachableLastHttp: p.httpStatus
+      };
+      const sinceMs = Date.parse(since);
+      if (!gen.providerUnreachableReviewAt && Number.isFinite(sinceMs) && nowMs - sinceMs >= p.thresholdMs) {
+        patch.providerUnreachableReviewAt = nowIso;
+        flaggedNow = true;
+      }
+      return patch;
+    });
+    return { generation: res.generation, flaggedNow, recorded: res.patch !== null };
+  }
+
+  /**
+   * C3 follow-up: a structurally valid 2xx provider response for the MATCHING prediction ends the active unreachable
+   * episode and withdraws its pending review flag. No-op (no write) when nothing is tracked.
+   */
+  public async clearProviderUnreachableEpisode(genId: string): Promise<{ cleared: boolean }> {
+    const res = await this.patchGenerationTracking(genId, (gen) => {
+      const tracked =
+        gen.providerUnreachableSince ||
+        gen.providerUnreachableReviewAt ||
+        gen.providerUnreachableCount ||
+        gen.providerUnreachableLastAt;
+      if (!tracked) return null;
+      return {
+        providerUnreachableSince: null,
+        providerUnreachableLastAt: null,
+        providerUnreachableCount: null,
+        providerUnreachableLastHttp: null,
+        providerUnreachableReviewAt: null
+      };
+    });
+    return { cleared: res.patch !== null };
+  }
+
+  /**
+   * READ-ONLY. Generations carrying an Admin-review flag for an unreachable provider prediction.
+   * Genuine Firestore keyset pagination, oldest flag first: `where providerUnreachableReviewAt > ''` (string range, so
+   * cleared/null and never-flagged documents are excluded by the database itself, no in-memory filtering),
+   * `orderBy providerUnreachableReviewAt`, `orderBy documentId`, `startAfter(reviewAt, docId)`, `limit(limit)`.
+   * Returns safe projections only (no media URLs, no provider bodies, no status URLs).
+   */
+  public async listStalledPredictions(p: {
+    limit: number;
+    cursor?: string;
+  }): Promise<{
+    items: Array<{
+      generationId: string;
+      userId: string;
+      status: string;
+      predictionId: string;
+      firstUnreachableAt: string | null;
+      lastUnreachableAt: string | null;
+      unreachableCount: number;
+      lastHttpStatus: number | null;
+      reviewFlaggedAt: string;
+      refundStatus?: string;
+    }>;
+    nextCursor: string | null;
+    exhausted: boolean;
+  }> {
+    const limit = Math.max(1, Math.min(100, p.limit));
+    let cur: { c: string; i: string } | null = null;
+    if (p.cursor) {
+      try {
+        const d = JSON.parse(Buffer.from(p.cursor, 'base64url').toString('utf8'));
+        if (typeof d?.c === 'string' && typeof d?.i === 'string') cur = { c: d.c, i: d.i };
+      } catch {}
+    }
+    const fsDb = this.firestoreDb;
+    let rows: Array<{ gen: Generation; docId: string }> = [];
+    if (fsDb) {
+      let q = fsDb
+        .collection('generations')
+        .where('providerUnreachableReviewAt', '>', '')
+        .orderBy('providerUnreachableReviewAt', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc');
+      if (cur) q = q.startAfter(cur.c, cur.i);
+      const snap = await q.limit(limit + 1).get();
+      snap.forEach((d: any) => rows.push({ gen: d.data() as Generation, docId: String(d.id) }));
+    } else {
+      const all = (this.db.generations || [])
+        .filter((g) => typeof g.providerUnreachableReviewAt === 'string' && g.providerUnreachableReviewAt > '')
+        .map((g) => ({ gen: g, docId: String(g.id) }))
+        .sort((a, b) => {
+          const x = a.gen.providerUnreachableReviewAt as string;
+          const y = b.gen.providerUnreachableReviewAt as string;
+          return x === y ? (a.docId < b.docId ? -1 : a.docId > b.docId ? 1 : 0) : x < y ? -1 : 1;
+        });
+      rows = (cur
+        ? all.filter(
+            (r) =>
+              (r.gen.providerUnreachableReviewAt as string) > cur!.c ||
+              ((r.gen.providerUnreachableReviewAt as string) === cur!.c && r.docId > cur!.i)
+          )
+        : all
+      ).slice(0, limit + 1);
+    }
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return {
+      items: page.map(({ gen }) => ({
+        generationId: gen.id,
+        userId: gen.userId,
+        status: gen.status,
+        predictionId: gen.providerRequestId || '',
+        firstUnreachableAt: gen.providerUnreachableSince ?? null,
+        lastUnreachableAt: gen.providerUnreachableLastAt ?? null,
+        unreachableCount: gen.providerUnreachableCount ?? 0,
+        lastHttpStatus: gen.providerUnreachableLastHttp ?? null,
+        reviewFlaggedAt: gen.providerUnreachableReviewAt as string,
+        ...(gen.refundStatus ? { refundStatus: gen.refundStatus } : {})
+      })),
+      nextCursor:
+        hasMore && last
+          ? Buffer.from(
+              JSON.stringify({ c: last.gen.providerUnreachableReviewAt, i: last.docId }),
+              'utf8'
+            ).toString('base64url')
+          : null,
+      exhausted: !hasMore
+    };
+  }
+
   public addGeneration(gen: Generation): void {
     const stored = { ...gen };
     this.db.generations.unshift(stored);

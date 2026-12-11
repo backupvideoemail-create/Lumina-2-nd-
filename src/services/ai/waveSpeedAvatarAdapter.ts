@@ -429,12 +429,16 @@ export type PredictionErrorCode =
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
   | 'INVALID_RESPONSE'
-  | 'PREDICTION_ID_MISMATCH';
+  | 'PREDICTION_ID_MISMATCH'
+  /** Provider answered HTTP 404 for this prediction GET. */
+  | 'PREDICTION_NOT_FOUND'
+  /** Provider answered HTTP 410 for this prediction GET. */
+  | 'PREDICTION_GONE';
 
 export type WaveSpeedPredictionState =
-  | { state: 'pending'; predictionId: string; providerStatus: string }
+  | { state: 'pending'; predictionId: string; providerStatus: string; idVerified?: boolean }
   /** A status string this adapter does not know. Never treated as success. Keep polling or reconcile manually. */
-  | { state: 'unknown_status'; predictionId: string; providerStatus: string }
+  | { state: 'unknown_status'; predictionId: string; providerStatus: string; idVerified?: boolean }
   | {
       state: 'completed';
       predictionId: string;
@@ -442,6 +446,7 @@ export type WaveSpeedPredictionState =
       outputUrls: string[];
       primaryOutputUrl: string;
       inferenceMs?: number;
+      idVerified?: boolean;
     }
   | {
       state: 'failed';
@@ -449,6 +454,7 @@ export type WaveSpeedPredictionState =
       providerStatus: string;
       reason: 'PROVIDER_FAILED' | 'COMPLETED_WITHOUT_OUTPUT';
       providerError?: string;
+      idVerified?: boolean;
     }
   | {
       state: 'error';
@@ -508,6 +514,10 @@ export async function getPredictionResult(
   if (httpStatus === 403) return stateError('AUTH_FORBIDDEN', 'WaveSpeed key lacks permission.', false, httpStatus);
   if (httpStatus === 429) return stateError('RATE_LIMITED', 'WaveSpeed rate limit reached.', true, httpStatus);
   if (httpStatus >= 500) return stateError('PROVIDER_ERROR', `WaveSpeed server error (HTTP ${httpStatus}).`, true, httpStatus);
+  // Actual provider 404 / 410 on a prediction GET (distinct from malformed/unexpected responses). Non-retryable per call,
+  // but the caller tracks the EPISODE; a single 404 is never proof the job did not run.
+  if (httpStatus === 404) return stateError('PREDICTION_NOT_FOUND', 'WaveSpeed reports the prediction as not found (HTTP 404).', false, httpStatus);
+  if (httpStatus === 410) return stateError('PREDICTION_GONE', 'WaveSpeed reports the prediction as gone (HTTP 410).', false, httpStatus);
   if (httpStatus < 200 || httpStatus > 299) {
     return stateError('INVALID_RESPONSE', `Unexpected HTTP ${httpStatus} from status endpoint.`, false, httpStatus);
   }
@@ -525,13 +535,16 @@ export async function getPredictionResult(
 
   const providerStatus = providerStatusRaw.toLowerCase();
   const predictionId = ref.predictionId;
+  // True only when the provider echoed the SAME prediction id (a response without an id is accepted for compatibility
+  // but does not count as proof that the prediction is reachable again).
+  const idVerified = returnedId === ref.predictionId;
 
   if (providerStatus === 'completed') {
     // Outputs are read ONLY for a completed prediction.
     const rawOutputs = Array.isArray(data.outputs) ? data.outputs : [];
     const outputUrls = rawOutputs.filter((o): o is string => typeof o === 'string' && isSafeHttpsUrl(o));
     if (outputUrls.length === 0) {
-      return { state: 'failed', predictionId, providerStatus, reason: 'COMPLETED_WITHOUT_OUTPUT' };
+      return { state: 'failed', predictionId, providerStatus, reason: 'COMPLETED_WITHOUT_OUTPUT', idVerified };
     }
     const timings = asRecord(data.timings);
     const inferenceMs = typeof timings?.inference === 'number' ? timings.inference : undefined;
@@ -540,6 +553,7 @@ export async function getPredictionResult(
       predictionId,
       outputUrls,
       primaryOutputUrl: outputUrls[0],
+      idVerified,
       ...(inferenceMs !== undefined ? { inferenceMs } : {})
     };
   }
@@ -551,13 +565,14 @@ export async function getPredictionResult(
       predictionId,
       providerStatus,
       reason: 'PROVIDER_FAILED',
+      idVerified,
       ...(providerError ? { providerError } : {})
     };
   }
   if (PENDING_STATUSES.has(providerStatus)) {
-    return { state: 'pending', predictionId, providerStatus };
+    return { state: 'pending', predictionId, providerStatus, idVerified };
   }
-  return { state: 'unknown_status', predictionId, providerStatus: sanitizeDiagnostic(providerStatus, secrets, 40) };
+  return { state: 'unknown_status', predictionId, providerStatus: sanitizeDiagnostic(providerStatus, secrets, 40), idVerified };
 }
 
 export interface WaitOptions {
