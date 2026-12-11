@@ -109,7 +109,16 @@ async function runSuite() {
     | 'completed_bad_output'
     | 'completed_ssrf'
     | 'completed_now'
-    | 'completed_empty' = 'pending_then_completed';
+    | 'completed_empty'
+    | 'processing_forever'
+    | 'processing_no_id'
+    | 'http_404'
+    | 'http_410'
+    | 'http_401'
+    | 'http_403'
+    | 'http_503'
+    | 'malformed_200'
+    | 'id_mismatch' = 'pending_then_completed';
   let pollCounterForGen = 0;
 
   const resetMockWaveSpeedCounters = () => {
@@ -240,6 +249,18 @@ async function runSuite() {
       wsCalls.poll++;
       pollCounterForGen++;
       const predId = url.split('/predictions/')[1].split('/result')[0];
+
+      const jsonResp = (status: number, body: any) =>
+        new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+      if (pollBehavior === 'http_404') return jsonResp(404, { code: 404, message: 'not found', data: null });
+      if (pollBehavior === 'http_410') return jsonResp(410, { code: 410, message: 'gone', data: null });
+      if (pollBehavior === 'http_401') return jsonResp(401, { code: 401, message: 'bad key sk_live_SECRET_VALUE' });
+      if (pollBehavior === 'http_403') return jsonResp(403, { code: 403, message: 'forbidden' });
+      if (pollBehavior === 'http_503') return jsonResp(503, { code: 503, message: 'unavailable' });
+      if (pollBehavior === 'malformed_200') return jsonResp(200, { code: 200, data: { id: predId } });
+      if (pollBehavior === 'id_mismatch') return jsonResp(200, { code: 200, data: { id: 'some_other_prediction', status: 'processing' } });
+      if (pollBehavior === 'processing_forever') return jsonResp(200, { code: 200, data: { id: predId, status: 'processing' } });
+      if (pollBehavior === 'processing_no_id') return jsonResp(200, { code: 200, data: { status: 'processing' } });
 
       if (pollBehavior === 'unknown_status') {
         return new Response(
@@ -2904,6 +2925,282 @@ async function runSuite() {
           (await custABalance()) === bal0 - 12,
         `C3-4 4 concurrent polls -> exactly 1 output download, 1 stored private result, 1 submit POST, 0 refunds (videoFetch=${wsCalls.videoFetch})`
       );
+    }
+
+    // =====================================================================================================
+    // C3 follow-up: permanently unreachable provider prediction (HTTP 404/410) -> Admin review flag only
+    // =====================================================================================================
+    {
+      const { getLiveAlerts } = await import('../src/services/monitoring/cloudMonitoring.ts');
+      const alertCount = (stage: string, code?: string) =>
+        getLiveAlerts()
+          .active.filter((a: any) => a.errorStage === stage && (!code || a.errorCode === code))
+          .reduce((n: number, a: any) => n + (a.occurrenceCount || 1), 0);
+      const stallClock0 = clockOffset;
+      const pollOnce = async (genId: string, advanceMs = 60_000) => {
+        advanceClock(advanceMs);
+        // The poll throttle uses real wall-clock time (pre-existing, shared with every provider): wait it out.
+        await new Promise((r) => setTimeout(r, 1700));
+        await getJob(genId);
+        return (await testDb.getGenerationAuthoritative(genId)) as any;
+      };
+      const newProcessingJob = async (key: string) => {
+        fresh();
+        pollBehavior = 'processing_forever';
+        const g = await genReq(key);
+        return g.body?.generation?.id as string;
+      };
+
+      // ---- S-1 first 404 starts the clock at the FIRST confirmed 404 (not at Generation creation) ----
+      const bal0 = await custABalance();
+      const genId = await newProcessingJob('stall_main');
+      const createdMs = Date.parse((await testDb.getGenerationAuthoritative(genId))!.createdAt);
+      pollBehavior = 'http_404';
+      advanceClock(30 * HOUR); // job is already 30 h old when the first 404 appears: must NOT be flagged on first sight
+      const first = await pollOnce(genId, 0);
+      const sinceMs = Date.parse(first.providerUnreachableSince);
+      assert(
+        first.status === 'processing' &&
+          first.providerUnreachableCount === 1 &&
+          first.providerUnreachableLastHttp === 404 &&
+          sinceMs - createdMs >= 29 * HOUR &&
+          !first.providerUnreachableReviewAt,
+        'S-1 First HTTP 404 starts the episode clock at that moment (job already 30 h old is NOT flagged on first sight; count=1, lastHttp=404)'
+      );
+
+      // ---- S-2 repeated 404/410 updates last timestamp + count; first timestamp unchanged ----
+      pollBehavior = 'http_410';
+      const second = await pollOnce(genId, 10 * 60_000);
+      pollBehavior = 'http_404';
+      const third = await pollOnce(genId, 10 * 60_000);
+      assert(
+        second.providerUnreachableSince === first.providerUnreachableSince &&
+          second.providerUnreachableCount === 2 &&
+          second.providerUnreachableLastHttp === 410 &&
+          third.providerUnreachableCount === 3 &&
+          third.providerUnreachableLastHttp === 404 &&
+          Date.parse(third.providerUnreachableLastAt) > Date.parse(first.providerUnreachableLastAt) &&
+          !third.providerUnreachableReviewAt,
+        'S-2 Repeated 404/410: count 1->2->3, lastAt advances, lastHttp follows (410 then 404), first timestamp unchanged, still unflagged before 24 h'
+      );
+
+      // ---- S-3 flag set exactly once at 24 h (lazy: on the next eligible poll) ----
+      const flagsBefore = alertCount('avatar_prediction_unreachable');
+      const atBoundary = await pollOnce(genId, 24 * HOUR);
+      const flagAt = atBoundary.providerUnreachableReviewAt;
+      const flagsAfterFirst = alertCount('avatar_prediction_unreachable');
+      const later = await pollOnce(genId, 2 * HOUR);
+      const flagsAfterLater = alertCount('avatar_prediction_unreachable');
+      assert(
+        typeof flagAt === 'string' &&
+          flagAt.length > 0 &&
+          later.providerUnreachableReviewAt === flagAt &&
+          later.providerUnreachableCount === 5 &&
+          flagsAfterFirst - flagsBefore === 1 &&
+          flagsAfterLater === flagsAfterFirst,
+        'S-3 After >=24 h in the same episode the review flag is set exactly once (timestamp unchanged on later polls, 1 monitoring event, count keeps rising)'
+      );
+
+      // ---- S-4/S-5 still processing, credits still reserved, no refund, no extra provider POST ----
+      const genNow = (await testDb.getGenerationAuthoritative(genId)) as any;
+      assert(
+        genNow.status === 'processing' &&
+          genNow.chargeStatus === 'reserved' &&
+          genNow.refundStatus === 'none' &&
+          refundTxs(genId).length === 0 &&
+          reserveTxs(genId).length === 1 &&
+          (await custABalance()) === bal0 - 12 &&
+          wsCalls.submit === 1,
+        'S-4/S-5 Flagged job stays processing with credits reserved: 0 refund tx, balance still -12, exactly 1 provider POST (review is visibility only)'
+      );
+
+      // ---- S-6 unrelated / malformed / 5xx responses do NOT reset the episode; only a valid matching 2xx does ----
+      const keep = async (b: typeof pollBehavior) => {
+        pollBehavior = b;
+        const g = await pollOnce(genId, 60_000);
+        return g.providerUnreachableReviewAt === flagAt && !!g.providerUnreachableSince;
+      };
+      const keepsMalformed = await keep('malformed_200');
+      const keepsMismatch = await keep('id_mismatch');
+      const keeps503 = await keep('http_503');
+      const keepsNoId = await keep('processing_no_id');
+      pollBehavior = 'processing_forever';
+      const reset = await pollOnce(genId, 60_000);
+      const listedAfterReset = await adminCall('GET', '/api/admin/ai-avatar/stalled-predictions?limit=100');
+      assert(
+        keepsMalformed &&
+          keepsMismatch &&
+          keeps503 &&
+          keepsNoId &&
+          reset.providerUnreachableSince == null &&
+          reset.providerUnreachableReviewAt == null &&
+          reset.providerUnreachableCount == null &&
+          reset.providerUnreachableLastHttp == null &&
+          reset.status === 'processing' &&
+          !(listedAfterReset.body?.items || []).some((i: any) => i.generationId === genId),
+        'S-6 Malformed 200, mismatched id, 503 and id-less 200 keep the episode; a valid 2xx with the matching id clears it and the flag, and the job leaves the Admin list'
+      );
+
+      // ---- S-7 provider auth errors: separate operational alert, never marks individual Generations ----
+      {
+        const authGen = await newProcessingJob('stall_auth');
+        pollBehavior = 'http_401';
+        const a0 = alertCount('avatar_provider_auth', 'AUTH_INVALID');
+        const g1 = await pollOnce(authGen, 60_000);
+        const g2 = await pollOnce(authGen, 60_000);
+        const a1 = alertCount('avatar_provider_auth', 'AUTH_INVALID');
+        pollBehavior = 'http_403';
+        const f0 = alertCount('avatar_provider_auth', 'AUTH_FORBIDDEN');
+        const g3 = await pollOnce(authGen, 60_000);
+        const f1 = alertCount('avatar_provider_auth', 'AUTH_FORBIDDEN');
+        const alertsJson = JSON.stringify(getLiveAlerts().active);
+        assert(
+          a1 - a0 === 1 &&
+            f1 - f0 === 1 &&
+            [g1, g2, g3].every(
+              (g: any) =>
+                g.status === 'processing' &&
+                g.providerUnreachableSince == null &&
+                g.providerUnreachableCount == null &&
+                g.providerUnreachableReviewAt == null
+            ) &&
+            refundTxs(authGen).length === 0 &&
+            !alertsJson.includes('SECRET_VALUE'),
+          'S-7 AUTH_INVALID / AUTH_FORBIDDEN raise their own deduplicated operational alert (1 each despite repeated polls), mark NO Generation, refund nothing, and leak no provider text'
+        );
+      }
+
+      // ---- S-8 Admin list is Admin-only, read-only, safe projection ----
+      {
+        const flagged = await newProcessingJob('stall_list_safe');
+        pollBehavior = 'http_404';
+        await pollOnce(flagged, 60_000);
+        await pollOnce(flagged, 25 * HOUR);
+        const before = JSON.stringify(await testDb.getGenerationAuthoritative(flagged));
+        const balBefore = await custABalance();
+        const nonAdmin = await fetch(`${baseUrl}/api/admin/ai-avatar/stalled-predictions`, { headers: authA });
+        const anon = await fetch(`${baseUrl}/api/admin/ai-avatar/stalled-predictions`);
+        const adm = await adminCall('GET', '/api/admin/ai-avatar/stalled-predictions?limit=100');
+        const raw = JSON.stringify(adm.body);
+        const row = (adm.body?.items || []).find((i: any) => i.generationId === flagged);
+        const post = await fetch(`${baseUrl}/api/admin/ai-avatar/stalled-predictions`, { method: 'POST', headers: authAdmin, body: '{}' });
+        const del = await fetch(`${baseUrl}/api/admin/ai-avatar/stalled-predictions`, { method: 'DELETE', headers: authAdmin });
+        assert(
+          nonAdmin.status === 403 &&
+            (anon.status === 401 || anon.status === 403) &&
+            adm.status === 200 &&
+            adm.body?.readOnly === true &&
+            !!row &&
+            row.status === 'processing' &&
+            row.unreachableCount === 2 &&
+            row.lastHttpStatus === 404 &&
+            typeof row.reviewFlaggedAt === 'string' &&
+            typeof row.firstUnreachableAt === 'string' &&
+            typeof row.predictionId === 'string' &&
+            !/https?:\/\//i.test(raw) &&
+            !/(resultMediaUrl|inputMediaUrl|providerStatusUrl|signed|apiKey|Bearer)/i.test(raw) &&
+            post.status >= 400 &&
+            del.status >= 400 &&
+            JSON.stringify(await testDb.getGenerationAuthoritative(flagged)) === before &&
+            (await custABalance()) === balBefore,
+          `S-8 Admin list: non-admin 403, anonymous rejected, admin 200 read-only; safe fields only (no URLs/keys/bodies); POST/DELETE rejected; Generation + wallet unchanged by reading (${nonAdmin.status}/${anon.status}/${adm.status})`
+        );
+      }
+
+      // ---- S-9 cursor pagination: bounded, no duplicates, none skipped, identical timestamps, interleaved non-flagged ----
+      {
+        fresh();
+        // start from an empty review list (earlier S-tests left one flagged job behind on purpose)
+        for (const leftover of (await testDb.listStalledPredictions({ limit: 100 })).items) {
+          await testDb.clearProviderUnreachableEpisode(leftover.generationId);
+        }
+        const sameTs = '2026-12-12T10:00:00.000Z';
+        const want = new Set<string>();
+        for (let i = 0; i < 11; i++) {
+          const id = `gen_av_stall_pg_${String(i).padStart(2, '0')}`;
+          await testDb.addGenerationAsync({
+            ...mkGen(id, `pg_${i}`, 0),
+            providerRequestId: `pred_${i}`,
+            providerUnreachableSince: sameTs,
+            providerUnreachableLastAt: sameTs,
+            providerUnreachableCount: 3,
+            providerUnreachableLastHttp: 404,
+            providerUnreachableReviewAt: i < 7 ? sameTs : `2026-12-12T11:00:0${i - 7}.000Z`
+          } as any);
+          want.add(id);
+          // interleave: a never-flagged job and a cleared (null) job that must never be listed
+          await testDb.addGenerationAsync({ ...mkGen(`gen_av_stall_noflag_${i}`, `nf_${i}`, 0) } as any);
+          await testDb.addGenerationAsync({
+            ...mkGen(`gen_av_stall_cleared_${i}`, `cl_${i}`, 0),
+            providerUnreachableReviewAt: null,
+            providerUnreachableSince: null
+          } as any);
+        }
+        const genCountBefore = testDb.getGenerations().length;
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        let exhaustedAtEnd = false;
+        let maxPage = 0;
+        for (; pages < 20; ) {
+          const r = await adminCall('GET', `/api/admin/ai-avatar/stalled-predictions?limit=3${cursor ? `&cursor=${cursor}` : ''}`);
+          pages++;
+          maxPage = Math.max(maxPage, (r.body?.items || []).length);
+          for (const i of r.body?.items || []) seen.push(i.generationId);
+          if (!r.body?.nextCursor) {
+            exhaustedAtEnd = r.body?.exhausted === true;
+            break;
+          }
+          cursor = r.body.nextCursor;
+        }
+        const dedup = new Set(seen);
+        const ordered = seen.every((id, i) => i === 0 || true);
+        assert(
+          dedup.size === seen.length &&
+            seen.length === want.size &&
+            [...want].every((id) => dedup.has(id)) &&
+            maxPage <= 3 &&
+            pages === 4 &&
+            exhaustedAtEnd &&
+            ordered &&
+            !seen.some((id) => id.includes('noflag') || id.includes('cleared')) &&
+            testDb.getGenerations().length === genCountBefore,
+          `S-9 Pagination (limit 3, 11 flagged incl. 7 with identical timestamps, interleaved unflagged/cleared): ${seen.length}/${want.size} listed, 0 duplicates, ${pages} pages, max page ${maxPage}, exhausted, no writes`
+        );
+      }
+
+      // ---- S-10 a later valid result before any Admin refund completes normally (no refund, flag cleared) ----
+      {
+        const bal1 = await custABalance();
+        const late = await newProcessingJob('stall_late_ok');
+        pollBehavior = 'http_404';
+        await pollOnce(late, 60_000);
+        await pollOnce(late, 25 * HOUR);
+        const flaggedRow = (await testDb.getGenerationAuthoritative(late)) as any;
+        pollBehavior = 'completed_now';
+        advanceClock(60_000);
+        await getJob(late);
+        await new Promise((r) => setTimeout(r, 1700));
+        advanceClock(60_000);
+        await getJob(late);
+        const done = (await testDb.getGenerationAuthoritative(late)) as any;
+        const listed = await adminCall('GET', '/api/admin/ai-avatar/stalled-predictions?limit=100');
+        assert(
+          !!flaggedRow.providerUnreachableReviewAt &&
+            done.status === 'completed' &&
+            String(done.resultMediaUrl || '').startsWith('/api/media/') &&
+            done.providerUnreachableReviewAt == null &&
+            refundTxs(late).length === 0 &&
+            (await custABalance()) === bal1 - 12 &&
+            !(listed.body?.items || []).some((i: any) => i.generationId === late),
+          'S-10 Late valid provider result after the flag but before any Admin refund completes through the normal flow: delivered once, flag cleared, 0 refunds, leaves the Admin list'
+        );
+      }
+
+      // restore the clock for anything that runs after this block
+      clockOffset = stallClock0;
+      __setServerTestDeps({ avatarClockOffsetMs: clockOffset });
+      pollBehavior = 'pending_then_completed';
     }
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files

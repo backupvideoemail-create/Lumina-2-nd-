@@ -13261,6 +13261,36 @@ async function finalizeWaveSpeedAvatarGeneration(
  * - NEVER touches 'submission_unknown' jobs blindly or times out queued provider jobs.
  * - Triggers Exact-Once Refund ONLY on verified provider terminal failure or verified expiry (404/410).
  */
+
+// C3 follow-up helpers -------------------------------------------------------------------------------------------
+const AVATAR_UNREACHABLE_REVIEW_FLOOR_MS = 24 * 60 * 60 * 1000;
+/** Flag-only review threshold. Configurable upward; never below 24 h. */
+function getAvatarUnreachableReviewMs(): number {
+  const hours = Number(process.env.AVATAR_UNREACHABLE_REVIEW_HOURS);
+  const ms = Number.isFinite(hours) && hours > 0 ? hours * 3_600_000 : AVATAR_UNREACHABLE_REVIEW_FLOOR_MS;
+  return Math.max(AVATAR_UNREACHABLE_REVIEW_FLOOR_MS, ms);
+}
+const avatarProviderAuthAlertLastMs = new Map<string, number>();
+const AVATAR_PROVIDER_AUTH_ALERT_INTERVAL_MS = 15 * 60 * 1000;
+/** One sanitized operational alert per code per 15 min (plus the monitor's own dedup). No key, no raw provider body. */
+function emitAvatarProviderAuthAlert(code: string, httpStatus?: number): void {
+  const nowMs = ProductionDatabase.nowMs();
+  const last = avatarProviderAuthAlertLastMs.get(code) || 0;
+  if (nowMs - last < AVATAR_PROVIDER_AUTH_ALERT_INTERVAL_MS) return;
+  avatarProviderAuthAlertLastMs.set(code, nowMs);
+  emitCloudMonitoringEvent(
+    'GENERATION_PIPELINE_FAILURE',
+    'CRITICAL',
+    `WaveSpeed provider key problem while polling Avatar jobs (${code}). Check the server-side provider key.`,
+    {
+      source: 'generation_failure',
+      errorStage: 'avatar_provider_auth',
+      errorCode: code,
+      ...(httpStatus ? { httpStatus } : {})
+    }
+  );
+}
+
 async function advanceGenerationIfNeeded(
   genId: string,
   options?: { minPollIntervalMs?: number }
@@ -13336,6 +13366,48 @@ async function advanceGenerationIfNeeded(
           },
           getWaveSpeedRuntimeDeps()
         );
+
+        // C3 follow-up: only a structurally valid 2xx response for the MATCHING prediction id ends an unreachable episode.
+        // Malformed / unrelated / 5xx / network responses never reset it.
+        if (
+          (wsCheck.state === 'pending' ||
+            wsCheck.state === 'unknown_status' ||
+            wsCheck.state === 'completed' ||
+            wsCheck.state === 'failed') &&
+          wsCheck.idVerified === true &&
+          (leasedGen.providerUnreachableSince ||
+            leasedGen.providerUnreachableReviewAt ||
+            leasedGen.providerUnreachableCount)
+        ) {
+          await prodDb.clearProviderUnreachableEpisode(genId);
+        }
+
+        if (wsCheck.state === 'error') {
+          if (wsCheck.code === 'PREDICTION_NOT_FOUND' || wsCheck.code === 'PREDICTION_GONE') {
+            const tracked = await prodDb.recordProviderUnreachable(genId, {
+              httpStatus: wsCheck.httpStatus || (wsCheck.code === 'PREDICTION_GONE' ? 410 : 404),
+              thresholdMs: getAvatarUnreachableReviewMs()
+            });
+            if (tracked.flaggedNow) {
+              emitCloudMonitoringEvent(
+                'GENERATION_PIPELINE_FAILURE',
+                'WARNING',
+                'Avatar provider prediction unreachable for 24h; flagged for Admin review (no refund, status unchanged).',
+                {
+                  source: 'generation_failure',
+                  errorStage: 'avatar_prediction_unreachable',
+                  errorCode: wsCheck.code,
+                  generationId: genId,
+                  httpStatus: wsCheck.httpStatus
+                }
+              );
+            }
+          } else if (wsCheck.code === 'AUTH_INVALID' || wsCheck.code === 'AUTH_FORBIDDEN') {
+            // Our provider key is the problem, not this job: no per-Generation tracking, one deduplicated operational alert.
+            emitAvatarProviderAuthAlert(wsCheck.code, wsCheck.httpStatus);
+          }
+          return await prodDb.releaseGenerationPollLease(genId, leaseOwner);
+        }
 
         if (wsCheck.state === 'completed' && wsCheck.primaryOutputUrl) {
           return await finalizeWaveSpeedAvatarGeneration(leasedGen, wsCheck.primaryOutputUrl, leaseOwner);
@@ -13510,6 +13582,27 @@ app.get('/api/admin/ai-avatar/orphan-debits', requireAdmin, async (req, res) => 
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to load orphan debit monitor.' });
+  }
+});
+
+// C3 follow-up: Admin-only, READ-ONLY list of jobs whose provider prediction stayed unreachable (HTTP 404/410) for 24 h.
+// Visibility only: no refund, no status change, no mutation. Refunds remain the existing O5 risk-accepted path.
+app.get('/api/admin/ai-avatar/stalled-predictions', requireAdmin, async (req, res) => {
+  try {
+    const page = await prodDb.listStalledPredictions({
+      limit: Math.max(1, Math.min(100, Number(req.query.limit) || 50)),
+      cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined
+    });
+    return res.json({
+      success: true,
+      readOnly: true,
+      total: page.items.length,
+      exhausted: page.exhausted,
+      nextCursor: page.nextCursor,
+      items: page.items
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Failed to load stalled prediction list.' });
   }
 });
 
