@@ -102,8 +102,14 @@ async function runSuite() {
   };
 
   let submitBehavior: 'ok' | 'timeout' | 'rejected' = 'ok';
-  let pollBehavior: 'pending_then_completed' | 'unknown_status' | 'failed' | 'completed_bad_output' | 'completed_ssrf' =
-    'pending_then_completed';
+  let pollBehavior:
+    | 'pending_then_completed'
+    | 'unknown_status'
+    | 'failed'
+    | 'completed_bad_output'
+    | 'completed_ssrf'
+    | 'completed_now'
+    | 'completed_empty' = 'pending_then_completed';
   let pollCounterForGen = 0;
 
   const resetMockWaveSpeedCounters = () => {
@@ -263,6 +269,23 @@ async function runSuite() {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      if (pollBehavior === 'completed_now' || pollBehavior === 'completed_empty') {
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              id: predId,
+              status: 'completed',
+              outputs: [
+                pollBehavior === 'completed_empty'
+                  ? 'https://cdn.wavespeed.example/output/empty.mp4'
+                  : 'https://cdn.wavespeed.example/output/final_avatar.mp4'
+              ]
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (pollBehavior === 'completed_ssrf') {
         return new Response(
           JSON.stringify({
@@ -302,6 +325,11 @@ async function runSuite() {
         status: 200,
         headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(TINY_MP4_BUFFER.length) }
       });
+    }
+
+    if (url === 'https://cdn.wavespeed.example/output/empty.mp4') {
+      wsCalls.videoFetch++;
+      return new Response(Buffer.alloc(0), { status: 200, headers: { 'Content-Type': 'video/mp4', 'Content-Length': '0' } });
     }
 
     if (url === 'https://cdn.wavespeed.example/output/fake.mp4') {
@@ -2668,6 +2696,213 @@ async function runSuite() {
       assert(
         wf.includes('npm run test:avatar') && String(pkg.scripts?.['test:avatar'] || '').includes('verify_avatar_batch2.ts'),
         'W1-26 CI workflow step runs `npm run test:avatar`, which executes scripts/verify_avatar_batch2.ts (static wiring check only)'
+      );
+    }
+    // =========================================================================
+    // TEST 19: Cloud-1 C2 (Mode A backend audit gaps) + C3 (private output handoff). Isolated mocks only.
+    // =========================================================================
+    console.log('\n=== TEST 19: C2 quote/audio guards + C3 private output handoff ===');
+    const quoteReq = (body: any) =>
+      fetch(`${baseUrl}/api/ai-avatar/quote`, { method: 'POST', headers: authA, body: JSON.stringify(body) }).then(async (r) => ({
+        status: r.status,
+        body: await r.json()
+      }));
+    const mkQuoteBody = (tag: string) => ({
+      profileId: hardProfileId,
+      jobSessionId: `job_c2_${tag}`,
+      audioBase64: WAV_AUDIO_1,
+      audioRightsAcknowledged: true
+    });
+
+    // ---- C2-1 pure sanity guard ----
+    {
+      const { assessAvatarQuoteSanity } = await import('../src/services/ai/waveSpeedAvatarAdapter.ts');
+      const okQ = assessAvatarQuoteSanity({ price: 0.12, discountedPrice: 0.1 });
+      const zeroD = assessAvatarQuoteSanity({ price: 0.12, discountedPrice: 0 });
+      const zeroP = assessAvatarQuoteSanity({ price: 0, discountedPrice: 0 });
+      const nan = assessAvatarQuoteSanity({ price: NaN, discountedPrice: 0.1 });
+      const above = assessAvatarQuoteSanity({ price: 0.1, discountedPrice: 0.2 });
+      const huge = assessAvatarQuoteSanity({ price: 500, discountedPrice: 400 });
+      const maxDoc = assessAvatarQuoteSanity({ price: 9, discountedPrice: 9 });
+      assert(
+        okQ.ok === true &&
+          maxDoc.ok === true &&
+          !zeroD.ok && (zeroD as any).code === 'WAVESPEED_ZERO_PRICE' &&
+          !zeroP.ok && (zeroP as any).code === 'WAVESPEED_ZERO_PRICE' &&
+          !nan.ok && (nan as any).code === 'WAVESPEED_ZERO_PRICE' &&
+          !above.ok && (above as any).code === 'WAVESPEED_IMPLAUSIBLE_PRICE' &&
+          !huge.ok && (huge as any).code === 'WAVESPEED_IMPLAUSIBLE_PRICE',
+        'C2-1 assessAvatarQuoteSanity: normal and documented-max ($9) quotes pass; zero/NaN/discount>list/runaway quotes fail closed'
+      );
+    }
+
+    // ---- C2-2 zero / implausible live quote never becomes a free or mispriced generation (quote + generate) ----
+    {
+      fresh();
+      const bal0 = await custABalance();
+      const gens0 = custAGenCount();
+      priceBehavior = { price: 0.1, discounted_price: 0, discount_rate: 1, currency: 'USD' };
+      const qZero = await quoteReq(mkQuoteBody('zero'));
+      const gZero = await genReq('c2_zero_price');
+      priceBehavior = { price: 0.1, discounted_price: 0.1, discount_rate: 0, currency: 'USD' };
+      priceBehavior = { price: 80, discounted_price: 70, discount_rate: 0.1, currency: 'USD' };
+      const qHuge = await quoteReq(mkQuoteBody('huge'));
+      const submits = wsCalls.submit;
+      assert(
+        qZero.status === 502 &&
+          qZero.body?.code === 'WAVESPEED_ZERO_PRICE' &&
+          gZero.status === 502 &&
+          gZero.body?.code === 'WAVESPEED_ZERO_PRICE' &&
+          qHuge.status === 502 &&
+          qHuge.body?.code === 'WAVESPEED_IMPLAUSIBLE_PRICE' &&
+          submits === 0 &&
+          (await custABalance()) === bal0 &&
+          custAGenCount() === gens0 &&
+          reserveTxs(plannedId('c2_zero_price')).length === 0,
+        `C2-2 Zero/implausible provider quote is blocked on /quote and /generate: 502, 0 credits, 0 reservation, 0 Generation, 0 provider POST (zero=${qZero.status}/${qZero.body?.code}, gen=${gZero.status}/${gZero.body?.code}, huge=${qHuge.status}/${qHuge.body?.code})`
+      );
+    }
+
+    // ---- C2-3 audio longer than the provider's 600 s limit is rejected BEFORE any upload/quote ----
+    {
+      fresh();
+      __setServerTestDeps({ avatarAudioDurationProbe: async () => 601.2 });
+      const tooLong = await quoteReq(mkQuoteBody('long'));
+      const callsLong = { up: wsCalls.uploadsTicket, price: wsCalls.price };
+      fresh();
+      __setServerTestDeps({ avatarAudioDurationProbe: async () => 600 });
+      const exactMax = await quoteReq(mkQuoteBody('max'));
+      fresh();
+      __setServerTestDeps({ avatarAudioDurationProbe: async () => null });
+      const unknown = await quoteReq(mkQuoteBody('unk'));
+      __setServerTestDeps({ avatarAudioDurationProbe: null });
+      assert(
+        tooLong.status === 400 &&
+          tooLong.body?.code === 'AVATAR_AUDIO_TOO_LONG' &&
+          callsLong.up === 0 &&
+          callsLong.price === 0 &&
+          exactMax.status === 200 &&
+          unknown.status === 200,
+        `C2-3 Audio over 600 s -> 400 AVATAR_AUDIO_TOO_LONG with 0 WaveSpeed uploads/quote calls; exactly 600 s and unmeasurable duration still use the live quote (${tooLong.status}, ${exactMax.status}, ${unknown.status})`
+      );
+    }
+
+    // ---- C3-1 zero-byte provider output is rejected and refunded exactly once ----
+    {
+      fresh();
+      const bal0 = await custABalance();
+      pollBehavior = 'completed_empty';
+      const g = await genReq('c3_empty_output');
+      const genId = g.body?.generation?.id as string;
+      const j = await getJob(genId);
+      await new Promise((r) => setTimeout(r, 1700));
+      await getJob(genId);
+      const gen = await testDb.getGenerationAuthoritative(genId);
+      assert(
+        g.status === 200 &&
+          j.body?.status === 'failed' &&
+          gen?.status === 'failed' &&
+          !gen?.resultMediaUrl &&
+          gen?.refundStatus === 'refunded' &&
+          refundTxs(genId).length === 1 &&
+          (await custABalance()) === bal0,
+        'C3-1 Zero-byte provider output is never delivered; customer refunded exactly once (2 polls, 1 refund tx, balance restored)'
+      );
+    }
+
+    // ---- C3-2 stored-output deliverable verification failure -> no delivery, exact-once refund ----
+    {
+      fresh();
+      const bal0 = await custABalance();
+      pollBehavior = 'completed_now';
+      const origVerify = (mediaStorage as any).verifyStoredMediaDeliverable;
+      (mediaStorage as any).verifyStoredMediaDeliverable = async () => ({ verified: false, reason: 'simulated unreadable object' });
+      let genId = '';
+      let j: any;
+      try {
+        const g = await genReq('c3_verify_fail');
+        genId = g.body?.generation?.id as string;
+        j = await getJob(genId);
+        await new Promise((r) => setTimeout(r, 1700));
+        await getJob(genId);
+      } finally {
+        (mediaStorage as any).verifyStoredMediaDeliverable = origVerify;
+      }
+      const gen = await testDb.getGenerationAuthoritative(genId);
+      assert(
+        j.body?.status === 'failed' &&
+          gen?.status === 'failed' &&
+          !gen?.resultMediaUrl &&
+          String(gen?.error || '').includes('DELIVERABLE_VERIFICATION_FAILED') &&
+          gen?.refundStatus === 'refunded' &&
+          refundTxs(genId).length === 1 &&
+          (await custABalance()) === bal0,
+        'C3-2 Unverifiable private output (R2 read-back/signed URL gate) -> failed, not delivered, refunded exactly once'
+      );
+    }
+
+    // ---- C3-3 R2 unavailable at handoff: job stays processing (no false completion, no refund); delivers once after recovery ----
+    {
+      fresh();
+      const bal0 = await custABalance();
+      pollBehavior = 'completed_now';
+      const g = await genReq('c3_r2_down');
+      const genId = g.body?.generation?.id as string;
+      const balReserved = await custABalance();
+      __setServerTestDeps({ avatarRequireR2Override: true }); // R2 not configured in isolated env => saveMedia throws
+      const down1 = await getJob(genId);
+      await new Promise((r) => setTimeout(r, 1700));
+      const down2 = await getJob(genId);
+      const genDown = await testDb.getGenerationAuthoritative(genId);
+      __setServerTestDeps({ avatarRequireR2Override: false });
+      await new Promise((r) => setTimeout(r, 1700));
+      const up = await getJob(genId);
+      const genUp = await testDb.getGenerationAuthoritative(genId);
+      const mediaPath = String(genUp?.resultMediaUrl || '');
+      const ownerGet = mediaPath ? await fetch(`${baseUrl}${mediaPath}`, { headers: authA }) : null;
+      const otherGet = mediaPath ? await fetch(`${baseUrl}${mediaPath}`, { headers: { Authorization: `Bearer ${(await login('tok_cust_b')).token}` } }) : null;
+      __setServerTestDeps({ avatarRequireR2Override: null });
+      assert(
+        balReserved === bal0 - 12 &&
+          down1.body?.status === 'processing' &&
+          down2.body?.status === 'processing' &&
+          genDown?.status === 'processing' &&
+          !genDown?.resultMediaUrl &&
+          refundTxs(genId).length === 0 &&
+          up.body?.status === 'completed' &&
+          genUp?.status === 'completed' &&
+          mediaPath.startsWith('/api/media/') &&
+          !mediaPath.includes('wavespeed') &&
+          ownerGet?.status === 200 &&
+          otherGet?.status === 403 &&
+          reserveTxs(genId).length === 1 &&
+          refundTxs(genId).length === 0 &&
+          (await custABalance()) === bal0 - 12,
+        `C3-3 R2 outage at handoff keeps job processing (no completion, no refund); after recovery delivers once via private /api/media path (owner ${ownerGet?.status}, other user ${otherGet?.status}), 1 reservation, 0 refunds`
+      );
+    }
+
+    // ---- C3-4 concurrent polls: one download, one stored result, no refund ----
+    {
+      fresh();
+      const bal0 = await custABalance();
+      pollBehavior = 'completed_now';
+      const g = await genReq('c3_concurrent_poll');
+      const genId = g.body?.generation?.id as string;
+      const results = await Promise.all([getJob(genId), getJob(genId), getJob(genId), getJob(genId)]);
+      await new Promise((r) => setTimeout(r, 1700));
+      const after = await getJob(genId);
+      const gen = await testDb.getGenerationAuthoritative(genId);
+      assert(
+        results.every((r) => r.status === 200) &&
+          after.body?.status === 'completed' &&
+          gen?.status === 'completed' &&
+          String(gen?.resultMediaUrl || '').startsWith('/api/media/') &&
+          wsCalls.videoFetch === 1 &&
+          wsCalls.submit === 1 &&
+          refundTxs(genId).length === 0 &&
+          (await custABalance()) === bal0 - 12,
+        `C3-4 4 concurrent polls -> exactly 1 output download, 1 stored private result, 1 submit POST, 0 refunds (videoFetch=${wsCalls.videoFetch})`
       );
     }
   } finally {

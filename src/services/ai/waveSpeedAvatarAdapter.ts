@@ -674,7 +674,45 @@ export function parseQuoteResponse(httpStatus: number, json: unknown): ParsedQuo
   };
 }
 
-/** Network wrapper for the quote endpoint. Not called anywhere in this PR (no live calls authorized). */
+/**
+ * Documented InfiniteTalk Fast billing (https://wavespeed.ai/docs/docs-api/wavespeed-ai/infinitetalk-fast, checked 2026-12-10):
+ * $0.015 per second of audio, rounded up to whole seconds, minimum 3 billed seconds ($0.045), maximum 600 billed seconds ($9.00).
+ * Used ONLY as a plausibility guard around the live quote; the live /api/v3/model/price result stays the price authority.
+ */
+export const INFINITETALK_FAST_MAX_AUDIO_SECONDS = 600;
+export const INFINITETALK_FAST_DOCUMENTED_MAX_USD = 9;
+/** Slack above the documented $9 cap so a modest provider price change never blocks customers, but a runaway quote does. */
+export const AVATAR_QUOTE_MAX_PLAUSIBLE_LIST_USD = 15;
+
+export type AvatarQuoteSanity =
+  | { ok: true }
+  | { ok: false; code: 'WAVESPEED_ZERO_PRICE' | 'WAVESPEED_IMPLAUSIBLE_PRICE'; message: string };
+
+/**
+ * Fail-closed sanity check of a parsed live quote BEFORE it is turned into customer credits.
+ * - price <= 0 / discounted_price <= 0 would produce a 0-credit (free) paid generation while the provider still bills us.
+ * - discounted_price above the list price, or a list price far above the documented maximum, means the quote is not trustworthy.
+ */
+export function assessAvatarQuoteSanity(quote: { price: number; discountedPrice: number }): AvatarQuoteSanity {
+  const { price, discountedPrice } = quote;
+  if (!Number.isFinite(price) || !Number.isFinite(discountedPrice) || price <= 0 || discountedPrice <= 0) {
+    return {
+      ok: false,
+      code: 'WAVESPEED_ZERO_PRICE',
+      message: 'The provider quote returned a zero or invalid price, so generation was blocked. No credits were deducted.'
+    };
+  }
+  if (discountedPrice > price * 1.000001 || price > AVATAR_QUOTE_MAX_PLAUSIBLE_LIST_USD) {
+    return {
+      ok: false,
+      code: 'WAVESPEED_IMPLAUSIBLE_PRICE',
+      message: 'The provider quote was outside the expected range, so generation was blocked. No credits were deducted.'
+    };
+  }
+  return { ok: true };
+}
+
+/** Network wrapper for the quote endpoint. */
 export async function requestModelQuote(
   model: WaveSpeedAvatarModelId,
   input: Record<string, unknown>,
