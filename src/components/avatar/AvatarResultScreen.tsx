@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -18,6 +18,11 @@ import { AiAvatarDemoResult, AiAvatarJobStage, GenerationState } from '../../typ
 import { useApp } from '../../context/AppContext';
 import { downloadAuthorizedMedia } from '../../utils/authorizedMediaResolver';
 import { AuthorizedAvatarImage, AuthorizedAvatarVideo } from './AuthorizedAvatarMedia';
+import {
+  createAvatarPollGuardState,
+  runGuardedAvatarPoll,
+  AvatarPollGuardState
+} from './avatarPolling';
 
 interface AvatarResultScreenProps {
   result: AiAvatarDemoResult;
@@ -48,6 +53,10 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   const [pollError, setPollError] = useState<string | null>(null);
   const [isManualPolling, setIsManualPolling] = useState(false);
 
+  const pollGuardRef = useRef<AvatarPollGuardState>(createAvatarPollGuardState());
+  const isMountedRef = useRef(true);
+  const activeGenerationIdRef = useRef<string | undefined>(result.generationId);
+
   const [isDownloading, setIsDownloading] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
@@ -59,6 +68,15 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   const [reportError, setReportError] = useState<string | null>(null);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeGenerationIdRef.current = result.generationId;
+    pollGuardRef.current = createAvatarPollGuardState();
     setStage(result.stage);
     setStatus(result.status);
     setResultVideoUrl(result.resultVideoUrl);
@@ -66,6 +84,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     setRefundStatus(result.refundStatus);
     setCreditCost(result.creditCost);
     setPollError(null);
+    setIsManualPolling(false);
   }, [result]);
 
   // Demo-only progression strictly isolated to isDemoPreview === true
@@ -88,27 +107,47 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     stage !== 'failed' &&
     status !== 'submission_unknown';
 
-  const pollOnce = React.useCallback(async () => {
-    if (!result.generationId) return;
-    const res = await pollAiAvatarJob(result.generationId);
-    if (!res.ok || !res.generation) {
-      setPollError(res.error || 'Temporary status check delay — retrying…');
-      return;
-    }
+  const pollOnce = React.useCallback(
+    async (trigger: 'auto' | 'manual' = 'auto') => {
+      const targetGenerationId = result.generationId;
+      if (!targetGenerationId) return;
 
-    setPollError(null);
-    const gen = res.generation;
-    if (res.stage) setStage(res.stage);
-    setStatus(gen.status);
-    if (gen.resultMediaUrl) setResultVideoUrl(gen.resultMediaUrl);
-    if (gen.error) setErrorMessage(gen.error);
-    if (gen.refundStatus) setRefundStatus(gen.refundStatus);
-    if (typeof gen.creditCost === 'number') setCreditCost(gen.creditCost);
+      await runGuardedAvatarPoll({
+        state: pollGuardRef.current,
+        trigger,
+        generationId: targetGenerationId,
+        pollJob: pollAiAvatarJob,
+        onManualLoadingChange: (loading) => {
+          if (isMountedRef.current && activeGenerationIdRef.current === targetGenerationId) {
+            setIsManualPolling(loading);
+          }
+        },
+        onPollError: (message) => {
+          if (isMountedRef.current && activeGenerationIdRef.current === targetGenerationId) {
+            setPollError(message);
+          }
+        },
+        onPollSuccess: async (res) => {
+          if (!isMountedRef.current || activeGenerationIdRef.current !== targetGenerationId) return;
+          if (!res.generation) return;
 
-    if (gen.status === 'completed' || gen.status === 'failed' || gen.status === 'submission_unknown') {
-      await Promise.all([refreshGenerations(), refreshUserData()]);
-    }
-  }, [result.generationId, pollAiAvatarJob, refreshGenerations, refreshUserData]);
+          setPollError(null);
+          const gen = res.generation;
+          if (res.stage) setStage(res.stage);
+          setStatus(gen.status);
+          if (gen.resultMediaUrl) setResultVideoUrl(gen.resultMediaUrl);
+          if (gen.error) setErrorMessage(gen.error);
+          if (gen.refundStatus) setRefundStatus(gen.refundStatus);
+          if (typeof gen.creditCost === 'number') setCreditCost(gen.creditCost);
+
+          if (gen.status === 'completed' || gen.status === 'failed' || gen.status === 'submission_unknown') {
+            await Promise.allSettled([refreshGenerations(), refreshUserData()]);
+          }
+        }
+      });
+    },
+    [result.generationId, pollAiAvatarJob, refreshGenerations, refreshUserData]
+  );
 
   // Live backend polling for Mode A real jobs (single stable interval until terminal state)
   useEffect(() => {
@@ -117,7 +156,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     let cancelled = false;
     const runPoll = async () => {
       if (cancelled) return;
-      await pollOnce();
+      await pollOnce('auto');
     };
 
     const interval = setInterval(runPoll, 2500);
@@ -131,9 +170,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
 
   const handleManualStatusRefresh = async () => {
     if (!result.generationId || isManualPolling) return;
-    setIsManualPolling(true);
-    await pollOnce();
-    setIsManualPolling(false);
+    await pollOnce('manual');
   };
 
   const handleNavigateCreations = () => {

@@ -33,3 +33,7 @@ android/.gradle/
 # Non-canonical package manager lockfiles (project strictly uses npm & package.json)
 bun.lock
 bun.lockb
+
+# AI Studio temporary media and artifact files
+.aistudio/
+

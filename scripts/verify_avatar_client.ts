@@ -2,6 +2,18 @@ import fs from 'fs';
 import path from 'path';
 import http from 'http';
 import { shouldPreserveAvatarIdempotencyKey } from '../src/components/avatar/LipSyncScreen';
+import {
+  createAvatarPollGuardState,
+  runGuardedAvatarPoll
+} from '../src/components/avatar/avatarPolling';
+import {
+  isAvatarGeneration,
+  resolveCreationThumbnailPlan
+} from '../src/utils/creationThumbnail';
+import {
+  buildQuoteRequest,
+  INFINITETALK_FAST_MODEL_ID
+} from '../src/services/ai/waveSpeedAvatarAdapter';
 
 process.env.NODE_ENV = 'test';
 process.env.IS_ISOLATED_TEST = 'true';
@@ -168,6 +180,291 @@ async function runSuite() {
       homeSrc.includes('SoonPill'),
     'Item 12: Mode C stays Coming Soon and disabled'
   );
+
+  // 13. Phase P1 — AvatarResultScreen Polling Reliability (Shared Guard, Reject Cleanup, Retry)
+  {
+    const guardState = createAvatarPollGuardState();
+    let pollCallCount = 0;
+    let releaseSlowPoll!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlowPoll = resolve;
+    });
+    const loadingStates: boolean[] = [];
+    const errors: string[] = [];
+    let refreshCount = 0;
+
+    const slowAutoPromise = runGuardedAvatarPoll({
+      state: guardState,
+      trigger: 'auto',
+      generationId: 'gen_av_poll_test_1',
+      pollJob: async () => {
+        pollCallCount++;
+        await slowGate;
+        return {
+          ok: true,
+          stage: 'creating_video',
+          generation: { id: 'gen_av_poll_test_1', status: 'processing' } as any
+        };
+      },
+      onPollSuccess: async () => {},
+      onPollError: (msg) => errors.push(msg),
+      onManualLoadingChange: (v) => loadingStates.push(v)
+    });
+
+    // Overlapping auto-poll AND manual refresh while slow request is still in-flight
+    const overlapAuto = await runGuardedAvatarPoll({
+      state: guardState,
+      trigger: 'auto',
+      generationId: 'gen_av_poll_test_1',
+      pollJob: async () => {
+        pollCallCount++;
+        return { ok: true };
+      },
+      onPollSuccess: async () => {},
+      onPollError: (msg) => errors.push(msg)
+    });
+
+    const overlapManualPromise = runGuardedAvatarPoll({
+      state: guardState,
+      trigger: 'manual',
+      generationId: 'gen_av_poll_test_1',
+      pollJob: async () => {
+        pollCallCount++;
+        return { ok: true };
+      },
+      onPollSuccess: async () => {},
+      onPollError: (msg) => errors.push(msg),
+      onManualLoadingChange: (v) => loadingStates.push(v)
+    });
+
+    releaseSlowPoll();
+    const [autoRes, manualJoinRes] = await Promise.all([slowAutoPromise, overlapManualPromise]);
+    assert(
+      pollCallCount === 1 &&
+        autoRes.executed === true &&
+        overlapAuto.executed === false &&
+        manualJoinRes.executed === false &&
+        manualJoinRes.joinedInFlight === true &&
+        loadingStates[0] === true &&
+        loadingStates[loadingStates.length - 1] === false &&
+        errors.length === 0,
+      'P1-1: Simultaneous auto + manual polling executes exactly 1 request and resets manual loading cleanly'
+    );
+
+    // Auto-poll during manual refresh + rejected request resets loading & allows retry
+    const manualLoadingTrace: boolean[] = [];
+    const rejectErrors: string[] = [];
+    let releaseManualSlow!: () => void;
+    const manualGate = new Promise<void>((resolve) => {
+      releaseManualSlow = resolve;
+    });
+    let rejectCallCount = 0;
+
+    const rejectingManual = runGuardedAvatarPoll({
+      state: guardState,
+      trigger: 'manual',
+      generationId: 'gen_av_poll_test_2',
+      pollJob: async () => {
+        rejectCallCount++;
+        await manualGate;
+        throw new Error('Network timeout during poll');
+      },
+      onPollSuccess: async () => {},
+      onPollError: (msg) => rejectErrors.push(msg),
+      onManualLoadingChange: (v) => manualLoadingTrace.push(v)
+    });
+
+    const autoWhileManual = await runGuardedAvatarPoll({
+      state: guardState,
+      trigger: 'auto',
+      generationId: 'gen_av_poll_test_2',
+      pollJob: async () => {
+        rejectCallCount++;
+        return { ok: true };
+      },
+      onPollSuccess: async () => {},
+      onPollError: (msg) => rejectErrors.push(msg)
+    });
+
+    releaseManualSlow();
+    await rejectingManual;
+
+    // Retry immediately after rejection -> succeeds cleanly and reaches terminal state
+    let terminalStage = '';
+    const retryRes = await runGuardedAvatarPoll({
+      state: guardState,
+      trigger: 'manual',
+      generationId: 'gen_av_poll_test_2',
+      pollJob: async () => {
+        rejectCallCount++;
+        return {
+          ok: true,
+          stage: 'completed',
+          generation: {
+            id: 'gen_av_poll_test_2',
+            status: 'completed',
+            resultMediaUrl: '/api/media/avatar_result_test2'
+          } as any
+        };
+      },
+      onPollSuccess: async (res) => {
+        terminalStage = String(res.stage || '');
+        refreshCount++;
+      },
+      onPollError: (msg) => rejectErrors.push(msg),
+      onManualLoadingChange: (v) => manualLoadingTrace.push(v)
+    });
+
+    assert(
+      autoWhileManual.executed === false &&
+        rejectCallCount === 2 &&
+        rejectErrors.length === 1 &&
+        rejectErrors[0] === 'Network timeout during poll' &&
+        manualLoadingTrace.join(',') === 'true,false,true,false' &&
+        retryRes.executed === true &&
+        terminalStage === 'completed' &&
+        refreshCount === 1 &&
+        guardState.inFlightPromise === null,
+      'P1-2: Auto-poll blocked during manual refresh, rejected poll resets loading via finally, surfaces error, and retry succeeds'
+    );
+  }
+
+  // 14. Phase P2 — CreationsView Avatar Thumbnail Isolation & Regression Checks
+  {
+    const sourcePortrait = '/api/media/avatar_photo_owner_portrait';
+    const authorizedVideo = '/api/media/avatar_result_video_123';
+    const tempWaveSpeedUrl = 'https://api.wavespeed.ai/outputs/temp_video_123.mp4';
+
+    const avatarProcessing = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'processing',
+      inputMediaUrl: sourcePortrait,
+      resultMediaUrl: undefined
+    });
+    const avatarPreparing = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'preparing',
+      inputMediaUrl: sourcePortrait
+    });
+    const avatarUploading = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'uploading',
+      inputMediaUrl: sourcePortrait
+    });
+    const avatarSubUnknown = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'submission_unknown',
+      inputMediaUrl: sourcePortrait
+    });
+    const avatarFailed = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'failed',
+      inputMediaUrl: sourcePortrait
+    });
+    const avatarCompletedValid = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'completed',
+      inputMediaUrl: sourcePortrait,
+      resultMediaUrl: authorizedVideo
+    });
+    const avatarCompletedMissing = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'completed',
+      inputMediaUrl: sourcePortrait,
+      resultMediaUrl: ''
+    });
+    const avatarCompletedWaveSpeedLeak = resolveCreationThumbnailPlan({
+      workflow: 'AVATAR_LIP_SYNC',
+      status: 'completed',
+      inputMediaUrl: sourcePortrait,
+      resultMediaUrl: tempWaveSpeedUrl
+    });
+
+    const normalPhotoProcessing = resolveCreationThumbnailPlan({
+      workflow: 'PHOTO_GENERATION',
+      status: 'processing',
+      inputMediaUrl: '/api/media/user_photo_1',
+      resultMediaUrl: undefined
+    });
+    const normalPhotoCompleted = resolveCreationThumbnailPlan({
+      workflow: 'PHOTO_GENERATION',
+      status: 'completed',
+      inputMediaUrl: '/api/media/user_photo_1',
+      resultMediaUrl: '/api/media/photo_out_1'
+    });
+    const normalVideoProcessing = resolveCreationThumbnailPlan({
+      workflow: 'MOTION_TRANSFER',
+      status: 'processing',
+      inputMediaUrl: '/api/media/user_video_1',
+      resultMediaUrl: undefined
+    });
+    const normalVideoCompleted = resolveCreationThumbnailPlan({
+      workflow: 'MOTION_TRANSFER',
+      status: 'completed',
+      inputMediaUrl: '/api/media/user_video_1',
+      resultMediaUrl: '/api/media/video_out_1'
+    });
+
+    assert(
+      isAvatarGeneration({ workflow: 'AVATAR_LIP_SYNC' }) === true &&
+        isAvatarGeneration({ workflow: 'PHOTO_GENERATION' }) === false &&
+        avatarProcessing.mode === 'avatar_processing' &&
+        avatarProcessing.rawUrl === '' &&
+        avatarPreparing.mode === 'avatar_processing' &&
+        avatarPreparing.rawUrl === '' &&
+        avatarUploading.mode === 'avatar_processing' &&
+        avatarUploading.rawUrl === '' &&
+        avatarSubUnknown.mode === 'avatar_submission_unknown' &&
+        avatarSubUnknown.rawUrl === '' &&
+        avatarFailed.mode === 'failed' &&
+        avatarFailed.rawUrl === '' &&
+        avatarCompletedValid.mode === 'media' &&
+        avatarCompletedValid.rawUrl === authorizedVideo &&
+        avatarCompletedMissing.mode === 'preview_unavailable' &&
+        avatarCompletedMissing.rawUrl === '' &&
+        avatarCompletedWaveSpeedLeak.mode === 'preview_unavailable' &&
+        avatarCompletedWaveSpeedLeak.rawUrl === '',
+      'P2-1: CreationsView Avatar thumbnails never show source portrait or WaveSpeed URLs across preparing/uploading/processing/submission_unknown/failed/completed'
+    );
+
+    assert(
+      normalPhotoProcessing.isAvatar === false &&
+        normalPhotoProcessing.mode === 'media' &&
+        normalPhotoProcessing.rawUrl === '/api/media/user_photo_1' &&
+        normalPhotoCompleted.mode === 'media' &&
+        normalPhotoCompleted.rawUrl === '/api/media/photo_out_1' &&
+        normalVideoProcessing.isAvatar === false &&
+        normalVideoProcessing.mode === 'media' &&
+        normalVideoProcessing.rawUrl === '/api/media/user_video_1' &&
+        normalVideoCompleted.mode === 'media' &&
+        normalVideoCompleted.rawUrl === '/api/media/video_out_1',
+      'P2-2: Normal non-Avatar Photo and Video thumbnail behavior preserved 100%'
+    );
+  }
+
+  // 15. Phase C5 — Video + Audio Mock-Only Feasibility Check (No live route / no Photo+Audio pricing reuse)
+  {
+    const photoAudioQuote = buildQuoteRequest(INFINITETALK_FAST_MODEL_ID, {
+      image: 'https://api.wavespeed.ai/media/mock_photo.png',
+      audio: 'https://api.wavespeed.ai/media/mock_audio.wav'
+    });
+    const videoAudioMockPayload = {
+      model_id: 'wavespeed-ai/infinitetalk-fast/video-to-video',
+      input: {
+        video: 'https://api.wavespeed.ai/media/mock_source.mp4',
+        audio: 'https://api.wavespeed.ai/media/mock_audio.wav'
+      }
+    };
+    const serverSrc = readSrc('server.ts');
+    assert(
+      photoAudioQuote.model_id === 'wavespeed-ai/infinitetalk-fast' &&
+        videoAudioMockPayload.model_id !== photoAudioQuote.model_id &&
+        'video' in videoAudioMockPayload.input &&
+        !('image' in videoAudioMockPayload.input) &&
+        !serverSrc.includes('infinitetalk-fast/video-to-video'),
+      'C5-1: Video + Audio feasibility schema (wavespeed-ai/infinitetalk-fast/video-to-video) separated from Photo+Audio with 0 production routes'
+    );
+  }
 
   // Runtime Express Server Contract Smoke Check (AI_AVATAR_ENABLED=false & Mode B 501 — 0 WaveSpeed calls)
   const prevAvatarEnabled = process.env.AI_AVATAR_ENABLED;

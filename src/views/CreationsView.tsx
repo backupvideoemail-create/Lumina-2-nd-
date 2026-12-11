@@ -18,6 +18,11 @@ import { Generation } from '../types';
 import { isVideoMedia } from '../utils/mediaUtils';
 import { useAuthorizedMedia, downloadAuthorizedMedia } from '../utils/authorizedMediaResolver';
 import {
+  isAvatarGeneration,
+  isAuthorizedAvatarResultUrl,
+  resolveCreationThumbnailPlan
+} from '../utils/creationThumbnail';
+import {
   NEON_VIOLET_CARD_SURFACE,
   NEON_VIOLET_PANEL_SURFACE
 } from '../utils/neonSurfaceClasses';
@@ -26,10 +31,44 @@ const CreationMediaThumbnail: React.FC<{
   gen: Generation;
   isProcessing: boolean;
 }> = ({ gen, isProcessing }) => {
-  const rawUrl = gen.resultMediaUrl || (isProcessing ? gen.inputMediaUrl : '');
+  const plan = resolveCreationThumbnailPlan(gen);
+  const rawUrl = plan.rawUrl;
   const { resolvedUrl, mimeType, loading, error, refresh, handleMediaLoadError } = useAuthorizedMedia(rawUrl, {
-    isActive: Boolean(rawUrl)
+    isActive: plan.mode === 'media' && Boolean(rawUrl)
   });
+
+  if (plan.mode === 'avatar_processing') {
+    return <div className="w-full h-full bg-gradient-to-br from-[#141122] via-[#0c0d16] to-stone-950" />;
+  }
+
+  if (plan.mode === 'avatar_submission_unknown') {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#1a1510] via-[#100e14] to-stone-950 p-4 text-center gap-2">
+        <Clock className="w-6 h-6 text-amber-300/80" />
+        <span className="text-[11px] font-semibold text-amber-200/90">
+          Submission Verification Pending
+        </span>
+      </div>
+    );
+  }
+
+  if (plan.mode === 'failed') {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-stone-950 p-4 text-center gap-2">
+        <AlertCircle className="w-6 h-6 text-amber-400/80" />
+        <span className="text-[11px] font-semibold text-stone-300">Generation Failed</span>
+      </div>
+    );
+  }
+
+  if (plan.mode === 'preview_unavailable') {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-stone-950 p-4 text-center gap-2">
+        <AlertCircle className="w-6 h-6 text-amber-400/80" />
+        <span className="text-[11px] font-semibold text-stone-300">Preview Unavailable</span>
+      </div>
+    );
+  }
 
   const isVid =
     gen.templateType === 'video' ||
@@ -166,6 +205,10 @@ export const CreationsView: React.FC = () => {
     e.stopPropagation();
     const url = gen.resultMediaUrl || '';
     if (!url || downloadingId === gen.id) return;
+    if (isAvatarGeneration(gen) && !isAuthorizedAvatarResultUrl(url)) {
+      setActionError('Authorized Avatar video is not available for download.');
+      return;
+    }
     setActionError(null);
     setDownloadingId(gen.id);
 

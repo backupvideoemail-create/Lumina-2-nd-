@@ -3202,6 +3202,154 @@ async function runSuite() {
       __setServerTestDeps({ avatarClockOffsetMs: clockOffset });
       pollBehavior = 'pending_then_completed';
     }
+
+    // -------------------------------------------------------------------------
+    // 20. C6 Security Audit — Missing Cross-User, Voice Consent, Signed Token & Mode C Isolation
+    // -------------------------------------------------------------------------
+    console.log('\n=== TEST 20: C6 Security Audit Missing Coverage ===');
+    {
+      __setServerTestDeps({ resetRateLimits: true });
+      resetMockWaveSpeedCounters();
+      const { createSignedMediaToken } = await import('../src/services/storage/mediaStorage');
+
+      const existingProfs = await fetch(`${baseUrl}/api/ai-avatar/profiles`, { headers: authA }).then((r) => r.json());
+      if (Array.isArray(existingProfs.profiles) && existingProfs.profiles.length >= 5) {
+        const spare = existingProfs.profiles[existingProfs.profiles.length - 1];
+        await fetch(`${baseUrl}/api/ai-avatar/profiles/${spare.id}`, { method: 'DELETE', headers: authA });
+      }
+
+      const secProfRes = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify({
+          name: 'C6 Security Profile',
+          photoBase64: TINY_PNG_BASE64,
+          photoConsentAccepted: true,
+          voiceSampleBase64: WAV_AUDIO_1,
+          voiceSampleName: 'c6_voice_v1.wav',
+          voiceConsentAccepted: true
+        })
+      });
+      const secProfJson = await secProfRes.json();
+      const secProf = secProfJson.profile;
+
+      // C6-1: Cross-user profile PATCH, DELETE, /quote, /generate, /jobs/:id, and profile media access -> 403
+      const [xPatch, xDel, xQuote, xGen, xMediaPhoto, xMediaVoice] = await Promise.all([
+        fetch(`${baseUrl}/api/ai-avatar/profiles/${secProf.id}`, {
+          method: 'PATCH',
+          headers: authB,
+          body: JSON.stringify({ name: 'Hijacked Name' })
+        }),
+        fetch(`${baseUrl}/api/ai-avatar/profiles/${secProf.id}`, {
+          method: 'DELETE',
+          headers: authB
+        }),
+        fetch(`${baseUrl}/api/ai-avatar/quote`, {
+          method: 'POST',
+          headers: authB,
+          body: JSON.stringify({
+            profileId: secProf.id,
+            jobSessionId: 'job_xuser_1',
+            audioBase64: WAV_AUDIO_1,
+            audioRightsAcknowledged: true
+          })
+        }),
+        fetch(`${baseUrl}/api/ai-avatar/generate`, {
+          method: 'POST',
+          headers: authB,
+          body: JSON.stringify({
+            profileId: secProf.id,
+            jobSessionId: 'job_xuser_2',
+            audioBase64: WAV_AUDIO_1,
+            audioRightsAcknowledged: true,
+            idempotencyKey: 'idem_xuser_block_1'
+          })
+        }),
+        fetch(`${baseUrl}/api/media/${secProf.photoFileId}`, { headers: authB }),
+        fetch(`${baseUrl}/api/media/${secProf.voiceSampleFileId}`, { headers: authB })
+      ]);
+      assert(
+        xPatch.status === 403 &&
+          xDel.status === 403 &&
+          xQuote.status === 403 &&
+          xGen.status === 403 &&
+          xMediaPhoto.status === 403 &&
+          xMediaVoice.status === 403 &&
+          wsCalls.uploadsTicket === 0 &&
+          wsCalls.price === 0 &&
+          wsCalls.submit === 0,
+        `C6-1 Cross-user profile PATCH/DELETE/quote/generate & photo/voice media blocked 403 with 0 WaveSpeed calls (${xPatch.status}/${xDel.status}/${xQuote.status}/${xGen.status}/${xMediaPhoto.status}/${xMediaVoice.status})`
+      );
+
+      // C6-2: Voice sample replacement consent invalidation (unchecked -> 400; accepted -> voiceMediaVersion=2 & old audit superseded)
+      const voiceReplaceNoConsent = await fetch(`${baseUrl}/api/ai-avatar/profiles/${secProf.id}`, {
+        method: 'PATCH',
+        headers: authA,
+        body: JSON.stringify({
+          voiceSampleBase64: makeWavBase64(0x55),
+          voiceSampleName: 'c6_voice_v2.wav',
+          voiceConsentAccepted: false
+        })
+      });
+      const voiceReplaceOk = await fetch(`${baseUrl}/api/ai-avatar/profiles/${secProf.id}`, {
+        method: 'PATCH',
+        headers: authA,
+        body: JSON.stringify({
+          voiceSampleBase64: makeWavBase64(0x55),
+          voiceSampleName: 'c6_voice_v2.wav',
+          voiceConsentAccepted: true
+        })
+      }).then((r) => r.json());
+      const secAudits = await testDb.getAvatarConsentAuditsForProfile(custA.user.id, secProf.id);
+      const supersededVoiceAudits = secAudits.filter(
+        (a) => a.consentType === 'voice_cloning' && a.status === 'superseded'
+      );
+      assert(
+        voiceReplaceNoConsent.status === 400 &&
+          voiceReplaceOk.profile?.voiceMediaVersion === 2 &&
+          voiceReplaceOk.profile?.voiceConsent?.mediaVersion === 2 &&
+          voiceReplaceOk.profile?.photoMediaVersion === 1 &&
+          supersededVoiceAudits.length === 1,
+        'C6-2 Voice sample replacement requires fresh consent (400 if false), bumps voiceMediaVersion=2, marks prior voice audit superseded, preserves photoMediaVersion=1'
+      );
+
+      // C6-3: Signed media token ownership & expiry + cross-user /api/ai-avatar/jobs/:id -> 403
+      const ownerJobPollCrossUser = await fetch(`${baseUrl}/api/ai-avatar/jobs/${liveGenId}`, {
+        headers: authB
+      });
+      const signedBundleRes = await fetch(`${baseUrl}/api/media/${resultFileId}/signed-url`, {
+        headers: authA
+      });
+      const signedBundleJson = await signedBundleRes.json();
+      const signedOwnerUrl = String(signedBundleJson.url || '');
+      const signedOwnerStream = signedOwnerUrl
+        ? await fetch(signedOwnerUrl.startsWith('http') ? signedOwnerUrl : `${baseUrl}${signedOwnerUrl}`)
+        : null;
+      const wrongOwnerToken = createSignedMediaToken(resultFileId, 300, custB.user.id);
+      const wrongOwnerStream = await fetch(`${baseUrl}/api/media/signed/${wrongOwnerToken}`);
+      const expiredRaw = `${resultFileId}:${Math.floor(Date.now() / 1000) - 120}:${Buffer.from(custA.user.id, 'utf-8').toString('base64url')}:deadbeef`;
+      const expiredToken = Buffer.from(expiredRaw).toString('base64url');
+      const expiredStream = await fetch(`${baseUrl}/api/media/signed/${expiredToken}`);
+      assert(
+        ownerJobPollCrossUser.status === 403 &&
+          signedBundleRes.status === 200 &&
+          signedOwnerStream?.status === 200 &&
+          wrongOwnerStream.status === 403 &&
+          expiredStream.status === 403,
+        `C6-3 Cross-user job poll=403, signed owner stream=200, wrong-owner token=403, expired/tampered token=403 (${ownerJobPollCrossUser.status}/${signedOwnerStream?.status}/${wrongOwnerStream.status}/${expiredStream.status})`
+      );
+
+      // C6-4: Mode C Coming Soon / no active backend route
+      const modeCRouteRes = await fetch(`${baseUrl}/api/ai-avatar/cinematic`, {
+        method: 'POST',
+        headers: authA,
+        body: JSON.stringify({ profileId: secProf.id })
+      });
+      assert(
+        modeCRouteRes.status === 404,
+        `C6-4 Mode C has no active backend route (/api/ai-avatar/cinematic -> ${modeCRouteRes.status})`
+      );
+    }
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files
     if (prevAvatarEnabled === undefined) delete process.env.AI_AVATAR_ENABLED;

@@ -42,6 +42,9 @@ jobs:
       - name: AI Avatar Window 1 Verification (isolated mocks, no live provider)
         run: npm run test:avatar
 
+      - name: AI Avatar Client & Creations Verification (isolated mocks, no live provider)
+        run: npm run test:avatar-client
+
       - name: Web Build & Provenance
         env:
           COMMIT_SHA: ${{ github.sha }}
