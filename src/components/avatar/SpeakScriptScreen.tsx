@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, AudioLines, ChevronRight, HelpCircle, Layers, Lock, Mic, Play, SlidersHorizontal, Wallet } from 'lucide-react';
 import { AiAvatarProfile, AiAvatarDemoResult } from '../../types';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
@@ -45,6 +45,12 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   const [selectedAvatarId, setSelectedAvatarId] = useState<string>(avatars[0]?.id || '');
   const [imgError, setImgError] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  useEffect(() => {
+    if (avatars.length > 0 && !avatars.some((a) => a.id === selectedAvatarId)) {
+      setSelectedAvatarId(avatars[0].id);
+    }
+  }, [avatars, selectedAvatarId]);
+
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
 
   return (

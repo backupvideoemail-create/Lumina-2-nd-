@@ -404,12 +404,15 @@ interface AppContextType {
     };
     requiredCredits?: number;
     currentBalance?: number;
+    refunded?: boolean;
+    refundStatus?: Generation['refundStatus'];
   }>;
   pollAiAvatarJob: (generationId: string) => Promise<{
     ok: boolean;
     generation?: Generation;
     stage?: AiAvatarJobStage;
     resultDeliveryUrl?: string;
+    status?: number;
     error?: string;
   }>;
   reportAiAvatarGeneration: (payload: {
@@ -2293,6 +2296,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stage?: AiAvatarJobStage;
         quote?: AiAvatarQuoteResponse;
         remainingCredits?: number;
+        refunded?: boolean;
+        refundStatus?: Generation['refundStatus'];
         submissionUnknown?: boolean;
         message?: string;
         code?: string;
@@ -2333,6 +2338,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           availableCredits: Number(data.currentBalance ?? wallet?.balance ?? 0)
         });
       }
+      if (typeof data.remainingCredits === 'number' && wallet) {
+        setWallet({ ...wallet, balance: data.remainingCredits });
+      }
       if (data.generation) {
         setGenerations((prev) => [data.generation!, ...prev.filter((g) => g.id !== data.generation!.id)]);
         await refreshUserData();
@@ -2346,7 +2354,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requiredCredits: data.requiredCredits,
         currentBalance: data.currentBalance,
         generation: data.generation,
-        remainingCredits: data.remainingCredits
+        remainingCredits: data.remainingCredits,
+        refunded: Boolean(data.refunded),
+        refundStatus: data.refundStatus ?? data.generation?.refundStatus,
+        submissionUnknown: Boolean(data.submissionUnknown)
       };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Network error starting Lip-Sync generation.' };
@@ -2373,10 +2384,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           generation: updated,
           stage: parsed.data.stage,
           resultDeliveryUrl: parsed.data.resultDeliveryUrl,
+          status: res.status,
           error: parsed.data.error
         };
       }
-      return { ok: false, error: parsed.data?.error || parsed.error || 'Failed to poll Avatar job.' };
+      return {
+        ok: false,
+        status: res.status,
+        error: parsed.data?.error || parsed.error || 'Failed to poll Avatar job.'
+      };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Network error polling Avatar job.' };
     }
@@ -2395,7 +2411,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...getAuthHeaders()
         },
         body: JSON.stringify({
-          generationId: payload.generationId || 'ai_avatar_general',
+          generationId: payload.generationId || 'unspecified',
           reason: payload.reason,
           details: payload.details || ''
         })

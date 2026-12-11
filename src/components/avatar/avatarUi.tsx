@@ -86,12 +86,14 @@ export const IconTile: React.FC<{ children: React.ReactNode; tone?: 'pink' | 'go
 export const PermissionRow: React.FC<{
   checked: boolean;
   onChange: (checked: boolean) => void;
+  disabled?: boolean;
   children: React.ReactNode;
-}> = ({ checked, onChange, children }) => (
-  <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1">
+}> = ({ checked, onChange, disabled, children }) => (
+  <label className={`flex min-h-11 items-center gap-3 py-1 ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}>
     <input
       type="checkbox"
       checked={checked}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.checked)}
       className="peer sr-only"
     />

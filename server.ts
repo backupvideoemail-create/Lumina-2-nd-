@@ -97,7 +97,9 @@ import {
 } from './src/services/index.ts';
 import {
   INFINITETALK_FAST_MODEL_ID,
-  OMNIVOICE_VOICE_CLONE_MODEL_ID
+  OMNIVOICE_VOICE_CLONE_MODEL_ID,
+  INFINITETALK_FAST_MAX_AUDIO_SECONDS,
+  assessAvatarQuoteSanity
 } from './src/services/ai/waveSpeedAvatarAdapter.ts';
 import type { WaveSpeedDeps } from './src/services/ai/waveSpeedCommon.ts';
 import {
@@ -173,7 +175,7 @@ import type {
   AiAvatarJobStage
 } from './src/types/index.ts';
 
-import { execSync } from 'child_process';
+import { execSync, spawn } from 'child_process';
 import { AUTHORIZED_ADMIN_EMAILS, isAuthorizedAdminEmail } from './src/config/adminConfig.ts';
 
 dotenv.config({ override: true });
@@ -577,6 +579,8 @@ let testAvatarIdempotencyLeaseMsOverride: number | null = null;
 /** Window 1 fault injection (isolated tests only). A hook may throw `{ __avatarSimulatedCrash: true }` to simulate a process crash. */
 let testAvatarFaultHook: ((point: string) => void | Promise<void>) | null = null;
 let testAvatarHeartbeatDisabled = false;
+/** Isolated tests only: replaces the ffprobe audio-duration probe (default in tests = "duration unknown"). */
+let testAvatarAudioDurationProbe: ((buf: Buffer) => Promise<number | null>) | null = null;
 /** 'full' (default) | 'ownership_only' (skip deadline check) | 'none' (simulate a guard bypass: late POST reaches provider). */
 let testAvatarGuardMode: 'full' | 'ownership_only' | 'none' = 'full';
 
@@ -585,6 +589,54 @@ async function avatarFaultPoint(point: string): Promise<void> {
 }
 function isAvatarSimulatedCrash(err: any): boolean {
   return Boolean(isIsolatedTestEnv && err && err.__avatarSimulatedCrash === true);
+}
+
+/**
+ * Best-effort audio duration (seconds) via ffprobe on stdin (no shell, 10s timeout, no temp file).
+ * Returns null when the duration cannot be measured (tool missing, N/A for a streamed container, timeout). In that case the
+ * authoritative WaveSpeed price quote (which measures the audio itself) remains the gate. Never throws.
+ */
+async function probeAvatarAudioDurationSeconds(buf: Buffer): Promise<number | null> {
+  if (isIsolatedTestEnv) return testAvatarAudioDurationProbe ? await testAvatarAudioDurationProbe(buf) : null;
+  return await new Promise<number | null>((resolve) => {
+    let settled = false;
+    const finish = (v: number | null) => {
+      if (!settled) {
+        settled = true;
+        resolve(v);
+      }
+    };
+    try {
+      const child = spawn(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', '-i', 'pipe:0'],
+        { stdio: ['pipe', 'pipe', 'ignore'] }
+      );
+      let out = '';
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        finish(null);
+      }, 10_000);
+      child.stdout.on('data', (d) => {
+        if (out.length < 64) out += d.toString();
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        finish(null);
+      });
+      child.on('close', () => {
+        clearTimeout(timer);
+        const n = Number(out.trim());
+        finish(Number.isFinite(n) && n > 0 ? n : null);
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(buf);
+    } catch {
+      finish(null);
+    }
+  });
 }
 
 function shouldRequirePrivateR2ForAvatar(): boolean {
@@ -615,6 +667,7 @@ export function __setServerTestDeps(overrides?: {
   avatarHeartbeatDisabled?: boolean;
   avatarGuardMode?: 'full' | 'ownership_only' | 'none';
   avatarClockOffsetMs?: number;
+  avatarAudioDurationProbe?: ((buf: Buffer) => Promise<number | null>) | null;
   resetRateLimits?: boolean;
 }) {
   if (!isIsolatedTestEnv) {
@@ -629,6 +682,7 @@ export function __setServerTestDeps(overrides?: {
     testAvatarIdempotencyLeaseMsOverride = null;
     testAvatarFaultHook = null;
     testAvatarHeartbeatDisabled = false;
+    testAvatarAudioDurationProbe = null;
     testAvatarGuardMode = 'full';
     __setAvatarTestClockOffsetMs(0);
     for (const k of Object.keys(rateLimitMap)) delete rateLimitMap[k];
@@ -658,6 +712,7 @@ export function __setServerTestDeps(overrides?: {
   if (overrides.avatarFaultHook !== undefined) testAvatarFaultHook = overrides.avatarFaultHook;
   if (overrides.avatarHeartbeatDisabled !== undefined) testAvatarHeartbeatDisabled = overrides.avatarHeartbeatDisabled;
   if (overrides.avatarGuardMode !== undefined) testAvatarGuardMode = overrides.avatarGuardMode;
+  if (overrides.avatarAudioDurationProbe !== undefined) testAvatarAudioDurationProbe = overrides.avatarAudioDurationProbe;
   if (overrides.avatarClockOffsetMs !== undefined) __setAvatarTestClockOffsetMs(overrides.avatarClockOffsetMs);
 }
 
@@ -4648,6 +4703,17 @@ async function executeModeAQuoteWithWaveSpeed(params: {
     return { ok: false, status: 400, code: 'MISSING_AUDIO_INPUT', error: 'Please upload an audio or song file for Lip-Sync.' };
   }
 
+  // 2b. Provider limit: max 600 billed seconds (10 min). Reject over-long audio BEFORE any R2 write or WaveSpeed call.
+  const measuredAudioSeconds = await probeAvatarAudioDurationSeconds(audioBuffer);
+  if (measuredAudioSeconds !== null && measuredAudioSeconds > INFINITETALK_FAST_MAX_AUDIO_SECONDS) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'AVATAR_AUDIO_TOO_LONG',
+      error: `Audio is ${Math.ceil(measuredAudioSeconds)} seconds long. The maximum is ${INFINITETALK_FAST_MAX_AUDIO_SECONDS / 60} minutes.`
+    };
+  }
+
   const audioSha256 = crypto.createHash('sha256').update(audioBuffer).digest('hex');
 
   // 3. Enforce Audio Rights Confirmation BEFORE saving audio to R2 or calling WaveSpeed
@@ -4782,6 +4848,12 @@ async function executeModeAQuoteWithWaveSpeed(params: {
       code: providerCode ? `WAVESPEED_QUOTE_${providerCode}` : wsQuote.code,
       error: wsQuote.message || 'Failed to calculate official WaveSpeed pricing quote.'
     };
+  }
+
+  // 6b. Fail-closed sanity guard: a zero/implausible provider quote must never become a free or mispriced generation
+  const quoteSanity = assessAvatarQuoteSanity({ price: wsQuote.price, discountedPrice: wsQuote.discountedPrice });
+  if (!quoteSanity.ok) {
+    return { ok: false, status: 502, code: quoteSanity.code, error: quoteSanity.message };
   }
 
   // 7. Convert USD discounted_price to INR/Credits via Central Pricing (+40% single markup, fresh FX)
@@ -5342,6 +5414,15 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         return res.status(errStatus).json({
           error: errMsg,
           code: errCode,
+          zeroCreditsDeducted: true
+        });
+      }
+      const reQuoteSanity = assessAvatarQuoteSanity({ price: reQuote.price, discountedPrice: reQuote.discountedPrice });
+      if (!reQuoteSanity.ok) {
+        await releasePreSubmitLockIfNeeded(502, reQuoteSanity.code, reQuoteSanity.message);
+        return res.status(502).json({
+          error: reQuoteSanity.message,
+          code: reQuoteSanity.code,
           zeroCreditsDeducted: true
         });
       }

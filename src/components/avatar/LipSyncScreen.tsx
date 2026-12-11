@@ -20,7 +20,8 @@ import { AiAvatarProfile, AiAvatarDemoResult, AiAvatarQuoteResponse } from '../.
 import { useApp } from '../../context/AppContext';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 import { AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
-import modeAArt from '../../assets/images/avatar_modea_art.webp';
+// Served from /public so this module stays importable by Node-side audit scripts (no asset import).
+const MODE_A_ART_URL = '/avatar/avatar_modea_art.webp';
 import {
   AvatarPageHeader,
   AvatarScreenShell,
@@ -55,6 +56,27 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+export function shouldPreserveAvatarIdempotencyKey(res: {
+  status?: number;
+  code?: string;
+  refunded?: boolean;
+  refundStatus?: string;
+}): boolean {
+  if (!res.status) return true;
+  if (
+    res.code === 'IDEMPOTENCY_IN_PROGRESS' ||
+    res.code === 'PREVIOUS_ATTEMPT_REFUND_PENDING' ||
+    res.code === 'AUTHORITATIVE_DB_UNAVAILABLE' ||
+    res.code === 'IDEMPOTENCY_LEASE_PREEMPTED'
+  ) {
+    return true;
+  }
+  if (res.status >= 500 && res.status !== 501 && !res.refunded && res.refundStatus !== 'refunded') {
+    return true;
+  }
+  return false;
+}
+
 interface LipSyncScreenProps {
   avatars: AiAvatarProfile[];
   walletBalance: number;
@@ -80,18 +102,22 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   onCreateNewAvatar,
   onPreviewResult
 }) => {
-  const { getAiAvatarQuote, startAiAvatarLipSync } = useApp();
+  const { getAiAvatarQuote, startAiAvatarLipSync, setInsufficientCreditsModal } = useApp();
+  const atProfileLimit = avatars.length >= 5;
 
   const [selectedAvatarId, setSelectedAvatarId] = useState<string>(avatars[0]?.id || '');
   const [audioName, setAudioName] = useState<string>('');
   const [audioPreviewUrl, setAudioPreviewUrl] = useState<string>('');
   const [audioBase64, setAudioBase64] = useState<string>('');
+  const [audioRightsAccepted, setAudioRightsAccepted] = useState<boolean>(false);
   const [jobSessionId, setJobSessionId] = useState<string>(() => createJobSessionId());
   const [visualDirection, setVisualDirection] = useState<string>('');
 
   const [quote, setQuote] = useState<AiAvatarQuoteResponse | null>(null);
+  const [quoteExpiredNow, setQuoteExpiredNow] = useState<number>(() => Date.now());
   const [isQuoting, setIsQuoting] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isBusy = isSubmitting || isQuoting;
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
   const [priceIncreasePrompt, setPriceIncreasePrompt] = useState<{
     previousCredits: number;
@@ -99,11 +125,14 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     quote?: AiAvatarQuoteResponse;
   } | null>(null);
 
-  const [audioRightsConfirmed, setAudioRightsConfirmed] = useState(false);
   const [directionOpen, setDirectionOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const audioBlobUrlRef = useRef<string | null>(null);
+  const quoteInFlightRef = useRef<boolean>(false);
+  const submitInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (avatars.length > 0 && !avatars.some((a) => a.id === selectedAvatarId)) {
@@ -111,25 +140,70 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     }
   }, [avatars, selectedAvatarId]);
 
+  useEffect(() => {
+    return () => {
+      if (audioBlobUrlRef.current) {
+        URL.revokeObjectURL(audioBlobUrlRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!quote?.expiresAt) return;
+    const expiryMs = Date.parse(quote.expiresAt);
+    if (!Number.isFinite(expiryMs)) return;
+    const remainingMs = expiryMs - Date.now();
+    if (remainingMs <= 0) {
+      setQuoteExpiredNow(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => setQuoteExpiredNow(Date.now()), remainingMs + 50);
+    return () => clearTimeout(timer);
+  }, [quote?.expiresAt]);
+
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
+  const quoteExpiryMs = quote?.expiresAt ? Date.parse(quote.expiresAt) : NaN;
+  const isQuoteExpired = Boolean(quote && Number.isFinite(quoteExpiryMs) && quoteExpiredNow >= quoteExpiryMs);
+
+  const requiredCreditsForAction = priceIncreasePrompt
+    ? priceIncreasePrompt.newRequiredCredits
+    : quote?.creditsRequired;
+  const hasInsufficientCredits =
+    !isDemoMode &&
+    typeof requiredCreditsForAction === 'number' &&
+    walletBalance < requiredCreditsForAction;
 
   const handleAudioSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
+
     setFormError(null);
     setPriceIncreasePrompt(null);
     setIdempotencyKey(null);
+    setAudioRightsAccepted(false);
+
     if (file.size > MAX_AUDIO_BYTES) {
       setFormError('Audio file must be 20 MB or smaller (MP3, WAV, M4A, AAC, OGG).');
       return;
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      if (!dataUrl.startsWith('data:audio/')) {
+        setFormError('Please select a valid audio track (MP3, WAV, M4A, AAC, or OGG).');
+        return;
+      }
+      if (audioBlobUrlRef.current) {
+        URL.revokeObjectURL(audioBlobUrlRef.current);
+      }
+      const localUrl = URL.createObjectURL(file);
+      audioBlobUrlRef.current = localUrl;
+
       setAudioName(file.name);
-      setAudioPreviewUrl(URL.createObjectURL(file));
+      setAudioPreviewUrl(localUrl);
       setAudioBase64(dataUrl);
       setQuote(null);
-      setAudioRightsConfirmed(false);
       setJobSessionId(createJobSessionId());
     } catch {
       setFormError('Could not read the selected audio track.');
@@ -149,12 +223,13 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       setFormError('Please upload a song or audio clip to preview live pricing.');
       return;
     }
-    if (!isDemoMode && !audioRightsConfirmed) {
-      setFormError('Please confirm you own this audio or have permission to use it.');
+    if (!audioRightsAccepted) {
+      setFormError('Please check the Audio Rights Confirmation box before requesting a live price quote.');
       return;
     }
-    if (isQuoting || isSubmitting) return;
+    if (quoteInFlightRef.current || submitInFlightRef.current || isQuoting || isSubmitting) return;
 
+    quoteInFlightRef.current = true;
     setFormError(null);
     setPriceIncreasePrompt(null);
     setIsQuoting(true);
@@ -166,26 +241,34 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         ...(quote?.audioFileId
           ? { audioFileId: quote.audioFileId }
           : { audioBase64, audioFileName: audioName || 'track.mp3' }),
-        audioRightsAcknowledged: true,
+        audioRightsAcknowledged: audioRightsAccepted,
         visualDirection: visualDirection.trim() || undefined
       });
       if (!res.ok || !res.quote) {
-        setFormError(res.error || 'Unable to get the price right now. Please try again.');
+        setFormError(res.error || 'Unable to fetch official WaveSpeed pricing quote.');
         return;
       }
       setQuote(res.quote);
+      setQuoteExpiredNow(Date.now());
     } finally {
+      quoteInFlightRef.current = false;
       setIsQuoting(false);
     }
   };
 
   const submitGeneration = async (confirmedOverrideCredits?: number) => {
+    if (submitInFlightRef.current || isSubmitting) return;
+
     if (!selectedAvatar) {
       setFormError('Please select or create an Avatar Profile first.');
       return;
     }
     if (!audioPreviewUrl) {
       setFormError('Please upload a song or audio clip to lip-sync.');
+      return;
+    }
+    if (!audioRightsAccepted) {
+      setFormError('Please confirm audio rights ownership/permission before generating.');
       return;
     }
 
@@ -217,35 +300,48 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     }
 
     if (isGateOff || !isModeAReady) {
-      setFormError('Lip-Sync video creation is not available right now.');
+      setFormError('AI Avatar Mode A is currently unavailable on the server.');
       return;
     }
 
-    if (!isDemoMode && !audioRightsConfirmed) {
-      setFormError('Please confirm you own this audio or have permission to use it.');
+    if (confirmedOverrideCredits === undefined) {
+      if (!quote) {
+        setFormError('Please tap Preview Price first to view and confirm the live credit cost.');
+        return;
+      }
+      if (isQuoteExpired) {
+        setFormError('Your live price quote expired. Please tap Refresh Price before generating.');
+        return;
+      }
+    }
+
+    const expectedCredits = confirmedOverrideCredits ?? quote?.creditsRequired ?? 0;
+    if (walletBalance < expectedCredits) {
+      setFormError(
+        `Insufficient credits. Need ${expectedCredits} Credits, available balance is ${walletBalance} Credits.`
+      );
       return;
     }
 
-    if (isSubmitting) return;
+    const activeIdemKey = idempotencyKey || `av_sync_${jobSessionId}_${Date.now()}`;
+    if (!idempotencyKey) {
+      setIdempotencyKey(activeIdemKey);
+    }
 
-    const activeIdemKey =
-      confirmedOverrideCredits !== undefined
-        ? `av_sync_${jobSessionId}_${Date.now()}`
-        : idempotencyKey || `av_sync_${jobSessionId}_${Date.now()}`;
-    setIdempotencyKey(activeIdemKey);
-
+    submitInFlightRef.current = true;
     setFormError(null);
     setIsSubmitting(true);
 
     try {
+      const activeQuote = priceIncreasePrompt?.quote || quote;
       const res = await startAiAvatarLipSync({
         profileId: selectedAvatar.id,
         jobSessionId,
-        ...(quote?.quoteId ? { quoteId: quote.quoteId } : {}),
-        ...(quote?.audioFileId
-          ? { audioFileId: quote.audioFileId }
+        ...(activeQuote?.quoteId ? { quoteId: activeQuote.quoteId } : {}),
+        ...(activeQuote?.audioFileId
+          ? { audioFileId: activeQuote.audioFileId }
           : { audioBase64, audioFileName: audioName || 'track.mp3' }),
-        audioRightsAcknowledged: true,
+        audioRightsAcknowledged: audioRightsAccepted,
         visualDirection: visualDirection.trim() || undefined,
         confirmedCreditCost: confirmedOverrideCredits ?? quote?.creditsRequired,
         idempotencyKey: activeIdemKey
@@ -255,17 +351,29 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         if (res.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' && res.priceIncrease) {
           if (res.priceIncrease.quote) {
             setQuote(res.priceIncrease.quote);
+            setQuoteExpiredNow(Date.now());
           }
           setPriceIncreasePrompt({
             previousCredits: res.priceIncrease.previousCredits,
             newRequiredCredits: res.priceIncrease.newRequiredCredits,
             quote: res.priceIncrease.quote
           });
-          setIdempotencyKey(null);
           return;
         }
-        setIdempotencyKey(null);
-        setFormError(res.error || 'Could not start Lip-Sync video generation.');
+
+        const preserveKey = shouldPreserveAvatarIdempotencyKey(res);
+        if (!preserveKey) {
+          setIdempotencyKey(null);
+        }
+
+        const baseMsg = res.error || 'Could not start Lip-Sync video generation.';
+        if (res.refunded || res.refundStatus === 'refunded') {
+          setFormError(`${baseMsg} Credits have been automatically refunded to your wallet.`);
+        } else if (res.code === 'PREVIOUS_ATTEMPT_REFUND_PENDING') {
+          setFormError(`${baseMsg} Your previous attempt refund is still finalizing.`);
+        } else {
+          setFormError(baseMsg);
+        }
         return;
       }
 
@@ -294,14 +402,31 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         });
       }
     } finally {
+      submitInFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
 
-  const generateDisabled =
-    isSubmitting || isQuoting || !selectedAvatar || !audioPreviewUrl || (!isDemoMode && (isGateOff || !isModeAReady));
-  const previewDisabled =
-    isQuoting || isSubmitting || !audioPreviewUrl || !selectedAvatar || isGateOff || !isModeAReady;
+  const canPreviewLivePrice =
+    Boolean(audioPreviewUrl && selectedAvatar && audioRightsAccepted) &&
+    !isQuoting &&
+    !isSubmitting &&
+    !isGateOff &&
+    isModeAReady;
+
+  const canSubmitLiveGeneration =
+    !isSubmitting &&
+    !isQuoting &&
+    Boolean(selectedAvatar && audioPreviewUrl && audioRightsAccepted) &&
+    !isGateOff &&
+    isModeAReady &&
+    Boolean(quote) &&
+    !isQuoteExpired &&
+    !hasInsufficientCredits;
+
+  const generateDisabled = isDemoMode
+    ? isSubmitting || isQuoting || !selectedAvatar || !audioPreviewUrl || !audioRightsAccepted
+    : !canSubmitLiveGeneration;
 
   return (
     <AvatarScreenShell>
@@ -336,6 +461,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
                   key={avatar.id}
                   type="button"
                   aria-pressed={isSelected}
+                  disabled={isBusy}
                   onClick={() => {
                     setSelectedAvatarId(avatar.id);
                     setQuote(null);
@@ -355,10 +481,11 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
           </div>
           <button
             type="button"
+            disabled={isBusy || atProfileLimit}
             onClick={onCreateNewAvatar}
-            className={`mt-1 min-h-11 cursor-pointer rounded-xl px-2 text-xs font-bold text-[#f5d77f] hover:bg-white/10 ${FOCUS}`}
+            className={`mt-1 min-h-11 cursor-pointer rounded-xl px-2 text-xs font-bold text-[#f5d77f] hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`}
           >
-            + New Avatar
+            {atProfileLimit ? '5 / 5 Profiles Saved' : '+ New Avatar'}
           </button>
         </div>
       )}
@@ -374,7 +501,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       <div className={FRAME}>
         <div className={`${INNER} px-3 pb-3 pt-2 text-center`}>
           <span className="relative mx-auto block aspect-[246/111] w-[88%] overflow-hidden rounded-xl">
-            <img src={modeAArt} alt="" className="absolute inset-0 h-full w-full object-cover" />
+            <img src={MODE_A_ART_URL} alt="" className="absolute inset-0 h-full w-full object-cover" />
           </span>
           <p className="mt-1 text-xl font-extrabold text-white">Add Your Audio</p>
           {audioPreviewUrl ? (
@@ -389,7 +516,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       </div>
 
       <div className="mt-3 grid grid-cols-3 gap-2.5">
-        <button type="button" onClick={() => audioInputRef.current?.click()} className={`${FRAME} block cursor-pointer ${FOCUS}`}>
+        <button type="button" disabled={isBusy} onClick={() => audioInputRef.current?.click()} className={`${FRAME} block cursor-pointer disabled:opacity-60 ${FOCUS}`}>
           <span className={`${INNER} flex min-h-[88px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
             <Upload className="h-6 w-6 text-fuchsia-300" aria-hidden="true" />
             <span className="text-[13.5px] font-bold leading-tight text-white">{audioPreviewUrl ? 'Change Audio' : 'Upload Audio'}</span>
@@ -413,17 +540,19 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <Info className="mt-0.5 h-5 w-5 shrink-0 text-white/80" aria-hidden="true" />
         Use any permitted audio: song, rap, reel soundtrack or dialogue. MP3, WAV or M4A, up to 20 MB.
       </p>
-      {!isDemoMode && (
-        <PermissionRow
-          checked={audioRightsConfirmed}
-          onChange={(v) => {
-            setAudioRightsConfirmed(v);
-            setFormError(null);
-          }}
-        >
+      <PermissionRow
+        disabled={isBusy}
+        checked={audioRightsAccepted}
+        onChange={(v) => {
+          setAudioRightsAccepted(v);
+          setFormError(null);
+        }}
+      >
+        <span>
+          <strong className="block text-[13px] text-white">Audio Rights Confirmation (Required)</strong>
           I own this audio or have permission to use it.
-        </PermissionRow>
-      )}
+        </span>
+      </PermissionRow>
 
       {/* Visual direction (optional) */}
       <button
@@ -444,6 +573,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
           aria-label="Visual direction"
           rows={2}
           maxLength={400}
+          disabled={isBusy}
           value={visualDirection}
           onChange={(e) => {
             setVisualDirection(e.target.value);
@@ -459,12 +589,37 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <InfoChip
           icon={<Layers className="h-5 w-5" aria-hidden="true" />}
           label="Required Credits"
-          sub={quote ? `${quote.creditsRequired} Credits` : '(Live Quote)'}
+          sub={quote ? (isQuoteExpired ? `${quote.creditsRequired} Credits (expired)` : `${quote.creditsRequired} Credits`) : '(Live Quote)'}
         />
         <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
       </div>
 
-      {priceIncreasePrompt && (
+      {hasInsufficientCredits && (
+        <div role="alert" className="mt-3 flex flex-col gap-2 rounded-xl border border-rose-500/45 bg-rose-950/50 p-3 text-xs text-rose-200">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <span>
+              Not enough credits: this video needs <strong>{requiredCreditsForAction} Credits</strong> and you have{' '}
+              <strong>{walletBalance} Credits</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setInsufficientCreditsModal({
+                open: true,
+                requiredCredits: Number(requiredCreditsForAction || 0),
+                availableCredits: walletBalance
+              })
+            }
+            className={`min-h-11 cursor-pointer rounded-xl bg-amber-400 px-3 py-1.5 font-bold text-black hover:bg-amber-300 ${FOCUS}`}
+          >
+            Add Credits
+          </button>
+        </div>
+      )}
+
+      {priceIncreasePrompt ? (
         <div role="alert" className="mt-3 space-y-2.5 rounded-xl border border-amber-400/50 bg-amber-950/50 p-3.5 text-xs">
           <div className="flex items-start gap-2 text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
@@ -473,24 +628,38 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
               <strong>{priceIncreasePrompt.newRequiredCredits} Credits</strong>. No credits were deducted.
             </span>
           </div>
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={() => submitGeneration(priceIncreasePrompt.newRequiredCredits)}
-            className={`min-h-11 w-full cursor-pointer rounded-xl bg-amber-400 px-4 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50 ${FOCUS}`}
-          >
-            Confirm New Price ({priceIncreasePrompt.newRequiredCredits} Credits) &amp; Generate
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={isSubmitting || hasInsufficientCredits || !audioRightsAccepted}
+              onClick={() => submitGeneration(priceIncreasePrompt.newRequiredCredits)}
+              className={`min-h-11 w-full cursor-pointer rounded-xl bg-amber-400 px-4 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50 ${FOCUS}`}
+            >
+              {isSubmitting ? 'Starting…' : `Confirm Updated Price (${priceIncreasePrompt.newRequiredCredits} Credits) & Generate`}
+            </button>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => setPriceIncreasePrompt(null)}
+              className={`min-h-11 w-full cursor-pointer rounded-xl bg-white/10 px-4 py-2 font-bold text-stone-200 hover:bg-white/15 disabled:opacity-50 ${FOCUS}`}
+            >
+              Cancel
+            </button>
+          </div>
         </div>
+      ) : (
+        <>
+      {quote?.audioRightsAuditRef && (
+        <p className="mt-2 truncate text-center font-mono text-[11px] text-stone-400">Rights Audit Ref: {quote.audioRightsAuditRef}</p>
       )}
 
       {!isDemoMode && (
         <button
           type="button"
-          disabled={previewDisabled}
+          disabled={!canPreviewLivePrice}
           onClick={handlePreviewPrice}
           className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-lg disabled:cursor-not-allowed ${
-            previewDisabled ? PURPLE_OFF : PURPLE_CTA
+            canPreviewLivePrice ? PURPLE_CTA : PURPLE_OFF
           } ${FOCUS}`}
         >
           {isQuoting ? <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
@@ -499,33 +668,49 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         </button>
       )}
 
-      <button
-        type="button"
-        disabled={generateDisabled}
-        onClick={() => submitGeneration()}
-        className={`mt-3 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-full px-4 text-lg active:scale-[0.98] disabled:cursor-not-allowed ${
-          generateDisabled ? GOLD_OFF : GOLD_CTA
-        } ${FOCUS}`}
-      >
-        {isSubmitting ? (
-          <>
-            <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
-            <span>Starting…</span>
-          </>
-        ) : !isDemoMode && (isGateOff || !isModeAReady) ? (
-          <>
-            <Lock className="h-5 w-5" aria-hidden="true" />
-            <span>Not Available Right Now</span>
-          </>
-        ) : (
-          <>
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
-              <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
-            </span>
-            <span>{isDemoMode ? 'Preview Result' : 'Generate Video'}</span>
-          </>
-        )}
-      </button>
+        <button
+          type="button"
+          disabled={generateDisabled}
+          onClick={() => submitGeneration()}
+          className={`mt-3 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-full px-4 text-lg leading-tight active:scale-[0.98] disabled:cursor-not-allowed ${
+            generateDisabled ? GOLD_OFF : GOLD_CTA
+          } ${FOCUS}`}
+        >
+          {isSubmitting ? (
+            <>
+              <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+              <span>Starting…</span>
+            </>
+          ) : isDemoMode ? (
+            <span>Preview Result</span>
+          ) : isGateOff || !isModeAReady ? (
+            <>
+              <Lock className="h-5 w-5" aria-hidden="true" />
+              <span>Not Available Right Now</span>
+            </>
+          ) : !quote ? (
+            <span>Preview Price Required First</span>
+          ) : isQuoteExpired ? (
+            <>
+              <RefreshCw className="h-5 w-5" aria-hidden="true" />
+              <span>Refresh Expired Quote Above</span>
+            </>
+          ) : hasInsufficientCredits ? (
+            <>
+              <Lock className="h-5 w-5" aria-hidden="true" />
+              <span>Not Enough Credits</span>
+            </>
+          ) : (
+            <>
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
+                <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
+              </span>
+              <span>{`Generate Video (${quote.creditsRequired} Credits)`}</span>
+            </>
+          )}
+        </button>
+        </>
+      )}
 
       <button
         type="button"

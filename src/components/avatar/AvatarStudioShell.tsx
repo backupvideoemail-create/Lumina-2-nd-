@@ -40,7 +40,8 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     createAiAvatarProfile,
     updateAiAvatarProfile,
     deleteAiAvatarProfile,
-    setAuthModalOpen
+    setAuthModalOpen,
+    setActiveTab
   } = useApp();
 
   const [screen, setScreen] = useState<'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'result'>('home');
@@ -50,7 +51,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
 
   const isAuthenticated = Boolean(user);
   const isDemoMode = !isAuthenticated && avatarPreviewDemoMode;
-  const savedAvatars = isAuthenticated ? aiAvatarProfiles : demoAvatars;
+  const savedAvatars = isAuthenticated ? aiAvatarProfiles : isDemoMode ? demoAvatars : [];
 
   const canPreviewWhenOff = Boolean((isAdmin && serverAdminVerified) || import.meta.env.DEV || avatarPreviewDemoMode);
   const isGateOff = !aiAvatarGate.enabled;
@@ -138,6 +139,10 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         onBack={() => setScreen('home')}
         onTryLipSync={() => setScreen('lip_sync')}
         onCreateNewAvatar={() => {
+          if (!isAuthenticated && !isDemoMode) {
+            setAuthModalOpen(true);
+            return;
+          }
           setEditingProfile(null);
           setScreen('create_avatar');
         }}
@@ -161,6 +166,10 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         onRequireAuth={() => setAuthModalOpen(true)}
         onBack={() => setScreen('home')}
         onCreateNewAvatar={() => {
+          if (!isAuthenticated && !isDemoMode) {
+            setAuthModalOpen(true);
+            return;
+          }
           setEditingProfile(null);
           setScreen('create_avatar');
         }}
@@ -177,6 +186,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       <AvatarResultScreen
         result={activeResult}
         onBack={() => setScreen(activeResult.mode === 'lip_sync' ? 'lip_sync' : 'speak_script')}
+        onOpenCreations={() => setActiveTab('creations')}
       />
     );
   }
@@ -202,10 +212,17 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         setScreen('create_avatar');
       }}
       onEditAvatar={(profile) => {
+        if (!isAuthenticated && !isDemoMode) {
+          setAuthModalOpen(true);
+          return;
+        }
         setEditingProfile(profile);
         setScreen('create_avatar');
       }}
       onDeleteAvatar={async (profileId) => {
+        if (editingProfile?.id === profileId) {
+          setEditingProfile(null);
+        }
         if (isDemoMode || !isAuthenticated) {
           setDemoAvatars((prev) => prev.filter((p) => p.id !== profileId));
           return { ok: true };

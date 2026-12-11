@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Camera,
   ChevronRight,
@@ -105,6 +105,16 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
 
   const photoInputRef = useRef<HTMLInputElement>(null);
   const voiceInputRef = useRef<HTMLInputElement>(null);
+  const blobUrlsRef = useRef<{ photo?: string; voice?: string }>({});
+  const submitInFlightRef = useRef(false);
+  const atCreateLimit = !isEditing && activeCount >= maxProfiles;
+
+  useEffect(() => {
+    return () => {
+      if (blobUrlsRef.current.photo) URL.revokeObjectURL(blobUrlsRef.current.photo);
+      if (blobUrlsRef.current.voice) URL.revokeObjectURL(blobUrlsRef.current.voice);
+    };
+  }, []);
 
   const needsPhotoConsent = !isEditing || photoReplaced;
   const hasVoiceAttached = Boolean(voiceSamplePreviewUrl && !voiceRemoved);
@@ -112,10 +122,16 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
 
   const hasPhoto = Boolean(photoPreviewUrl || newPhotoBase64);
   const canSave =
-    Boolean(name.trim()) && hasPhoto && (!needsPhotoConsent || photoConsentAccepted) && (!needsVoiceConsent || voiceConsentAccepted);
+    !atCreateLimit &&
+    Boolean(name.trim()) &&
+    hasPhoto &&
+    (!needsPhotoConsent || photoConsentAccepted) &&
+    (!needsVoiceConsent || voiceConsentAccepted);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setFormError(null);
     if (file.size > MAX_PHOTO_BYTES) {
@@ -124,7 +140,15 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      if (!dataUrl.startsWith('data:image/')) {
+        setFormError('Please select a valid JPG, PNG, or WebP portrait image.');
+        return;
+      }
+      if (blobUrlsRef.current.photo) {
+        URL.revokeObjectURL(blobUrlsRef.current.photo);
+      }
       const localUrl = URL.createObjectURL(file);
+      blobUrlsRef.current.photo = localUrl;
       setPhotoPreviewUrl(localUrl);
       setNewPhotoBase64(dataUrl);
       setPhotoReplaced(true);
@@ -135,7 +159,9 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   const handleVoiceSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setFormError(null);
     if (file.size > MAX_AUDIO_BYTES) {
@@ -144,7 +170,15 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      if (!dataUrl.startsWith('data:audio/')) {
+        setFormError('Please select a valid MP3, WAV, M4A, AAC, or OGG voice sample.');
+        return;
+      }
+      if (blobUrlsRef.current.voice) {
+        URL.revokeObjectURL(blobUrlsRef.current.voice);
+      }
       const localUrl = URL.createObjectURL(file);
+      blobUrlsRef.current.voice = localUrl;
       setVoiceSampleName(file.name);
       setVoiceSamplePreviewUrl(localUrl);
       setNewVoiceBase64(dataUrl);
@@ -157,6 +191,10 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   const handleRemoveVoice = () => {
+    if (blobUrlsRef.current.voice) {
+      URL.revokeObjectURL(blobUrlsRef.current.voice);
+      blobUrlsRef.current.voice = undefined;
+    }
     setVoiceSampleName('');
     setVoiceSamplePreviewUrl('');
     setNewVoiceBase64('');
@@ -167,13 +205,13 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   };
 
   const validateAndSave = async (goToLipSync: boolean) => {
-    if (isSaving) return;
+    if (isSaving || submitInFlightRef.current) return;
     const cleanName = name.trim();
     if (!cleanName) {
       setFormError('Please enter a name for your Avatar Profile.');
       return;
     }
-    if (!isEditing && activeCount >= maxProfiles) {
+    if (atCreateLimit) {
       setFormError(`Maximum ${maxProfiles} active Avatar Profiles allowed. Please delete one first.`);
       return;
     }
@@ -212,6 +250,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
       return;
     }
 
+    submitInFlightRef.current = true;
     setIsSaving(true);
     try {
       if (isEditing && existingProfile) {
@@ -232,7 +271,6 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
         });
         if (!res.ok) {
           setFormError(res.error || 'Could not update Avatar Profile.');
-          setIsSaving(false);
           return;
         }
         onSaved(goToLipSync);
@@ -251,12 +289,12 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
         });
         if (!res.ok) {
           setFormError(res.error || 'Could not save Avatar Profile.');
-          setIsSaving(false);
           return;
         }
         onSaved(goToLipSync);
       }
     } finally {
+      submitInFlightRef.current = false;
       setIsSaving(false);
     }
   };
@@ -272,6 +310,13 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
           {hasPhoto ? 'Step 2 of 2 · Review & Save' : 'Step 1 of 2 · Add Your Photo'}
         </span>
       </div>
+
+      {atCreateLimit && (
+        <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-amber-400/45 bg-amber-950/50 p-3.5 text-xs text-amber-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+          <span>Maximum {maxProfiles} Avatar Profiles reached. Delete one before creating a new one.</span>
+        </div>
+      )}
 
       {formError && (
         <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-rose-500/45 bg-rose-950/60 p-3.5 text-xs text-rose-200">
@@ -463,7 +508,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
 
       <button
         type="button"
-        disabled={isSaving}
+        disabled={isSaving || atCreateLimit}
         aria-disabled={!canSave}
         onClick={() => validateAndSave(false)}
         className={`mt-2 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-lg disabled:opacity-60 ${
@@ -478,6 +523,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
           ? 'Preview mode — not uploaded to your account.'
           : `Saved privately to your account. Up to ${maxProfiles} profiles (${Math.min(activeCount, maxProfiles)} used).`}
       </p>
+      <p className="mt-1 text-center text-[11px] text-stone-500">A saved profile is not a provider-trained Digital Twin.</p>
     </AvatarScreenShell>
   );
 };

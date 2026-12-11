@@ -68,6 +68,7 @@ export const AuthorizedAvatarAudio: React.FC<{
 
   return (
     <audio
+      key={resolvedUrl}
       controls
       src={resolvedUrl}
       onError={() => {
