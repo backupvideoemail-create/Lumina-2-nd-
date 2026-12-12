@@ -45,8 +45,18 @@ jobs:
       - name: AI Avatar Client & Creations Verification (isolated mocks, no live provider)
         run: npm run test:avatar-client
 
-      - name: Firestore Security Rules Verification
-        run: npm run test:rules
+      - name: Set up JDK 21 for Firebase Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Firestore Security Rules & Genuine Emulator Verification
+        run: |
+          set -euo pipefail
+          PROJECT_ID=$(node -e "const c = require('./firebase-applet-config.json'); process.stdout.write(String(c.projectId || 'ai-prime-studio'));")
+          node -e "const fs = require('fs'); fs.writeFileSync('/tmp/firebase-emulator-rules.json', JSON.stringify({ firestore: { rules: process.cwd() + '/firestore.rules' }, emulators: { firestore: { host: '127.0.0.1', port: 8080 } } }, null, 2));"
+          npx --yes firebase-tools@15.38.1 --config /tmp/firebase-emulator-rules.json --project "$PROJECT_ID" emulators:exec --only firestore "REQUIRE_FIRESTORE_EMULATOR=true npm run test:rules"
 
       - name: Account Deletion Cascade Verification (isolated mocks, no live DB/R2)
         run: npm run test:deletion
