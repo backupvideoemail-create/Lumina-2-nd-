@@ -10,7 +10,15 @@
         "email": { "type": "string", "maxLength": 200 },
         "phone": { "type": "string", "maxLength": 30 },
         "avatar": { "type": "string", "maxLength": 1000 },
-        "role": { "type": "string", "enum": ["creator", "admin"] },
+        "role": { "type": "string", "enum": ["user", "creator", "vip", "admin"] },
+        "likenessPermission": {
+          "type": "object",
+          "properties": {
+            "version": { "type": "string", "maxLength": 40 },
+            "acceptedAt": { "type": "string", "maxLength": 50 }
+          }
+        },
+        "deletionPending": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 50 }
       },
       "required": ["id", "createdAt"]
@@ -72,7 +80,8 @@
         "templateId": { "type": "string", "maxLength": 128 },
         "templateTitle": { "type": "string", "maxLength": 200 },
         "templateType": { "type": "string", "enum": ["photo", "video"] },
-        "status": { "type": "string", "enum": ["queued", "processing", "completed", "failed"] },
+        "status": { "type": "string", "enum": ["preparing", "uploading", "queued", "processing", "submission_unknown", "finalizing", "completed", "failed"] },
+        "submissionState": { "type": "string", "enum": ["NONE", "RESERVED_NOT_DISPATCHED", "DISPATCHING", "SUBMITTED", "SUBMISSION_UNKNOWN", "RECONCILED_FAILED"] },
         "inputMediaUrl": { "type": "string", "maxLength": 2000 },
         "resultMediaUrl": { "type": "string", "maxLength": 2000 },
         "creditCost": { "type": "number" },
@@ -170,12 +179,75 @@
         "updatedAt": { "type": "string", "maxLength": 50 },
         "updatedBy": { "type": "string", "maxLength": 200 }
       }
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Authenticated safety/content report submitted via /api/reports",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "generationId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "accountDeleted": { "type": "boolean" },
+        "timestamp": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "generationId", "reason", "timestamp"]
+    },
+    "AvatarProfile": {
+      "title": "AvatarProfile",
+      "description": "Server-managed AI Avatar profile and media versioning",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "photoFileId": { "type": "string", "maxLength": 200 },
+        "photoMediaVersion": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "deleted"] },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "name", "createdAt"]
+    },
+    "AvatarConsentAudit": {
+      "title": "AvatarConsentAudit",
+      "description": "Immutable/anonymizable consent audit trail for AI Avatar likeness and voice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "profileId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "consentType": { "type": "string", "enum": ["photo_likeness", "voice_cloning"] },
+        "mediaFileId": { "type": "string", "maxLength": 200 },
+        "mediaVersion": { "type": "number" },
+        "policyVersion": { "type": "string", "maxLength": 50 },
+        "accepted": { "type": "boolean" },
+        "acceptedAt": { "type": "string", "maxLength": 50 },
+        "auditRef": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "superseded", "revoked", "anonymized_account_deleted"] }
+      },
+      "required": ["id", "userId", "consentType", "policyVersion", "accepted", "acceptedAt", "auditRef", "status"]
+    },
+    "AccountDeletionRecord": {
+      "title": "AccountDeletionRecord",
+      "description": "Durable resumable account deletion cascade and reconciliation state",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "subjectPseudonym": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["in_progress", "pending_reconciliation", "failed", "completed"] },
+        "requestedAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 },
+        "completedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["userId", "subjectPseudonym", "status", "requestedAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProfile",
-      "description": "User profiles"
+      "description": "User profiles (server-managed writes only)"
     },
     "/wallets/{userId}": {
       "schema": "CreditWallet",
@@ -191,7 +263,7 @@
     },
     "/generations/{generationId}": {
       "schema": "Generation",
-      "description": "AI generation job records"
+      "description": "AI generation job records (server-managed writes only)"
     },
     "/subscriptions/{userId}": {
       "schema": "UserSubscription",
@@ -208,6 +280,22 @@
     "/config/{configId}": {
       "schema": "AppConfig",
       "description": "App configuration docs (banners, faceswap_demo, faceswap_tutorial, faceswap_scenes, faceswap_categories)"
+    },
+    "/reports/{reportId}": {
+      "schema": "SafetyReport",
+      "description": "Content safety reports (server-managed writes only via /api/reports)"
+    },
+    "/avatar_profiles/{profileId}": {
+      "schema": "AvatarProfile",
+      "description": "Server-only AI Avatar user profiles"
+    },
+    "/avatar_consent_audits/{auditId}": {
+      "schema": "AvatarConsentAudit",
+      "description": "Server-only AI Avatar consent audit logs"
+    },
+    "/account_deletions/{userId}": {
+      "schema": "AccountDeletionRecord",
+      "description": "Server-only durable resumable account deletion cascade records"
     },
     "/customer_feedback/{feedbackId}": {
       "schema": "CustomerFeedback",

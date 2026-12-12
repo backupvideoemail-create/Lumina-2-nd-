@@ -21,6 +21,7 @@ import {
   ListObjectsV2Command
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { FieldPath } from 'firebase-admin/firestore';
 import { adminFirestoreDb } from '../db/database.ts';
 
 const PRIVATE_MEDIA_PREFIXES = [
@@ -201,7 +202,12 @@ export class MediaStorageService {
   };
 
   private s3Client: S3Client | null = null;
+  private firestoreOverride: any = null;
   private metadataIndex: Record<string, StoredMediaMetadata> = {};
+
+  private get effectiveFirestoreDb(): any {
+    return this.firestoreOverride || adminFirestoreDb;
+  }
 
   constructor() {
     this.ensureDirectory();
@@ -230,7 +236,8 @@ export class MediaStorageService {
 
   private async syncMetadataToFirestore(filename: string, metadata: StoredMediaMetadata): Promise<void> {
     const isProductionRuntime = process.env.NODE_ENV !== 'test' && !process.env.IS_ISOLATED_TEST;
-    if (!adminFirestoreDb) {
+    const fsDb = this.effectiveFirestoreDb;
+    if (!fsDb) {
       if (isProductionRuntime) {
         throw new Error('Authoritative Firestore database is not connected to record media metadata.');
       }
@@ -238,9 +245,9 @@ export class MediaStorageService {
     }
     try {
       const sanitizedMetadata = JSON.parse(JSON.stringify(metadata));
-      await adminFirestoreDb.collection('media_metadata').doc(filename).set(sanitizedMetadata, { merge: true });
+      await fsDb.collection('media_metadata').doc(filename).set(sanitizedMetadata, { merge: true });
       if (isProductionRuntime) {
-        const verifyDoc = await adminFirestoreDb.collection('media_metadata').doc(filename).get();
+        const verifyDoc = await fsDb.collection('media_metadata').doc(filename).get();
         if (!verifyDoc.exists) {
           throw new Error(`Media metadata verification failed: document 'media_metadata/${filename}' not found after write.`);
         }
@@ -258,9 +265,10 @@ export class MediaStorageService {
     if (this.metadataIndex[safeName]) {
       return this.metadataIndex[safeName];
     }
-    if (adminFirestoreDb) {
+    const fsDb = this.effectiveFirestoreDb;
+    if (fsDb) {
       try {
-        const doc = await adminFirestoreDb.collection('media_metadata').doc(safeName).get();
+        const doc = await fsDb.collection('media_metadata').doc(safeName).get();
         if (doc.exists) {
           const meta = doc.data() as StoredMediaMetadata;
           this.metadataIndex[safeName] = meta;
@@ -286,10 +294,38 @@ export class MediaStorageService {
     const updated: StoredMediaMetadata = { ...existing, ...patch, fileId: safeName };
     this.metadataIndex[safeName] = updated;
     this.saveIndex();
-    if (adminFirestoreDb) {
-      await adminFirestoreDb.collection('media_metadata').doc(safeName).set(updated);
+    const fsDb = this.effectiveFirestoreDb;
+    if (fsDb) {
+      await fsDb.collection('media_metadata').doc(safeName).set(updated);
     }
     return updated;
+  }
+
+  /**
+   * Isolated-test helper to inject a simulated S3/R2 client (DeleteObject + HeadObject verification).
+   */
+  public setS3ClientForTest(client: S3Client | null, bucketName?: string): void {
+    if (process.env.IS_ISOLATED_TEST !== 'true' && process.env.NODE_ENV !== 'test') {
+      throw new Error('setS3ClientForTest is only allowed in isolated test environments.');
+    }
+    this.s3Client = client;
+    if (bucketName !== undefined) {
+      this.r2Config.bucketName = bucketName;
+    }
+  }
+
+  public setFirestoreOverrideForTest(fsDb: any): void {
+    if (process.env.IS_ISOLATED_TEST !== 'true' && process.env.NODE_ENV !== 'test') {
+      throw new Error('setFirestoreOverrideForTest is only allowed in isolated test environments.');
+    }
+    this.firestoreOverride = fsDb;
+  }
+
+  public clearMetadataIndexForTest(): void {
+    if (process.env.IS_ISOLATED_TEST !== 'true' && process.env.NODE_ENV !== 'test') {
+      throw new Error('clearMetadataIndexForTest is only allowed in isolated test environments.');
+    }
+    this.metadataIndex = {};
   }
 
   private initR2Client() {
@@ -1474,66 +1510,230 @@ export class MediaStorageService {
     };
   }
 
-  public async deleteMedia(fileName: string): Promise<boolean> {
+  private isR2NotFoundError(err: any): boolean {
+    const status = err?.$metadata?.httpStatusCode ?? err?.statusCode ?? err?.status;
+    const name = String(err?.name || err?.Code || err?.code || '').trim();
+    return status === 404 || name === 'NotFound' || name === 'NoSuchKey';
+  }
+
+  /**
+   * Fail-closed single-file deletion with real R2 HeadObject 404 verification and Firestore read-back.
+   * Metadata (`media_metadata/{fileId}` and RAM `metadataIndex`) is removed ONLY after the R2 object
+   * and local disk file are confirmed absent.
+   */
+  public async deleteMediaWithVerification(fileName: string): Promise<{
+    deleted: boolean;
+    r2Deleted: boolean;
+    localDeleted: boolean;
+    metadataDeleted: boolean;
+    error?: string;
+  }> {
     const safeName = path.basename(fileName);
     const meta = await this.getMetadata(safeName);
-    let deletedAny = false;
+    let r2Deleted = false;
+    let localDeleted = false;
+    let metadataDeleted = false;
 
     if (this.s3Client && this.r2Config.bucketName && meta?.r2Key) {
       try {
-        await this.s3Client.send(new DeleteObjectCommand({
-          Bucket: this.r2Config.bucketName,
-          Key: meta.r2Key
-        }));
-        deletedAny = true;
+        await this.s3Client.send(
+          new DeleteObjectCommand({
+            Bucket: this.r2Config.bucketName,
+            Key: meta.r2Key
+          })
+        );
       } catch (err: any) {
-        console.error('[MediaStorage] Failed to delete from R2:', err.message);
+        const msg = `R2 DeleteObject failed for ${safeName}: ${err?.message || err}`;
+        console.error('[MediaStorage]', msg);
+        return { deleted: false, r2Deleted: false, localDeleted: false, metadataDeleted: false, error: msg };
+      }
+
+      // Read-back absence verification via HeadObject
+      try {
+        await this.s3Client.send(
+          new HeadObjectCommand({
+            Bucket: this.r2Config.bucketName,
+            Key: meta.r2Key
+          })
+        );
+        // If HeadObject resolved without 404, object still exists -> fail closed!
+        const stillExistsMsg = `R2 HeadObject verification failed: object '${meta.r2Key}' still exists after delete.`;
+        console.error('[MediaStorage]', stillExistsMsg);
+        return { deleted: false, r2Deleted: false, localDeleted: false, metadataDeleted: false, error: stillExistsMsg };
+      } catch (headErr: any) {
+        if (!this.isR2NotFoundError(headErr)) {
+          const msg = `R2 HeadObject verification error for ${safeName}: ${headErr?.message || headErr}`;
+          console.error('[MediaStorage]', msg);
+          return { deleted: false, r2Deleted: false, localDeleted: false, metadataDeleted: false, error: msg };
+        }
+        r2Deleted = true;
       }
     }
 
     const fullPath = path.join(UPLOADS_DIR, safeName);
     if (fs.existsSync(fullPath)) {
-      fs.unlinkSync(fullPath);
-      deletedAny = true;
+      try {
+        fs.unlinkSync(fullPath);
+        if (fs.existsSync(fullPath)) {
+          return {
+            deleted: false,
+            r2Deleted,
+            localDeleted: false,
+            metadataDeleted: false,
+            error: `Local media file '${safeName}' still exists after unlink.`
+          };
+        }
+        localDeleted = true;
+      } catch (unlinkErr: any) {
+        return {
+          deleted: false,
+          r2Deleted,
+          localDeleted: false,
+          metadataDeleted: false,
+          error: `Local unlink failed for ${safeName}: ${unlinkErr?.message || unlinkErr}`
+        };
+      }
+    }
+
+    const fsDb = this.effectiveFirestoreDb;
+    if (fsDb) {
+      try {
+        await fsDb.collection('media_metadata').doc(safeName).delete();
+        const verifyDoc = await fsDb.collection('media_metadata').doc(safeName).get();
+        if (verifyDoc.exists) {
+          return {
+            deleted: false,
+            r2Deleted,
+            localDeleted,
+            metadataDeleted: false,
+            error: `Firestore media_metadata/${safeName} still exists after delete.`
+          };
+        }
+        metadataDeleted = true;
+      } catch (err: any) {
+        const msg = `Firestore media_metadata delete failed for ${safeName}: ${err?.message || err}`;
+        console.error('[MediaStorage]', msg);
+        return { deleted: false, r2Deleted, localDeleted, metadataDeleted: false, error: msg };
+      }
     }
 
     if (this.metadataIndex[safeName]) {
       delete this.metadataIndex[safeName];
       this.saveIndex();
-      deletedAny = true;
+      metadataDeleted = true;
     }
 
-    if (adminFirestoreDb) {
-      try {
-        await adminFirestoreDb.collection('media_metadata').doc(safeName).delete();
-      } catch (err: any) {
-        console.warn('[MediaStorage] Failed to delete Firestore media_metadata:', err?.message || err);
-      }
-    }
+    return {
+      deleted: r2Deleted || localDeleted || metadataDeleted || Boolean(meta),
+      r2Deleted,
+      localDeleted,
+      metadataDeleted
+    };
+  }
 
-    return deletedAny;
+  public async deleteMedia(fileName: string): Promise<boolean> {
+    const res = await this.deleteMediaWithVerification(fileName);
+    return res.deleted;
   }
 
   /**
-   * Deletes all private media assets belonging to a user (used during account deletion).
+   * Authoritative, paginated discovery and verified deletion of private user media.
+   * Queries Firestore `media_metadata` (`ownerUserId == userId`) in pages (covering cold-start where RAM `metadataIndex`
+   * is empty), merges with RAM `metadataIndex`, respects `skipFileIds` (e.g. unresolved/in-flight jobs),
+   * and fails closed per file if R2 or Firestore metadata deletion cannot be verified.
    */
-  public async deleteUserMedia(userId: string): Promise<number> {
-    if (!userId) return 0;
-    const userFiles = Object.values(this.metadataIndex).filter(
-      (m) => m.ownerUserId === userId
-    );
+  public async deleteUserMediaAuthoritative(
+    userId: string,
+    options?: { skipFileIds?: Set<string>; pageSize?: number }
+  ): Promise<{
+    discoveredCount: number;
+    deletedCount: number;
+    skippedFileIds: string[];
+    failedFiles: Array<{ fileId: string; reason: string }>;
+  }> {
+    if (!userId) {
+      return { discoveredCount: 0, deletedCount: 0, skippedFileIds: [], failedFiles: [] };
+    }
 
-    let deletedCount = 0;
-    for (const file of userFiles) {
-      try {
-        await this.deleteMedia(file.fileId);
-        deletedCount++;
-      } catch (err: any) {
-        console.warn(`[MediaStorage] Error deleting user file ${file.fileId}:`, err.message);
+    const skipSet = options?.skipFileIds || new Set<string>();
+    const pageSize = Math.max(10, Math.min(200, options?.pageSize ?? 100));
+    const discoveredIds = new Set<string>();
+
+    // 1. RAM metadataIndex discovery
+    for (const meta of Object.values(this.metadataIndex)) {
+      if (meta && meta.ownerUserId === userId && meta.fileId) {
+        discoveredIds.add(path.basename(meta.fileId));
       }
     }
 
-    return deletedCount;
+    // 2. Authoritative paginated Firestore discovery (covers cold-start/empty RAM)
+    const fsDb = this.effectiveFirestoreDb;
+    if (fsDb) {
+      let lastDocId: string | null = null;
+      while (true) {
+        let q = fsDb
+          .collection('media_metadata')
+          .where('ownerUserId', '==', userId)
+          .orderBy(FieldPath.documentId(), 'asc');
+        if (lastDocId !== null) {
+          q = q.startAfter(lastDocId);
+        }
+        const snap = await q.limit(pageSize).get();
+        if (!snap || snap.empty) break;
+
+        let batchCount = 0;
+        snap.forEach((doc: any) => {
+          batchCount++;
+          lastDocId = String(doc.id);
+          const data = doc.data() as StoredMediaMetadata | undefined;
+          const fileId = path.basename(String(data?.fileId || doc.id));
+          if (fileId) {
+            discoveredIds.add(fileId);
+            if (data) {
+              this.metadataIndex[fileId] = { ...data, fileId };
+            }
+          }
+        });
+        if (batchCount < pageSize) break;
+      }
+    }
+
+    const skippedFileIds: string[] = [];
+    const failedFiles: Array<{ fileId: string; reason: string }> = [];
+    let deletedCount = 0;
+
+    for (const fileId of discoveredIds) {
+      if (skipSet.has(fileId)) {
+        skippedFileIds.push(fileId);
+        continue;
+      }
+      const delRes = await this.deleteMediaWithVerification(fileId);
+      if (delRes.error) {
+        failedFiles.push({ fileId, reason: delRes.error });
+      } else {
+        deletedCount++;
+      }
+    }
+
+    return {
+      discoveredCount: discoveredIds.size,
+      deletedCount,
+      skippedFileIds,
+      failedFiles
+    };
+  }
+
+  /**
+   * Deletes all private media assets belonging to a user (throws on any unverified/failed delete).
+   */
+  public async deleteUserMedia(userId: string): Promise<number> {
+    const res = await this.deleteUserMediaAuthoritative(userId);
+    if (res.failedFiles.length > 0) {
+      throw new Error(
+        `Failed to wipe ${res.failedFiles.length} user media object(s): ${res.failedFiles.map((f) => `${f.fileId} (${f.reason})`).join('; ')}`
+      );
+    }
+    return res.deletedCount;
   }
 
   /**

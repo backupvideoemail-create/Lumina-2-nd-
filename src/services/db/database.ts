@@ -45,7 +45,11 @@ import type {
   AiAvatarIdempotencyLock,
   AiAvatarAttemptPhase,
   AiAvatarRefundIntentKind,
-  AiAvatarAdminRiskRefundAudit
+  AiAvatarAdminRiskRefundAudit,
+  AccountDeletionRecord,
+  AccountDeletionCascadeResult,
+  AccountDeletionStatus,
+  AiAvatarConsentStatus
 } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
@@ -1042,6 +1046,7 @@ export interface AuthIdentity {
   sessionTokens: string[];
   createdAt: string;
   lastLoginAt: string;
+  deletionPending?: boolean;
 }
 
 export interface GenerationJob {
@@ -1124,6 +1129,8 @@ export interface ProductionDatabaseSchema {
   avatarConsentAudits?: AiAvatarConsentRecord[];
   avatarAudioRights?: Record<string, AiAvatarAudioRightsConsent>;
   avatarIdempotencyLocks?: Record<string, AiAvatarIdempotencyLock>;
+  accountDeletions?: Record<string, AccountDeletionRecord>;
+  restrictedSubscriptions?: Record<string, any>;
 }
 
 export const TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
@@ -1688,6 +1695,8 @@ export class ProductionDatabase {
         avatarConsentAudits: [],
         avatarAudioRights: {},
         avatarIdempotencyLocks: {},
+        accountDeletions: {},
+        restrictedSubscriptions: {},
         generationGate: {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
@@ -1754,7 +1763,8 @@ export class ProductionDatabase {
         tutorialsMapDoc,
         avatarProfilesSnap,
         avatarConsentAuditsSnap,
-        avatarAudioRightsSnap
+        avatarAudioRightsSnap,
+        accountDeletionsSnap
       ] = await Promise.all([
         fsDb.collection('wallets').get(),
         fsDb.collection('users').get(),
@@ -1782,7 +1792,8 @@ export class ProductionDatabase {
         optionalGet(fsDb.collection('config').doc('tutorials_by_placement').get()),
         optionalGet(fsDb.collection('avatar_profiles').get()),
         optionalGet(fsDb.collection('avatar_consent_audits').get()),
-        optionalGet(fsDb.collection('avatar_audio_rights').get())
+        optionalGet(fsDb.collection('avatar_audio_rights').get()),
+        optionalGet(fsDb.collection('account_deletions').get())
       ]);
 
       // 1. Wallets
@@ -2034,6 +2045,14 @@ export class ProductionDatabase {
           if (d.id) rightsMap[d.id] = r;
         });
         this.db.avatarAudioRights = rightsMap;
+      }
+      if (accountDeletionsSnap && !accountDeletionsSnap.empty) {
+        const delMap: Record<string, AccountDeletionRecord> = { ...(this.db.accountDeletions || {}) };
+        accountDeletionsSnap.forEach((d: any) => {
+          const rec = d.data() as AccountDeletionRecord;
+          if (d.id && rec) delMap[d.id] = rec;
+        });
+        this.db.accountDeletions = delMap;
       }
 
       if (!isIsolatedTestEnv) {
@@ -2342,6 +2361,8 @@ export class ProductionDatabase {
       avatarConsentAudits: [],
       avatarAudioRights: {},
       avatarIdempotencyLocks: {},
+      accountDeletions: {},
+      restrictedSubscriptions: {},
       generationGate: {
         customerGenerationPaused: false,
         reason: 'Customer generation is active.',
@@ -2545,6 +2566,7 @@ export class ProductionDatabase {
 
     for (const [userId, identity] of Object.entries(this.db.authIdentities)) {
       if (identity.sessionTokens && identity.sessionTokens.includes(token)) {
+        if (this.isAccountDeletionBlockedLocal(userId)) return null;
         this.touchSessionTokenLru(identity, token, true);
         return ensureAdminRole(this.db.users[userId], identity);
       }
@@ -2554,6 +2576,7 @@ export class ProductionDatabase {
         const diskDb = JSON.parse(fs.readFileSync(this.dbFilePath, 'utf-8'));
         for (const [userId, identity] of Object.entries((diskDb.authIdentities || {}) as Record<string, AuthIdentity>)) {
           if (identity.sessionTokens && identity.sessionTokens.includes(token)) {
+            if (diskDb.users?.[userId]?.deletionPending || identity.deletionPending) return null;
             this.db.users[userId] = diskDb.users[userId];
             this.db.authIdentities[userId] = identity;
             this.touchSessionTokenLru(identity, token, true);
@@ -2604,6 +2627,9 @@ export class ProductionDatabase {
           const identity = docSnap.data() as AuthIdentity;
           const userId = docSnap.id;
           if (!identity.userId) identity.userId = userId;
+          if (identity.deletionPending || (await this.isAccountDeletionBlocked(userId))) {
+            return { user: null, transientError: false };
+          }
           this.touchSessionTokenLru(identity, token, true);
           this.db.authIdentities[userId] = identity;
 
@@ -2612,6 +2638,9 @@ export class ProductionDatabase {
             if (userDoc.exists) {
               this.db.users[userId] = userDoc.data() as UserProfile;
             }
+          }
+          if (this.db.users[userId]?.deletionPending) {
+            return { user: null, transientError: false };
           }
           return { user: ensureAdminRole(this.db.users[userId], identity), transientError: false };
         }
@@ -2649,6 +2678,10 @@ export class ProductionDatabase {
         await this.readyPromise;
         if (!this.getUserByFirebaseUid(params.firebaseUid)) {
           await this.getUserByFirebaseUidAsync(params.firebaseUid);
+        }
+        const existingByUid = this.getUserByFirebaseUid(params.firebaseUid);
+        if (existingByUid && (await this.isAccountDeletionBlocked(existingByUid.id))) {
+          throw new Error('ACCOUNT_DELETION_PENDING: This account is currently queued for permanent deletion.');
         }
 
         const result = this.getOrCreateUser({ ...params, skipBackgroundSync: true });
@@ -2707,6 +2740,9 @@ export class ProductionDatabase {
     skipBackgroundSync?: boolean;
   }): { user: UserProfile; token: string; isNewUser: boolean } {
     let existingUser = this.getUserByFirebaseUid(params.firebaseUid);
+    if (existingUser && this.isAccountDeletionBlockedLocal(existingUser.id)) {
+      throw new Error('ACCOUNT_DELETION_PENDING: This account is currently queued for permanent deletion.');
+    }
     const sessionToken = `session_${crypto.randomBytes(24).toString('hex')}`;
 
     const isAdminEmail = isAuthorizedAdminEmail(params.email) || isAuthorizedAdminEmail(existingUser?.email);
@@ -6201,39 +6237,834 @@ export class ProductionDatabase {
   }
 
   /* =========================================================================
-     ACCOUNT DELETION
+     ACCOUNT DELETION (RESUMABLE, AUTHORITATIVE, READ-BACK VERIFIED CASCADE)
   ========================================================================= */
+  public static computeAccountDeletionPseudonym(userId: string): string {
+    const hash = crypto.createHash('sha256').update(`lumina-acct-del:${userId}`).digest('hex').slice(0, 16);
+    return `anon_${hash}`;
+  }
+
+  public isAccountDeletionBlockedLocal(userId: string): boolean {
+    if (!userId) return false;
+    if (this.db.users[userId]?.deletionPending) return true;
+    if (this.db.authIdentities[userId]?.deletionPending) return true;
+    const delRec = this.db.accountDeletions?.[userId];
+    if (delRec && delRec.status !== 'completed') return true;
+    return false;
+  }
+
+  public async isAccountDeletionBlocked(userId: string): Promise<boolean> {
+    if (!userId) return false;
+    if (this.isAccountDeletionBlockedLocal(userId)) return true;
+    const fsDb = this.firestoreDb;
+    if (!fsDb) return false;
+    try {
+      const [delDoc, userDoc, authDoc] = await Promise.all([
+        fsDb.collection('account_deletions').doc(userId).get(),
+        fsDb.collection('users').doc(userId).get(),
+        fsDb.collection('auth_identities').doc(userId).get()
+      ]);
+      if (delDoc.exists) {
+        const rec = delDoc.data() as AccountDeletionRecord;
+        if (!this.db.accountDeletions) this.db.accountDeletions = {};
+        this.db.accountDeletions[userId] = rec;
+        if (rec && rec.status !== 'completed') return true;
+      }
+      if (userDoc.exists && (userDoc.data() as any)?.deletionPending === true) return true;
+      if (authDoc.exists && (authDoc.data() as any)?.deletionPending === true) return true;
+    } catch {}
+    return false;
+  }
+
+  public async getAccountDeletionRecordAuthoritative(userId: string): Promise<AccountDeletionRecord | null> {
+    if (!userId) return null;
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const doc = await fsDb.collection('account_deletions').doc(userId).get();
+        if (doc.exists) {
+          const rec = doc.data() as AccountDeletionRecord;
+          if (!this.db.accountDeletions) this.db.accountDeletions = {};
+          this.db.accountDeletions[userId] = rec;
+          return rec;
+        }
+      } catch {}
+    }
+    return this.db.accountDeletions?.[userId] || null;
+  }
+
+  private async queryCollectionDocsForUser(
+    collectionName: string,
+    fieldName: string,
+    userId: string,
+    pageSize: number = 100
+  ): Promise<Array<{ id: string; data: any }>> {
+    const fsDb = this.firestoreDb;
+    if (!fsDb) return [];
+    const out: Array<{ id: string; data: any }> = [];
+    let lastDocId: string | null = null;
+    while (true) {
+      let q = fsDb
+        .collection(collectionName)
+        .where(fieldName, '==', userId)
+        .orderBy(FieldPath.documentId(), 'asc');
+      if (lastDocId !== null) {
+        q = q.startAfter(lastDocId);
+      }
+      const snap = await q.limit(pageSize).get();
+      if (!snap || snap.empty) break;
+      let batchCount = 0;
+      snap.forEach((doc: any) => {
+        batchCount++;
+        lastDocId = String(doc.id);
+        out.push({ id: String(doc.id), data: doc.data() });
+      });
+      if (batchCount < pageSize) break;
+    }
+    return out;
+  }
+
+  private async saveAccountDeletionRecord(record: AccountDeletionRecord): Promise<void> {
+    if (!this.db.accountDeletions) this.db.accountDeletions = {};
+    this.db.accountDeletions[record.userId] = record;
+    this.save();
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const payload = JSON.parse(JSON.stringify(record));
+      assertValidFirestoreEntity(payload);
+      await fsDb.collection('account_deletions').doc(record.userId).set(payload, { merge: false });
+    }
+  }
+
+  private extractMediaFileIdsFromGeneration(gen: Generation): string[] {
+    const ids = new Set<string>();
+    const pushRef = (val?: string) => {
+      if (!val || typeof val !== 'string') return;
+      const trimmed = val.trim();
+      if (!trimmed) return;
+      if (trimmed.includes('/api/media/') && !trimmed.includes('/api/media/signed/')) {
+        const seg = trimmed.split('/api/media/')[1]?.split('?')[0]?.split('/')[0];
+        if (seg) ids.add(path.basename(decodeURIComponent(seg)));
+      } else if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://') && !trimmed.startsWith('data:')) {
+        ids.add(path.basename(trimmed.split('?')[0]));
+      }
+    };
+    pushRef(gen.inputMediaUrl);
+    pushRef(gen.resultMediaUrl);
+    pushRef(gen.audioFileId);
+    if (Array.isArray(gen.inputMediaFileIds)) gen.inputMediaFileIds.forEach(pushRef);
+    if (Array.isArray(gen.tempInputMediaFileIds)) gen.tempInputMediaFileIds.forEach(pushRef);
+    return Array.from(ids);
+  }
+
+  private scrubPiiText(raw: string | undefined, email?: string, name?: string): string {
+    let text = String(raw || '');
+    if (!text) return '';
+    if (email && email.includes('@')) {
+      text = text.split(email).join('[deleted-user]');
+    }
+    if (name && name.trim().length >= 3) {
+      text = text.replace(new RegExp(name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[deleted-user]');
+    }
+    return text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[deleted-email]');
+  }
+
+  private isGenerationUnresolvedForDeletion(gen: Generation, unresolvedLockGenIds: Set<string>): boolean {
+    const genStatus = String(gen.status || '');
+    if (
+      genStatus === 'queued' ||
+      genStatus === 'preparing' ||
+      genStatus === 'uploading' ||
+      genStatus === 'processing' ||
+      genStatus === 'finalizing' ||
+      genStatus === 'submission_unknown'
+    ) {
+      return true;
+    }
+    if (
+      gen.submissionState === 'DISPATCHING' ||
+      gen.submissionState === 'SUBMISSION_UNKNOWN' ||
+      gen.submissionState === 'RESERVED_NOT_DISPATCHED'
+    ) {
+      return true;
+    }
+    if (gen.refundStatus === 'refund_pending') {
+      return true;
+    }
+    if (unresolvedLockGenIds.has(gen.id)) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Authoritative, resumable, fail-closed account deletion cascade covering all 14 collections + private R2 objects.
+   * Preserves in-flight / submission_unknown jobs & AutoPay restricted billing records, revokes credit grants,
+   * pseudonymizes accounting/safety/consent ledgers, deletes settled user data & media, and verifies read-back absence.
+   */
+  public async deleteAccountCascade(
+    userId: string,
+    options?: {
+      mediaStorage?: {
+        deleteUserMediaAuthoritative: (
+          uid: string,
+          opts?: { skipFileIds?: Set<string> }
+        ) => Promise<{
+          discoveredCount: number;
+          deletedCount: number;
+          skippedFileIds: string[];
+          failedFiles: Array<{ fileId: string; reason: string }>;
+        }>;
+      };
+      faultAfterStep?: string;
+    }
+  ): Promise<AccountDeletionCascadeResult> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to execute account deletion.');
+    }
+
+    const fsDb = this.firestoreDb;
+    const nowIso = new Date().toISOString();
+    const subjectPseudonym = ProductionDatabase.computeAccountDeletionPseudonym(userId);
+    const existingDeletion = await this.getAccountDeletionRecordAuthoritative(userId);
+    const existingUser = await this.getUserAuthoritative(userId);
+
+    if (!existingUser && existingDeletion?.status === 'completed') {
+      return {
+        success: true,
+        complete: true,
+        status: 'completed',
+        record: existingDeletion,
+        pendingReconciliationCount: 0,
+        failedMediaFiles: []
+      };
+    }
+
+    if (!existingUser && !existingDeletion) {
+      throw new Error('ACCOUNT_NOT_FOUND');
+    }
+
+    const userEmail = existingUser?.email || this.db.authIdentities[userId]?.email || '';
+    const userName = existingUser?.name || '';
+
+    const record: AccountDeletionRecord = existingDeletion
+      ? {
+          ...existingDeletion,
+          status: 'in_progress',
+          updatedAt: nowIso,
+          lastError: undefined,
+          stepProgress: {
+            lockedOut: existingDeletion.stepProgress?.lockedOut ?? false,
+            billingPreserved: existingDeletion.stepProgress?.billingPreserved ?? false,
+            grantsRevoked: existingDeletion.stepProgress?.grantsRevoked ?? false,
+            transactionsPseudonymized: existingDeletion.stepProgress?.transactionsPseudonymized ?? false,
+            paymentsPseudonymized: existingDeletion.stepProgress?.paymentsPseudonymized ?? false,
+            reportsAnonymized: existingDeletion.stepProgress?.reportsAnonymized ?? false,
+            consentAuditsAnonymized: existingDeletion.stepProgress?.consentAuditsAnonymized ?? false,
+            mediaCleaned: existingDeletion.stepProgress?.mediaCleaned ?? false,
+            generationsDeleted: existingDeletion.stepProgress?.generationsDeleted ?? false,
+            avatarProfilesDeleted: existingDeletion.stepProgress?.avatarProfilesDeleted ?? false,
+            likesDeleted: existingDeletion.stepProgress?.likesDeleted ?? false,
+            identityDeleted: existingDeletion.stepProgress?.identityDeleted ?? false,
+            readBackVerified: existingDeletion.stepProgress?.readBackVerified ?? false
+          }
+        }
+      : {
+          userId,
+          subjectPseudonym,
+          status: 'in_progress',
+          requestedAt: nowIso,
+          updatedAt: nowIso,
+          stepProgress: {
+            lockedOut: false,
+            billingPreserved: false,
+            grantsRevoked: false,
+            transactionsPseudonymized: false,
+            paymentsPseudonymized: false,
+            reportsAnonymized: false,
+            consentAuditsAnonymized: false,
+            mediaCleaned: false,
+            generationsDeleted: false,
+            avatarProfilesDeleted: false,
+            likesDeleted: false,
+            identityDeleted: false,
+            readBackVerified: false
+          },
+          summary: {
+            generationsDeleted: 0,
+            generationsPreserved: 0,
+            mediaDeleted: 0,
+            mediaFailed: 0,
+            avatarProfilesDeleted: 0,
+            avatarProfilesPreserved: 0,
+            grantsRevoked: 0,
+            transactionsRetained: 0,
+            paymentsRetained: 0,
+            reportsAnonymized: 0,
+            consentAuditsAnonymized: 0,
+            subscriptionPreserved: false
+          }
+        };
+
+    const summary = record.summary || {
+      generationsDeleted: 0,
+      generationsPreserved: 0,
+      mediaDeleted: 0,
+      mediaFailed: 0,
+      avatarProfilesDeleted: 0,
+      avatarProfilesPreserved: 0,
+      grantsRevoked: 0,
+      transactionsRetained: 0,
+      paymentsRetained: 0,
+      reportsAnonymized: 0,
+      consentAuditsAnonymized: 0,
+      subscriptionPreserved: false
+    };
+    record.summary = summary;
+
+    const faultCheckpoint = async (stepName: string) => {
+      record.updatedAt = new Date().toISOString();
+      await this.saveAccountDeletionRecord(record);
+      if (options?.faultAfterStep === stepName) {
+        throw new Error(`INJECTED_DELETION_FAULT_AFTER:${stepName}`);
+      }
+    };
+
+    try {
+      // STEP 1: Immediate durable lockout (deletionPending = true + wipe active session tokens)
+      if (!record.stepProgress!.lockedOut) {
+        if (this.db.users[userId]) {
+          this.db.users[userId] = { ...this.db.users[userId], deletionPending: true };
+        }
+        if (fsDb) {
+          const userDoc = await fsDb.collection('users').doc(userId).get();
+          if (userDoc.exists) {
+            await fsDb.collection('users').doc(userId).set({ deletionPending: true }, { merge: true });
+          }
+          const authDoc = await fsDb.collection('auth_identities').doc(userId).get();
+          if (authDoc.exists) {
+            await fsDb.collection('auth_identities').doc(userId).set({ sessionTokens: [], deletionPending: true }, { merge: true });
+          }
+        }
+        if (this.db.authIdentities[userId]) {
+          this.db.authIdentities[userId].sessionTokens = [];
+          this.db.authIdentities[userId].deletionPending = true;
+        }
+        record.stepProgress!.lockedOut = true;
+        await faultCheckpoint('lockedOut');
+      }
+
+      // STEP 2: Preserve AutoPay subscription in restricted billing record (NEVER silently cancel Razorpay AutoPay)
+      const existingSub = await this.getSubscriptionAuthoritative(userId);
+      if (existingSub) {
+        if (!this.db.restrictedSubscriptions) this.db.restrictedSubscriptions = {};
+        const restrictedRecord = {
+          ...existingSub,
+          accountDeleted: true,
+          customerStatus: 'deleted',
+          deletedAt: (existingSub as any).deletedAt || nowIso
+        };
+        this.db.restrictedSubscriptions[userId] = restrictedRecord;
+        if (existingSub.mandateId) {
+          this.db.restrictedSubscriptions[existingSub.mandateId] = restrictedRecord;
+        }
+        if (existingSub.id) {
+          this.db.restrictedSubscriptions[existingSub.id] = restrictedRecord;
+        }
+        if (fsDb) {
+          await fsDb.collection('subscriptions').doc(userId).set(JSON.parse(JSON.stringify(restrictedRecord)), { merge: true });
+          await fsDb.collection('restricted_subscriptions').doc(userId).set(JSON.parse(JSON.stringify(restrictedRecord)), { merge: true });
+          const subVerify = await fsDb.collection('subscriptions').doc(userId).get();
+          if (!subVerify.exists || (subVerify.data() as any)?.accountDeleted !== true) {
+            throw new Error('Failed to verify restricted subscription retention write.');
+          }
+        }
+        delete this.db.subscriptions[userId];
+        summary.subscriptionPreserved = true;
+      }
+      record.stepProgress!.billingPreserved = true;
+      await faultCheckpoint('billingPreserved');
+
+      // STEP 3: Discover generations & unresolved avatar locks to protect in-flight / submission_unknown jobs
+      const remoteLocks = fsDb ? await this.queryCollectionDocsForUser('avatar_idempotency_locks', 'userId', userId) : [];
+      const lockMap = new Map<string, AiAvatarIdempotencyLock>();
+      remoteLocks.forEach((d) => lockMap.set(d.id, d.data as AiAvatarIdempotencyLock));
+      Object.values(this.db.avatarIdempotencyLocks || {})
+        .filter((l) => l.userId === userId)
+        .forEach((l) => lockMap.set(l.id, l));
+
+      const unresolvedLockGenIds = new Set<string>();
+      for (const lock of lockMap.values()) {
+        const phase = lock.phase;
+        const unresolvedByPhase =
+          phase === 'CLAIMED' ||
+          phase === 'RESERVED' ||
+          phase === 'GENERATION_BOUND' ||
+          phase === 'DISPATCH_AUTHORIZED' ||
+          phase === 'SUBMISSION_UNKNOWN' ||
+          phase === 'REFUND_INTENT';
+        const unresolvedLegacy = !phase && (lock.state === 'IN_PROGRESS' || lock.state === 'BOUND');
+        if (unresolvedByPhase || unresolvedLegacy) {
+          if (lock.plannedGenerationId) unresolvedLockGenIds.add(lock.plannedGenerationId);
+          if (lock.generationId) unresolvedLockGenIds.add(lock.generationId);
+        }
+      }
+
+      const remoteGens = fsDb ? await this.queryCollectionDocsForUser('generations', 'userId', userId) : [];
+      const genMap = new Map<string, Generation>();
+      remoteGens.forEach((d) => genMap.set(d.id, d.data as Generation));
+      (this.db.generations || [])
+        .filter((g) => g.userId === userId)
+        .forEach((g) => {
+          if (!genMap.has(g.id)) genMap.set(g.id, g);
+        });
+
+      const preservedGens: Generation[] = [];
+      const deletableGens: Generation[] = [];
+      for (const gen of genMap.values()) {
+        if (this.isGenerationUnresolvedForDeletion(gen, unresolvedLockGenIds)) {
+          preservedGens.push(gen);
+        } else {
+          deletableGens.push(gen);
+        }
+      }
+
+      const preservedProfileIds = new Set<string>();
+      const preservedMediaFileIds = new Set<string>();
+      for (const pGen of preservedGens) {
+        if (pGen.avatarProfileId) preservedProfileIds.add(pGen.avatarProfileId);
+        for (const fid of this.extractMediaFileIdsFromGeneration(pGen)) {
+          preservedMediaFileIds.add(fid);
+        }
+      }
+
+      // Also collect profile photos/voice referenced by preserved profiles
+      const remoteProfiles = fsDb ? await this.queryCollectionDocsForUser('avatar_profiles', 'userId', userId) : [];
+      const profileMap = new Map<string, AiAvatarProfile>();
+      remoteProfiles.forEach((d) => profileMap.set(d.id, d.data as AiAvatarProfile));
+      Object.values(this.db.avatarProfiles || {})
+        .filter((p) => p.userId === userId)
+        .forEach((p) => {
+          if (!profileMap.has(p.id)) profileMap.set(p.id, p);
+        });
+
+      for (const prof of profileMap.values()) {
+        if (preservedProfileIds.has(prof.id)) {
+          if (prof.photoFileId) preservedMediaFileIds.add(path.basename(prof.photoFileId));
+          if (prof.voiceSampleFileId) preservedMediaFileIds.add(path.basename(prof.voiceSampleFileId));
+        }
+      }
+
+      record.preservedGenerationIds = preservedGens.map((g) => g.id);
+      record.preservedProfileIds = Array.from(preservedProfileIds);
+      record.preservedMediaFileIds = Array.from(preservedMediaFileIds);
+      summary.generationsPreserved = preservedGens.length;
+      summary.avatarProfilesPreserved = preservedProfileIds.size;
+
+      // STEP 4: Revoke credit_grants (never delete grant ledger; zero creditsRemaining & pseudonymize userId)
+      const remoteGrants = fsDb ? await this.queryCollectionDocsForUser('credit_grants', 'userId', userId) : [];
+      let revokedCount = 0;
+      for (const docItem of remoteGrants) {
+        const g = docItem.data as CreditGrant & Record<string, any>;
+        const updatedGrant = {
+          ...g,
+          creditsRemaining: 0,
+          status: 'revoked',
+          revokedAt: g.revokedAt || nowIso,
+          revokedReason: 'account_deleted',
+          userId: subjectPseudonym,
+          accountDeleted: true
+        };
+        if (fsDb) {
+          await fsDb.collection('credit_grants').doc(docItem.id).set(JSON.parse(JSON.stringify(updatedGrant)), { merge: true });
+        }
+        revokedCount++;
+      }
+      this.db.creditGrants = (this.db.creditGrants || []).map((g) =>
+        g.userId === userId
+          ? ({ ...g, creditsRemaining: 0, status: 'revoked', revokedAt: nowIso, userId: subjectPseudonym, accountDeleted: true } as any)
+          : g
+      );
+      summary.grantsRevoked = Math.max(summary.grantsRevoked, revokedCount);
+      record.stepProgress!.grantsRevoked = true;
+      await faultCheckpoint('grantsRevoked');
+
+      // STEP 5: Retain & pseudonymize transactions (NEVER delete accounting/idempotency ledger)
+      const remoteTxs = fsDb ? await this.queryCollectionDocsForUser('transactions', 'userId', userId) : [];
+      let txCount = 0;
+      for (const docItem of remoteTxs) {
+        const tx = docItem.data as CreditTransaction & Record<string, any>;
+        const updatedTx = {
+          ...tx,
+          userId: subjectPseudonym,
+          description: this.scrubPiiText(tx.description, userEmail, userName),
+          accountDeleted: true,
+          anonymizedAt: nowIso,
+          retentionPolicyStatus: 'pending_ca_legal_confirmation'
+        };
+        if (fsDb) {
+          await fsDb.collection('transactions').doc(docItem.id).set(JSON.parse(JSON.stringify(updatedTx)), { merge: true });
+        }
+        txCount++;
+      }
+      this.db.transactions = (this.db.transactions || []).map((t) =>
+        t.userId === userId
+          ? ({
+              ...t,
+              userId: subjectPseudonym,
+              description: this.scrubPiiText(t.description, userEmail, userName),
+              accountDeleted: true,
+              anonymizedAt: nowIso,
+              retentionPolicyStatus: 'pending_ca_legal_confirmation'
+            } as any)
+          : t
+      );
+      summary.transactionsRetained = Math.max(summary.transactionsRetained, txCount);
+      record.stepProgress!.transactionsPseudonymized = true;
+      await faultCheckpoint('transactionsPseudonymized');
+
+      // STEP 6: Retain & pseudonymize payments (strip PII, keep order/payment/refund/idempotency fields)
+      const remotePayments = fsDb ? await this.queryCollectionDocsForUser('payments', 'userId', userId) : [];
+      let payCount = 0;
+      for (const docItem of remotePayments) {
+        const pay = { ...(docItem.data as Record<string, any>) };
+        delete pay.email;
+        delete pay.phone;
+        delete pay.contact;
+        delete pay.customerName;
+        delete pay.name;
+        const updatedPay = {
+          ...pay,
+          userId: subjectPseudonym,
+          accountDeleted: true,
+          anonymizedAt: nowIso,
+          retentionPolicyStatus: 'pending_ca_legal_retention_confirmation'
+        };
+        if (fsDb) {
+          await fsDb.collection('payments').doc(docItem.id).set(JSON.parse(JSON.stringify(updatedPay)), { merge: false });
+        }
+        payCount++;
+      }
+      for (const [pid, pay] of Object.entries(this.db.payments || {})) {
+        if (pay && pay.userId === userId) {
+          const cleanPay: any = { ...pay, userId: subjectPseudonym, accountDeleted: true, anonymizedAt: nowIso, retentionPolicyStatus: 'pending_ca_legal_retention_confirmation' };
+          delete cleanPay.email;
+          delete cleanPay.phone;
+          delete cleanPay.contact;
+          delete cleanPay.customerName;
+          this.db.payments[pid] = cleanPay;
+        }
+      }
+      summary.paymentsRetained = Math.max(summary.paymentsRetained, payCount);
+      record.stepProgress!.paymentsPseudonymized = true;
+      await faultCheckpoint('paymentsPseudonymized');
+
+      // STEP 7: Anonymize safety reports
+      const remoteReports = fsDb ? await this.queryCollectionDocsForUser('reports', 'userId', userId) : [];
+      let repCount = 0;
+      for (const docItem of remoteReports) {
+        const rep = docItem.data as Record<string, any>;
+        const updatedRep = {
+          ...rep,
+          userId: subjectPseudonym,
+          ...(rep.details ? { details: this.scrubPiiText(rep.details, userEmail, userName) } : {}),
+          accountDeleted: true,
+          anonymizedAt: nowIso
+        };
+        if (fsDb) {
+          await fsDb.collection('reports').doc(docItem.id).set(JSON.parse(JSON.stringify(updatedRep)), { merge: true });
+        }
+        repCount++;
+      }
+      this.db.reports = (this.db.reports || []).map((r: any) =>
+        r.userId === userId
+          ? { ...r, userId: subjectPseudonym, ...(r.details ? { details: this.scrubPiiText(r.details, userEmail, userName) } : {}), accountDeleted: true, anonymizedAt: nowIso }
+          : r
+      );
+      summary.reportsAnonymized = Math.max(summary.reportsAnonymized, repCount);
+      record.stepProgress!.reportsAnonymized = true;
+      await faultCheckpoint('reportsAnonymized');
+
+      // STEP 8: Anonymize avatar_consent_audits and avatar_audio_rights
+      const remoteAudits = fsDb ? await this.queryCollectionDocsForUser('avatar_consent_audits', 'userId', userId) : [];
+      let auditCount = 0;
+      for (const docItem of remoteAudits) {
+        const audit = { ...(docItem.data as Record<string, any>) };
+        delete audit.previewUrl;
+        delete audit.signedUrl;
+        delete audit.userEmail;
+        delete audit.userName;
+        const anonymizedAudit: Record<string, any> = {
+          id: audit.id || docItem.id,
+          profileId: audit.profileId,
+          userId: subjectPseudonym,
+          consentType: audit.consentType,
+          mediaFileId: 'redacted_deleted',
+          mediaVersion: audit.mediaVersion,
+          policyVersion: audit.policyVersion,
+          accepted: Boolean(audit.accepted),
+          acceptedAt: audit.acceptedAt,
+          auditRef: audit.auditRef,
+          status: 'anonymized_account_deleted' as AiAvatarConsentStatus,
+          accountDeleted: true,
+          anonymizedAt: nowIso
+        };
+        if (fsDb) {
+          await fsDb.collection('avatar_consent_audits').doc(docItem.id).set(JSON.parse(JSON.stringify(anonymizedAudit)), { merge: false });
+        }
+        auditCount++;
+      }
+      this.db.avatarConsentAudits = (this.db.avatarConsentAudits || []).map((a) =>
+        a.userId === userId
+          ? {
+              ...a,
+              userId: subjectPseudonym,
+              mediaFileId: 'redacted_deleted',
+              status: 'anonymized_account_deleted' as AiAvatarConsentStatus
+            }
+          : a
+      );
+
+      const remoteRights = fsDb ? await this.queryCollectionDocsForUser('avatar_audio_rights', 'userId', userId) : [];
+      for (const docItem of remoteRights) {
+        const right = { ...(docItem.data as Record<string, any>) };
+        const anonymizedRight = {
+          id: right.id || docItem.id,
+          userId: subjectPseudonym,
+          jobSessionId: right.jobSessionId,
+          audioFileId: 'redacted_deleted',
+          audioSha256: right.audioSha256,
+          policyVersion: right.policyVersion,
+          accepted: Boolean(right.accepted),
+          acceptedAt: right.acceptedAt,
+          auditRef: right.auditRef,
+          disclosureText: right.disclosureText,
+          accountDeleted: true,
+          anonymizedAt: nowIso
+        };
+        if (fsDb) {
+          await fsDb.collection('avatar_audio_rights').doc(docItem.id).set(JSON.parse(JSON.stringify(anonymizedRight)), { merge: false });
+        }
+      }
+      if (!this.db.avatarAudioRights) this.db.avatarAudioRights = {};
+      for (const [rid, right] of Object.entries(this.db.avatarAudioRights)) {
+        if (right && right.userId === userId) {
+          this.db.avatarAudioRights[rid] = {
+            ...right,
+            userId: subjectPseudonym,
+            audioFileId: 'redacted_deleted'
+          };
+        }
+      }
+      summary.consentAuditsAnonymized = Math.max(summary.consentAuditsAnonymized, auditCount);
+      record.stepProgress!.consentAuditsAnonymized = true;
+      await faultCheckpoint('consentAuditsAnonymized');
+
+      // STEP 9: Authoritative verified R2 + local + media_metadata cleanup (skip preserved media files)
+      let failedMediaFiles: Array<{ fileId: string; reason: string }> = [];
+      let mediaDeletedCount = 0;
+      if (options?.mediaStorage) {
+        const mediaRes = await options.mediaStorage.deleteUserMediaAuthoritative(userId, {
+          skipFileIds: preservedMediaFileIds
+        });
+        mediaDeletedCount = mediaRes.deletedCount;
+        failedMediaFiles = mediaRes.failedFiles;
+        record.pendingMediaFileIds = Array.from(new Set([...mediaRes.skippedFileIds, ...failedMediaFiles.map((f) => f.fileId)]));
+      }
+      record.failedMediaFiles = failedMediaFiles;
+      summary.mediaDeleted += mediaDeletedCount;
+      summary.mediaFailed = failedMediaFiles.length;
+      if (failedMediaFiles.length === 0) {
+        record.stepProgress!.mediaCleaned = true;
+      } else {
+        record.stepProgress!.mediaCleaned = false;
+        record.status = 'failed';
+        record.lastError = `Media deletion failed for ${failedMediaFiles.length} file(s): ${failedMediaFiles.map((f) => `${f.fileId}: ${f.reason}`).join('; ')}`;
+        await this.saveAccountDeletionRecord(record);
+        return {
+          success: false,
+          complete: false,
+          status: 'failed',
+          record,
+          pendingReconciliationCount: preservedGens.length,
+          failedMediaFiles,
+          error: record.lastError
+        };
+      }
+      await faultCheckpoint('mediaCleaned');
+
+      // STEP 10: Delete settled (non-unresolved) generations with awaited Firestore deletes
+      let deletedGenCount = 0;
+      for (const gen of deletableGens) {
+        if (fsDb) {
+          await fsDb.collection('generations').doc(gen.id).delete();
+        }
+        deletedGenCount++;
+      }
+      const deletableGenIds = new Set(deletableGens.map((g) => g.id));
+      this.db.generations = (this.db.generations || []).filter((g) => !deletableGenIds.has(g.id));
+      summary.generationsDeleted += deletedGenCount;
+      record.stepProgress!.generationsDeleted = true;
+      await faultCheckpoint('generationsDeleted');
+
+      // STEP 11: Delete unpinned avatar_profiles + user_likes
+      let deletedProfilesCount = 0;
+      for (const prof of profileMap.values()) {
+        if (preservedProfileIds.has(prof.id)) continue;
+        if (fsDb) {
+          await fsDb.collection('avatar_profiles').doc(prof.id).delete();
+        }
+        if (this.db.avatarProfiles?.[prof.id]) {
+          delete this.db.avatarProfiles[prof.id];
+        }
+        deletedProfilesCount++;
+      }
+      summary.avatarProfilesDeleted += deletedProfilesCount;
+      record.stepProgress!.avatarProfilesDeleted = true;
+      await faultCheckpoint('avatarProfilesDeleted');
+
+      if (fsDb) {
+        await fsDb.collection('user_likes').doc(userId).delete();
+      }
+      delete this.db.userLikes[userId];
+      record.stepProgress!.likesDeleted = true;
+      await faultCheckpoint('likesDeleted');
+
+      // STEP 12: If unresolved in-flight / submission_unknown jobs remain, hold final user/wallet/identity deletion cleanly
+      if (preservedGens.length > 0) {
+        record.status = 'pending_reconciliation';
+        record.updatedAt = new Date().toISOString();
+        await this.saveAccountDeletionRecord(record);
+        return {
+          success: true,
+          complete: false,
+          status: 'pending_reconciliation',
+          record,
+          pendingReconciliationCount: preservedGens.length,
+          failedMediaFiles: []
+        };
+      }
+
+      // STEP 13: Final wipe of wallets, auth_identities, users + authoritative read-back verification
+      if (fsDb) {
+        await fsDb.collection('wallets').doc(userId).delete();
+        await fsDb.collection('auth_identities').doc(userId).delete();
+        await fsDb.collection('users').doc(userId).delete();
+      }
+      delete this.db.wallets[userId];
+      delete this.db.authIdentities[userId];
+      delete this.db.users[userId];
+      record.stepProgress!.identityDeleted = true;
+      await faultCheckpoint('identityDeleted');
+
+      // Authoritative read-back check across all deleted user collections
+      if (fsDb) {
+        const [uDoc, aDoc, wDoc, lDoc, gRem, apRem, mmRem] = await Promise.all([
+          fsDb.collection('users').doc(userId).get(),
+          fsDb.collection('auth_identities').doc(userId).get(),
+          fsDb.collection('wallets').doc(userId).get(),
+          fsDb.collection('user_likes').doc(userId).get(),
+          fsDb.collection('generations').where('userId', '==', userId).limit(1).get(),
+          fsDb.collection('avatar_profiles').where('userId', '==', userId).limit(1).get(),
+          fsDb.collection('media_metadata').where('ownerUserId', '==', userId).limit(1).get()
+        ]);
+        const leftover: string[] = [];
+        if (uDoc.exists) leftover.push(`users/${userId}`);
+        if (aDoc.exists) leftover.push(`auth_identities/${userId}`);
+        if (wDoc.exists) leftover.push(`wallets/${userId}`);
+        if (lDoc.exists) leftover.push(`user_likes/${userId}`);
+        if (!gRem.empty) leftover.push('generations');
+        if (!apRem.empty) leftover.push('avatar_profiles');
+        if (!mmRem.empty) leftover.push('media_metadata');
+
+        if (leftover.length > 0) {
+          record.status = 'failed';
+          record.stepProgress!.readBackVerified = false;
+          record.lastError = `Authoritative read-back check found remaining records: ${leftover.join(', ')}`;
+          await this.saveAccountDeletionRecord(record);
+          return {
+            success: false,
+            complete: false,
+            status: 'failed',
+            record,
+            pendingReconciliationCount: 0,
+            failedMediaFiles: [],
+            error: record.lastError
+          };
+        }
+      }
+
+      record.stepProgress!.readBackVerified = true;
+      record.status = 'completed';
+      record.completedAt = new Date().toISOString();
+      record.updatedAt = record.completedAt;
+      await this.saveAccountDeletionRecord(record);
+
+      return {
+        success: true,
+        complete: true,
+        status: 'completed',
+        record,
+        pendingReconciliationCount: 0,
+        failedMediaFiles: []
+      };
+    } catch (err: any) {
+      record.status = 'failed';
+      record.lastError = err?.message || 'Account deletion cascade interrupted';
+      record.updatedAt = new Date().toISOString();
+      await this.saveAccountDeletionRecord(record).catch(() => {});
+      throw err;
+    }
+  }
+
+  public async resumeAccountDeletion(
+    userId: string,
+    options?: Parameters<ProductionDatabase['deleteAccountCascade']>[1]
+  ): Promise<AccountDeletionCascadeResult | null> {
+    const rec = await this.getAccountDeletionRecordAuthoritative(userId);
+    if (!rec || rec.status === 'completed') return null;
+    return await this.deleteAccountCascade(userId, options);
+  }
+
+  /**
+   * Synchronous local helper kept for backward compatibility; delegates to restricted billing retention
+   * and local state cleanup. Production HTTP routes MUST use `await prodDb.deleteAccountCascade(userId, { mediaStorage })`.
+   */
   public deleteAccount(userId: string): boolean {
     if (!this.db.users[userId]) return false;
 
-    // Preserve restricted billing mapping for active AutoPay mandate continuation
     const existingSub = this.db.subscriptions[userId];
     if (existingSub) {
-      if (!(this.db as any).restrictedSubscriptions) (this.db as any).restrictedSubscriptions = {};
+      if (!this.db.restrictedSubscriptions) this.db.restrictedSubscriptions = {};
       const restrictedRecord = {
         ...existingSub,
         accountDeleted: true,
         customerStatus: 'deleted',
         deletedAt: new Date().toISOString()
       };
-      (this.db as any).restrictedSubscriptions[userId] = restrictedRecord;
+      this.db.restrictedSubscriptions[userId] = restrictedRecord;
       if (existingSub.mandateId) {
-        (this.db as any).restrictedSubscriptions[existingSub.mandateId] = restrictedRecord;
+        this.db.restrictedSubscriptions[existingSub.mandateId] = restrictedRecord;
       }
       if (existingSub.id) {
-        (this.db as any).restrictedSubscriptions[existingSub.id] = restrictedRecord;
+        this.db.restrictedSubscriptions[existingSub.id] = restrictedRecord;
       }
-      // Keep subscriptions index keyed in Firestore with accountDeleted: true
       this.fireAndForgetSync('subscriptions', userId, restrictedRecord, true);
     }
 
+    const pseudo = ProductionDatabase.computeAccountDeletionPseudonym(userId);
     delete this.db.users[userId];
     delete this.db.authIdentities[userId];
     delete this.db.wallets[userId];
     delete this.db.subscriptions[userId];
     delete this.db.userLikes[userId];
     this.db.generations = this.db.generations.filter(g => g.userId !== userId);
-    this.db.transactions = this.db.transactions.filter(t => t.userId !== userId);
+    this.db.creditGrants = (this.db.creditGrants || []).map(g =>
+      g.userId === userId ? ({ ...g, creditsRemaining: 0, status: 'revoked', userId: pseudo } as any) : g
+    );
+    this.db.transactions = this.db.transactions.map(t =>
+      t.userId === userId ? ({ ...t, userId: pseudo, accountDeleted: true } as any) : t
+    );
 
     this.save();
 

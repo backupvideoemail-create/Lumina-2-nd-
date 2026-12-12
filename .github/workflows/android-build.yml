@@ -45,6 +45,12 @@ jobs:
       - name: AI Avatar Client & Creations Verification (isolated mocks, no live provider)
         run: npm run test:avatar-client
 
+      - name: Firestore Security Rules Verification
+        run: npm run test:rules
+
+      - name: Account Deletion Cascade Verification (isolated mocks, no live DB/R2)
+        run: npm run test:deletion
+
       - name: Web Build & Provenance
         env:
           COMMIT_SHA: ${{ github.sha }}

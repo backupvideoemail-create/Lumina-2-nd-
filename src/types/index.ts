@@ -239,6 +239,8 @@ export interface UserProfile {
   generationCount: number;
   /** One-time, server-recorded likeness permission acknowledgement (used by Template/preset FaceSwap). */
   likenessPermission?: { version: string; acceptedAt: string };
+  /** True while account deletion cascade / job reconciliation is active (blocks sessions and media delivery). */
+  deletionPending?: boolean;
 }
 
 export interface CreditGrant {
@@ -790,7 +792,7 @@ export type AiAvatarJobStage =
   | 'failed';
 
 export type AiAvatarConsentType = 'photo_likeness' | 'voice_cloning';
-export type AiAvatarConsentStatus = 'active' | 'superseded' | 'revoked';
+export type AiAvatarConsentStatus = 'active' | 'superseded' | 'revoked' | 'anonymized_account_deleted';
 
 export interface AiAvatarConsentRecord {
   id: string;
@@ -954,4 +956,59 @@ export interface AiAvatarAdminRiskRefundAudit {
   holdMs: number;
 }
 
+export type AccountDeletionStatus = 'in_progress' | 'pending_reconciliation' | 'failed' | 'completed';
+
+export interface AccountDeletionRecord {
+  userId: string;
+  subjectPseudonym: string;
+  status: AccountDeletionStatus;
+  requestedAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  preservedGenerationIds?: string[];
+  preservedProfileIds?: string[];
+  preservedMediaFileIds?: string[];
+  pendingMediaFileIds?: string[];
+  failedMediaFiles?: Array<{ fileId: string; reason: string }>;
+  stepProgress?: {
+    lockedOut: boolean;
+    billingPreserved: boolean;
+    grantsRevoked: boolean;
+    transactionsPseudonymized: boolean;
+    paymentsPseudonymized: boolean;
+    reportsAnonymized: boolean;
+    consentAuditsAnonymized: boolean;
+    mediaCleaned: boolean;
+    generationsDeleted: boolean;
+    avatarProfilesDeleted: boolean;
+    likesDeleted: boolean;
+    identityDeleted: boolean;
+    readBackVerified: boolean;
+  };
+  lastError?: string;
+  summary?: {
+    generationsDeleted: number;
+    generationsPreserved: number;
+    mediaDeleted: number;
+    mediaFailed: number;
+    avatarProfilesDeleted: number;
+    avatarProfilesPreserved: number;
+    grantsRevoked: number;
+    transactionsRetained: number;
+    paymentsRetained: number;
+    reportsAnonymized: number;
+    consentAuditsAnonymized: number;
+    subscriptionPreserved: boolean;
+  };
+}
+
+export interface AccountDeletionCascadeResult {
+  success: boolean;
+  complete: boolean;
+  status: AccountDeletionStatus;
+  record: AccountDeletionRecord;
+  pendingReconciliationCount: number;
+  failedMediaFiles: Array<{ fileId: string; reason: string }>;
+  error?: string;
+}
 

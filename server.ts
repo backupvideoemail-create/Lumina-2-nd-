@@ -1317,10 +1317,13 @@ app.get('/api/media/:fileId', async (req, res) => {
     const meta = await mediaStorage.getMetadata(fileId);
     const privateByPrefix = isPrivateMediaFilename(fileId);
 
-    // Fail-closed ownership check BEFORE touching bytes or cache headers
+    // Fail-closed ownership & account deletion lockout BEFORE touching bytes or cache headers
     if (meta && !meta.isPublic) {
       if (!meta.ownerUserId || !user || user.id !== meta.ownerUserId) {
         return res.status(403).json({ error: 'Unauthorized: Access restricted to owner.' });
+      }
+      if (await prodDb.isAccountDeletionBlocked(meta.ownerUserId)) {
+        return res.status(403).json({ error: 'Media access revoked: account deletion in progress.', code: 'MEDIA_ACCESS_REVOKED' });
       }
     } else if (!meta && privateByPrefix) {
       return res.status(403).json({ error: 'Unauthorized: Access restricted to owner.' });
@@ -1388,6 +1391,12 @@ app.get('/api/media/signed/:token', async (req, res) => {
   const wantsDownload = req.query.download === '1' || req.query.download === 'true';
   try {
     const meta = await mediaStorage.getMetadata(fileId);
+    if (meta && !meta.isPublic) {
+      const ownerId = meta.ownerUserId || verification.ownerUserId;
+      if (ownerId && (await prodDb.isAccountDeletionBlocked(ownerId))) {
+        return res.status(403).json({ error: 'Media access revoked: account deletion in progress.', code: 'MEDIA_ACCESS_REVOKED' });
+      }
+    }
     if (meta && !meta.isPublic && verification.ownerUserId && meta.ownerUserId && meta.ownerUserId !== verification.ownerUserId) {
       return res.status(403).json({ error: 'Unauthorized: Signed token owner mismatch.' });
     }
@@ -1445,6 +1454,9 @@ app.get('/api/media/:fileId/download', requireAuth, async (req, res) => {
     }
     if (!meta.isPublic && (!meta.ownerUserId || meta.ownerUserId !== user.id)) {
       return res.status(403).json({ error: 'Unauthorized: Access restricted to owner.' });
+    }
+    if (!meta.isPublic && meta.ownerUserId && (await prodDb.isAccountDeletionBlocked(meta.ownerUserId))) {
+      return res.status(403).json({ error: 'Media access revoked: account deletion in progress.', code: 'MEDIA_ACCESS_REVOKED' });
     }
     const authResult = await mediaStorage.getAuthorizedObjectStream(fileId, user.id, req.headers.range);
     if (authResult.error || !authResult.body) {
@@ -1794,6 +1806,13 @@ app.post('/api/auth/firebase-session', rateLimit(60000, 20), async (req, res) =>
       });
     }
   } catch (err: any) {
+    if (String(err?.message || '').includes('ACCOUNT_DELETION_PENDING')) {
+      return res.status(403).json({
+        error: 'This account is currently queued for permanent deletion and cannot sign in.',
+        code: 'ACCOUNT_DELETION_PENDING',
+        correlationId
+      });
+    }
     console.error('[Firebase Session Error]:', err);
     emitCloudMonitoringEvent(
       'SESSION_PERSISTENCE_FAILURE',
@@ -1976,6 +1995,17 @@ app.post('/api/auth/likeness-permission', requireAuth, rateLimit(60000, 10), asy
   }
 });
 
+async function resumePendingAccountDeletionIfReady(userId: string): Promise<void> {
+  if (!userId) return;
+  try {
+    if (await prodDb.isAccountDeletionBlocked(userId)) {
+      await prodDb.resumeAccountDeletion(userId, { mediaStorage });
+    }
+  } catch (err: any) {
+    console.warn(`[Account Deletion Resume Note] (${userId}):`, err?.message || err);
+  }
+}
+
 app.delete('/api/auth/account', requireAuth, async (req, res) => {
   const user = (req as any).user as UserProfile;
 
@@ -1987,39 +2017,56 @@ app.delete('/api/auth/account', requireAuth, async (req, res) => {
     console.log(`[Account Deletion] Preserving active AutoPay mandate ${mandateId} for user ${user.id} in restricted records (no cancellation).`);
   }
 
-  // 2. Await wiping customer uploaded media and creations from storage
+  // 2. Execute durable, resumable, fail-closed account deletion cascade across Firestore + R2 + local state
   try {
-    await mediaStorage.deleteUserMedia(user.id);
-  } catch (mediaDelErr: any) {
-    emitCloudMonitoringEvent(
-      'ACCOUNT_DELETION_CASCADE',
-      'CRITICAL',
-      sanitizeMonitoringString(`Account deletion storage wipe error: ${mediaDelErr?.message || 'unknown'}`),
-      {
-        source: 'server_5xx',
-        errorCode: 'ACCOUNT_DELETION_MEDIA_ERROR',
-        errorStage: 'account_deletion',
-        endpoint: '/api/auth/account'
-      }
-    );
-    return res.status(500).json({ error: 'Failed to wipe user media during account deletion' });
-  }
-
-  // 3. Wipe database profile, wallet, generations, and auth session tokens
-  try {
-    const success = prodDb.deleteAccount(user.id);
-    if (success) {
-      return res.json({
-        success: true,
-        message: 'Account profile, session tokens, and associated media wiped permanently. Active AutoPay mandate preserved in restricted billing records.'
+    const cascadeRes = await prodDb.deleteAccountCascade(user.id, { mediaStorage });
+    if (!cascadeRes.success) {
+      emitCloudMonitoringEvent(
+        'ACCOUNT_DELETION_CASCADE',
+        'CRITICAL',
+        sanitizeMonitoringString(`Account deletion cascade failed: ${cascadeRes.error || 'unknown'}`),
+        {
+          source: 'server_5xx',
+          errorCode: 'ACCOUNT_DELETION_CASCADE_ERROR',
+          errorStage: 'account_deletion',
+          endpoint: '/api/auth/account'
+        }
+      );
+      return res.status(500).json({
+        success: false,
+        complete: false,
+        status: cascadeRes.status,
+        error: cascadeRes.error || 'Failed to delete user account cleanly',
+        failedMediaFiles: cascadeRes.failedMediaFiles
       });
     }
-    return res.status(404).json({ error: 'User not found' });
-  } catch (dbDelErr: any) {
+
+    if (!cascadeRes.complete || cascadeRes.status === 'pending_reconciliation') {
+      return res.status(202).json({
+        success: true,
+        complete: false,
+        status: cascadeRes.status,
+        pendingReconciliationCount: cascadeRes.pendingReconciliationCount,
+        record: cascadeRes.record,
+        message: 'Account access and settled media revoked. Deletion will finish automatically once in-flight or pending jobs reconcile. Active AutoPay mandate preserved in restricted billing records.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      complete: true,
+      status: cascadeRes.status,
+      record: cascadeRes.record,
+      message: 'Account profile, session tokens, and associated media wiped permanently. Active AutoPay mandate preserved in restricted billing records.'
+    });
+  } catch (delErr: any) {
+    if (String(delErr?.message || '').includes('ACCOUNT_NOT_FOUND')) {
+      return res.status(404).json({ error: 'User not found' });
+    }
     emitCloudMonitoringEvent(
       'ACCOUNT_DELETION_CASCADE',
       'CRITICAL',
-      sanitizeMonitoringString(`Account deletion database wipe error: ${dbDelErr?.message || 'unknown'}`),
+      sanitizeMonitoringString(`Account deletion cascade exception: ${delErr?.message || 'unknown'}`),
       {
         source: 'server_5xx',
         errorCode: 'ACCOUNT_DELETION_DB_ERROR',
@@ -13410,7 +13457,9 @@ async function advanceGenerationIfNeeded(
         }
 
         if (wsCheck.state === 'completed' && wsCheck.primaryOutputUrl) {
-          return await finalizeWaveSpeedAvatarGeneration(leasedGen, wsCheck.primaryOutputUrl, leaseOwner);
+          const finalizedAvatar = await finalizeWaveSpeedAvatarGeneration(leasedGen, wsCheck.primaryOutputUrl, leaseOwner);
+          await resumePendingAccountDeletionIfReady(leasedGen.userId);
+          return finalizedAvatar;
         }
 
         if (wsCheck.state === 'failed') {
@@ -13430,7 +13479,9 @@ async function advanceGenerationIfNeeded(
             providerStatus: wsCheck.providerStatus,
             shouldRefund: leasedGen.creditCost > 0
           });
-          return refundOutcome.generation || (await prodDb.getGenerationAuthoritative(genId));
+          const finalAvatarFailed = refundOutcome.generation || (await prodDb.getGenerationAuthoritative(genId));
+          await resumePendingAccountDeletionIfReady(leasedGen.userId);
+          return finalAvatarFailed;
         }
 
         if (wsCheck.state === 'unknown_status') {
@@ -13692,6 +13743,7 @@ app.post('/api/admin/ai-avatar/generations/:id/risk-accepted-refund', requireAdm
       gen.id,
       'Monitor for ORPHAN_PROVIDER_JOB.'
     );
+    await resumePendingAccountDeletionIfReady(gen.userId);
     return res.json({ success: true, refunded: outcome.refunded, refundStatus: outcome.refundStatus, generation: outcome.generation, audit });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Risk-accepted refund failed.' });
@@ -13763,6 +13815,7 @@ app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (re
     if (action === 'completed') {
       if (resultVideoUrl && typeof resultVideoUrl === 'string' && resultVideoUrl.trim()) {
         const finalized = await finalizeFaceSwapGeneration(gen, resultVideoUrl.trim());
+        await resumePendingAccountDeletionIfReady(gen.userId);
         return res.json({ success: true, generation: finalized });
       }
       const completed = await prodDb.updateGenerationAsync(id, {
@@ -13774,6 +13827,7 @@ app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (re
         error: note ? String(note).trim() : undefined
       });
       if (completed) await cleanupTempInputMediaIfGroupTerminal(completed);
+      await resumePendingAccountDeletionIfReady(gen.userId);
       return res.json({ success: true, generation: completed });
     }
 
@@ -13794,6 +13848,7 @@ app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (re
         submissionState: 'RECONCILED_FAILED'
       }).catch(() => refundOutcome.generation);
       if (finalized) await cleanupTempInputMediaIfGroupTerminal(finalized);
+      await resumePendingAccountDeletionIfReady(gen.userId);
       return res.json({
         success: true,
         refunded: refundOutcome.refunded,

@@ -19,67 +19,63 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.email == 'ai.prime.studio.pro@gmail.com' ||
-        request.auth.token.email == 'backupvideoemail@gmail.com'
-      );
+      return isSignedIn() &&
+        request.auth.token.email_verified == true && (
+          request.auth.token.email == 'ai.prime.studio.pro@gmail.com' ||
+          request.auth.token.email == 'backupvideoemail@gmail.com'
+        );
     }
 
-    // User profiles
+    // User profiles: owner/admin reads only; all mutations must go through verified backend routes
     match /users/{userId} {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
-      allow create: if isOwner(userId) && request.resource.data.id == userId;
-      allow update: if isOwner(userId) && request.resource.data.id == userId &&
-                    !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']);
-      allow delete: if isOwner(userId) || isAdmin();
+      allow create, update, delete: if false;
     }
 
-    // Wallets: read-only by owner, mutated via backend/admin only
+    // Wallets: read-only by owner, mutated via backend Admin SDK only
     match /wallets/{userId} {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if false;
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // Credit Grants with expiry tracking: read-only by owner, mutated via backend/admin only
+    // Credit Grants with expiry tracking: read-only by owner, mutated via backend Admin SDK only
     match /credit_grants/{grantId} {
       allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // Transactions: user can read their own transactions, created/mutated via backend/admin only
+    // Transactions: user can read their own transactions, created/mutated via backend Admin SDK only
     match /transactions/{transactionId} {
       allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // Generations: user can read and manage their own generations
+    // Generations: owner/admin reads preserved; direct client create/update/delete denied
     match /generations/{generationId} {
       allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update, delete: if false;
     }
 
-    // Subscriptions: user can read their own subscription, mutated via backend/admin only
+    // Subscriptions: user can read their own subscription, mutated via backend Admin SDK only
     match /subscriptions/{userId} {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if false;
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // Payments: user can read their own payment records, mutated via backend/admin only
+    // Payments: user can read their own payment records, mutated via backend Admin SDK only
     match /payments/{paymentId} {
       allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // Templates: publicly readable by all visitors
+    // Templates: publicly readable by all visitors; mutated via backend Admin SDK
     match /templates/{templateId} {
       allow read: if true;
       allow write: if isAdmin();
@@ -91,13 +87,57 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Server-Only Collections (Direct client access blocked; backend Firebase Admin access only)
+    // Server-Only Collections (Direct client access blocked; backend Firebase Admin SDK access only)
     match /auth_identities/{userId} {
-      allow read, write: if isAdmin();
+      allow read, write: if false;
     }
 
     match /processed_webhooks/{eventId} {
-      allow read, write: if isAdmin();
+      allow read, write: if false;
+    }
+
+    match /restricted_subscriptions/{userId} {
+      allow read, write: if false;
+    }
+
+    match /account_deletions/{userId} {
+      allow read, write: if false;
+    }
+
+    match /avatar_profiles/{profileId} {
+      allow read, write: if false;
+    }
+
+    match /avatar_consent_audits/{auditId} {
+      allow read, write: if false;
+    }
+
+    match /avatar_audio_rights/{rightsId} {
+      allow read, write: if false;
+    }
+
+    match /avatar_idempotency_locks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /incidents/{incidentId} {
+      allow read, write: if false;
+    }
+
+    match /admin_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /daily_activity_metrics/{dateKey} {
+      allow read, write: if false;
+    }
+
+    match /diagnostics_history/{runId} {
+      allow read, write: if false;
+    }
+
+    match /owner_omni_tests/{testId} {
+      allow read, write: if false;
     }
 
     // User Likes
@@ -106,17 +146,17 @@ service cloud.firestore {
       allow write: if isOwner(userId) || isAdmin();
     }
 
-    // Media Metadata
+    // Media Metadata: owner/public reads only; server Admin SDK writes only
     match /media_metadata/{mediaId} {
       allow get: if resource.data.isPublic == true || isOwner(resource.data.ownerUserId) || isAdmin();
       allow list: if isAdmin();
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // AI Safety Reports
+    // AI Safety Reports: admin read only; all submissions must go through authenticated POST /api/reports
     match /reports/{reportId} {
-      allow create: if true;
-      allow read, update, delete: if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
     }
 
     // Customer Feedback & Suggestions
