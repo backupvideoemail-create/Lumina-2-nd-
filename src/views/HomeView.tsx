@@ -25,7 +25,6 @@ import {
   Image as ImageIcon,
   Video,
   Wand2,
-  UserRound,
   ArrowRight,
   Lock
 } from 'lucide-react';
@@ -44,7 +43,6 @@ import { Template } from '../types';
 import { queueHdDownload, protectMediaUrl, unprotectMediaUrl } from '../services/media/hdDownloadQueue';
 import { mediaCacheStorage } from '../services/media/mediaCacheStorage';
 import {
-  NEON_VIOLET_CARD_SURFACE,
   NEON_VIOLET_PANEL_SURFACE,
   NEON_VIOLET_OPTION_SURFACE
 } from '../utils/neonSurfaceClasses';
@@ -56,8 +54,120 @@ import {
   reportMediaPlaybackIssue,
   selectMediaRendition
 } from '../services/media/mediaPlaybackManager';
+import avatarBannerClapperImg from '../assets/images/home_avatar_banner_clapper.webp';
+import avatarBannerFilmImg from '../assets/images/home_avatar_banner_film.webp';
 
 const HERO_POSTERS_CACHE_KEY = 'lumina_hero_posters_v1';
+
+/**
+ * AI Avatar promo banner (Owner-approved Home reference, Image 1).
+ * Visual-only: same feature-gate branches and the same `openAvatarStudio(previewDemo)` callback as before.
+ * Opens the AI Avatar Studio Landing (studioSubView = 'avatar'); never touches FaceSwap, scenes or Home previews.
+ * Sizes use container units (cqw) so the compact horizontal layout scales with the banner width.
+ */
+const AVATAR_BANNER_FRAME =
+  'rounded-2xl p-[1.5px] bg-[linear-gradient(100deg,#c026d3_0%,#a855f7_18%,#f59e0b_52%,#fb923c_72%,#e879f9_100%)] ' +
+  'shadow-[0_0_20px_-4px_rgba(251,146,60,0.55),0_0_34px_-10px_rgba(192,38,211,0.7)]';
+
+const AVATAR_BANNER_CTA =
+  'relative z-10 inline-flex min-h-[32px] shrink-0 items-center justify-center gap-[1.2cqw] whitespace-nowrap rounded-full ' +
+  'px-[2.8cqw] py-[1.4cqw] text-[length:max(12px,3.3cqw)] font-extrabold transition active:scale-[0.98] ' +
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
+
+const AVATAR_BANNER_GOLD =
+  'bg-gradient-to-b from-[#ffe45e] via-[#ffd21f] to-[#f5b800] text-[#1a1203] ' +
+  'shadow-[0_6px_18px_-6px_rgba(255,200,40,0.7)] hover:brightness-105 cursor-pointer';
+
+const AvatarPromoBanner: React.FC<{
+  gateEnabled: boolean;
+  canPreview: boolean;
+  onOpen: (previewDemo?: boolean) => void;
+}> = ({ gateEnabled, canPreview, onOpen }) => {
+  const [artBroken, setArtBroken] = useState(false);
+
+  return (
+    <div className="mx-auto w-full max-w-[640px] px-0.5 sm:px-3">
+      <div className={AVATAR_BANNER_FRAME}>
+        <div className="@container relative flex aspect-[812/162] min-h-[72px] items-center overflow-hidden rounded-[14.5px] bg-[radial-gradient(ellipse_at_26%_50%,#3a1048_0%,#220a2e_52%,#12041a_100%)]">
+          {!artBroken && (
+            <>
+              <img
+                src={avatarBannerClapperImg}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                onError={() => setArtBroken(true)}
+                className="pointer-events-none absolute inset-y-0 left-0 h-full w-auto max-w-none select-none"
+                style={{
+                  WebkitMaskImage: 'linear-gradient(to right, #000 72%, transparent 100%)',
+                  maskImage: 'linear-gradient(to right, #000 72%, transparent 100%)'
+                }}
+              />
+              <img
+                src={avatarBannerFilmImg}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                className="pointer-events-none absolute bottom-0 right-0 h-[31%] w-auto max-w-none select-none"
+                style={{
+                  WebkitMaskImage:
+                    'linear-gradient(to right, transparent 0%, #000 40%), linear-gradient(to bottom, transparent 0%, #000 45%)',
+                  WebkitMaskComposite: 'source-in',
+                  maskImage:
+                    'linear-gradient(to right, transparent 0%, #000 40%), linear-gradient(to bottom, transparent 0%, #000 45%)',
+                  maskComposite: 'intersect'
+                }}
+              />
+            </>
+          )}
+
+          <div className="relative z-10 flex h-full w-full items-center pl-[25%] pr-[3%]">
+            <h3 className="min-w-0 flex-1 whitespace-nowrap font-display text-[length:max(13px,4.1cqw)] font-extrabold leading-tight tracking-tight text-white">
+              Create <span className="text-[#ffd23f]">AI Avatar</span>
+            </h3>
+
+            <span
+              aria-hidden="true"
+              className="mx-[2.2cqw] h-[56%] w-px shrink-0 bg-gradient-to-b from-transparent via-[#f5d77f]/70 to-transparent"
+            />
+
+            {gateEnabled ? (
+              <button
+                type="button"
+                onClick={() => onOpen(false)}
+                className={`${AVATAR_BANNER_CTA} ${AVATAR_BANNER_GOLD}`}
+              >
+                <span>Go to Studio</span>
+                <ArrowRight className="h-[1.15em] w-[1.15em] shrink-0" aria-hidden="true" />
+              </button>
+            ) : canPreview ? (
+              <button
+                type="button"
+                onClick={() => onOpen(true)}
+                aria-label="Go to Studio (UI preview — Avatar generation is switched off)"
+                className={`${AVATAR_BANNER_CTA} ${AVATAR_BANNER_GOLD}`}
+              >
+                <Lock className="h-[1em] w-[1em] shrink-0" aria-hidden="true" />
+                <span>Go to Studio</span>
+                <ArrowRight className="h-[1.15em] w-[1.15em] shrink-0" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                className={`${AVATAR_BANNER_CTA} cursor-not-allowed border border-white/10 bg-[#161922] text-stone-400`}
+              >
+                <Lock className="h-[1em] w-[1em] shrink-0" aria-hidden="true" />
+                <span>Coming Soon</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const resolveBannerMedia = (banner: HomeBannerItem, templatesList: Template[]) => {
   const targetId = banner.linkedTemplateId || banner.targetTemplateId;
@@ -1065,69 +1175,11 @@ export const HomeView: React.FC = () => {
 
       {/* SEPARATE AI AVATAR CTA (Respects AI_AVATAR_ENABLED kill switch; never alters Try FaceSwap or Home previews) */}
       <div className="px-2 sm:px-3 pt-1.5">
-        {(() => {
-          const canPreviewShell = aiAvatarGate.enabled || Boolean(isAdmin && serverAdminVerified) || import.meta.env.DEV;
-          const isGateOff = !aiAvatarGate.enabled;
-
-          return (
-            <div className="w-full max-w-5xl mx-auto px-0.5 sm:px-3">
-              <div className={`rounded-2xl ${NEON_VIOLET_CARD_SURFACE} p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg`}>
-                <div className="flex items-start sm:items-center gap-3 min-w-0">
-                  <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-purple-500/25 to-pink-500/25 border border-purple-400/40 flex items-center justify-center shrink-0">
-                    <UserRound className="w-5 h-5 text-pink-300" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm sm:text-base font-extrabold font-display text-white tracking-tight">
-                        AI Avatar Studio
-                      </h3>
-                      <span className="text-[11px] font-medium text-purple-300">
-                        {isGateOff ? '· Coming Soon' : '· Talking & Singing Avatars'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-stone-300 mt-0.5 leading-snug">
-                      {isGateOff
-                        ? 'Speak your script or lip-sync your photo with audio. Currently unavailable for customers until release checks pass.'
-                        : 'Make your photo speak your script or sing along with your audio.'}
-                    </p>
-                  </div>
-                </div>
-
-                {aiAvatarGate.enabled ? (
-                  <button
-                    type="button"
-                    onClick={() => openAvatarStudio(false)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-all whitespace-nowrap"
-                  >
-                    <UserRound className="w-4 h-4 shrink-0" />
-                    <span>Create AI Avatar</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
-                  </button>
-                ) : canPreviewShell ? (
-                  <button
-                    type="button"
-                    onClick={() => openAvatarStudio(true)}
-                    className={`min-h-[44px] px-4 py-2.5 rounded-xl ${NEON_VIOLET_OPTION_SURFACE} text-purple-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-all whitespace-nowrap`}
-                  >
-                    <Lock className="w-3.5 h-3.5 text-pink-300 shrink-0" />
-                    <span>Create AI Avatar (Preview Shell)</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled
-                    aria-disabled="true"
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#161922] border border-white/10 text-stone-400 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shrink-0 cursor-not-allowed whitespace-nowrap"
-                  >
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Unavailable · Coming Soon</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        <AvatarPromoBanner
+          gateEnabled={aiAvatarGate.enabled}
+          canPreview={aiAvatarGate.enabled || Boolean(isAdmin && serverAdminVerified) || import.meta.env.DEV}
+          onOpen={openAvatarStudio}
+        />
       </div>
 
       {/* PRIORITY 1.5: DYNAMIC FACE SWAP SCENE GALLERY */}
