@@ -778,8 +778,8 @@ export class InMemoryFirestoreMock {
           }
         } else if (sortField) {
           matching.sort((a, b) => {
-            const av = a.data()[sortField] ?? '';
-            const bv = b.data()[sortField] ?? '';
+            const av = sortField === '__name__' ? a.id : a.data()[sortField] ?? '';
+            const bv = sortField === '__name__' ? b.id : b.data()[sortField] ?? '';
             return sortDir === 'desc' ? String(bv).localeCompare(String(av)) : String(av).localeCompare(String(bv));
           });
         }
@@ -6611,21 +6611,21 @@ export class ProductionDatabase {
       }
 
       const remoteGens = fsDb ? await this.queryCollectionDocsForUser('generations', 'userId', userId) : [];
-      const genMap = new Map<string, Generation>();
-      remoteGens.forEach((d) => genMap.set(d.id, d.data as Generation));
+      const genEntries = new Map<string, { docId: string; gen: Generation }>();
+      remoteGens.forEach((d) => genEntries.set(d.id, { docId: d.id, gen: d.data as Generation }));
       (this.db.generations || [])
         .filter((g) => g.userId === userId)
         .forEach((g) => {
-          if (!genMap.has(g.id)) genMap.set(g.id, g);
+          if (!genEntries.has(g.id)) genEntries.set(g.id, { docId: g.id, gen: g });
         });
 
       const preservedGens: Generation[] = [];
-      const deletableGens: Generation[] = [];
-      for (const gen of genMap.values()) {
-        if (this.isGenerationUnresolvedForDeletion(gen, unresolvedLockGenIds)) {
-          preservedGens.push(gen);
+      const deletableGenEntries: Array<{ docId: string; gen: Generation }> = [];
+      for (const entry of genEntries.values()) {
+        if (this.isGenerationUnresolvedForDeletion(entry.gen, unresolvedLockGenIds) || unresolvedLockGenIds.has(entry.docId)) {
+          preservedGens.push(entry.gen);
         } else {
-          deletableGens.push(gen);
+          deletableGenEntries.push(entry);
         }
       }
 
@@ -6648,8 +6648,8 @@ export class ProductionDatabase {
           if (!profileMap.has(p.id)) profileMap.set(p.id, p);
         });
 
-      for (const prof of profileMap.values()) {
-        if (preservedProfileIds.has(prof.id)) {
+      for (const [docId, prof] of profileMap.entries()) {
+        if (preservedProfileIds.has(docId) || (prof.id && preservedProfileIds.has(prof.id))) {
           if (prof.photoFileId) preservedMediaFileIds.add(path.basename(prof.photoFileId));
           if (prof.voiceSampleFileId) preservedMediaFileIds.add(path.basename(prof.voiceSampleFileId));
         }
@@ -6895,13 +6895,15 @@ export class ProductionDatabase {
 
       // STEP 10: Delete settled (non-unresolved) generations with awaited Firestore deletes
       let deletedGenCount = 0;
-      for (const gen of deletableGens) {
+      const deletableGenIds = new Set<string>();
+      for (const entry of deletableGenEntries) {
         if (fsDb) {
-          await fsDb.collection('generations').doc(gen.id).delete();
+          await fsDb.collection('generations').doc(entry.docId).delete();
         }
+        deletableGenIds.add(entry.docId);
+        if (entry.gen.id) deletableGenIds.add(entry.gen.id);
         deletedGenCount++;
       }
-      const deletableGenIds = new Set(deletableGens.map((g) => g.id));
       this.db.generations = (this.db.generations || []).filter((g) => !deletableGenIds.has(g.id));
       summary.generationsDeleted += deletedGenCount;
       record.stepProgress!.generationsDeleted = true;
@@ -6909,12 +6911,15 @@ export class ProductionDatabase {
 
       // STEP 11: Delete unpinned avatar_profiles + user_likes
       let deletedProfilesCount = 0;
-      for (const prof of profileMap.values()) {
-        if (preservedProfileIds.has(prof.id)) continue;
+      for (const [docId, prof] of profileMap.entries()) {
+        if (preservedProfileIds.has(docId) || (prof.id && preservedProfileIds.has(prof.id))) continue;
         if (fsDb) {
-          await fsDb.collection('avatar_profiles').doc(prof.id).delete();
+          await fsDb.collection('avatar_profiles').doc(docId).delete();
         }
-        if (this.db.avatarProfiles?.[prof.id]) {
+        if (this.db.avatarProfiles?.[docId]) {
+          delete this.db.avatarProfiles[docId];
+        }
+        if (prof.id && this.db.avatarProfiles?.[prof.id]) {
           delete this.db.avatarProfiles[prof.id];
         }
         deletedProfilesCount++;

@@ -188,11 +188,25 @@ async function main() {
       createdAt: new Date().toISOString(),
       isAiGenerated: true
     });
-    await fsMock.collection('avatar_profiles').doc(`prof_del1_${Date.now()}`).set({
-      id: `prof_del1_${Date.now()}`,
+    const profDel1Ts = Date.now();
+    const profDel1Id = `prof_del1_${profDel1Ts}`;
+    const profDel1MismatchDocId = `prof_del1_legacy_doc_${profDel1Ts}`;
+    await fsMock.collection('avatar_profiles').doc(profDel1Id).set({
+      id: profDel1Id,
       userId: uid1,
       name: 'Test Avatar 1',
       photoFileId: savedFiles1[2].fileId,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      consentStatus: 'accepted',
+      consentVersion: 'v1'
+    });
+    // Also seed a document whose Firestore doc.id differs from data.id (reproduces the CI 1ms Date.now() skew root cause)
+    await fsMock.collection('avatar_profiles').doc(profDel1MismatchDocId).set({
+      id: `prof_del1_legacy_field_${profDel1Ts + 1}`,
+      userId: uid1,
+      name: 'Test Avatar Legacy Skew',
+      photoFileId: savedFiles1[3].fileId,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       consentStatus: 'accepted',
@@ -220,6 +234,7 @@ async function main() {
     const lDoc1 = await fsMock.collection('user_likes').doc(uid1).get();
     const gSnap1 = await fsMock.collection('generations').where('userId', '==', uid1).get();
     const apSnap1 = await fsMock.collection('avatar_profiles').where('userId', '==', uid1).get();
+    const apMismatchDoc1 = await fsMock.collection('avatar_profiles').doc(profDel1MismatchDocId).get();
     const delDoc1 = await fsMock.collection('account_deletions').doc(uid1).get();
 
     assert(
@@ -237,6 +252,7 @@ async function main() {
         !lDoc1.exists &&
         gSnap1.empty &&
         apSnap1.empty &&
+        !apMismatchDoc1.exists &&
         delDoc1.exists &&
         delDoc1.data()?.status === 'completed' &&
         delDoc1.data()?.stepProgress?.readBackVerified === true,
