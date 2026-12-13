@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.aiprimestudio.app.data.model.GenerationItem
+import com.aiprimestudio.app.data.model.TemplateItem
 import com.aiprimestudio.app.data.repository.AppRepository
 import com.aiprimestudio.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +89,19 @@ fun StudioScreen(
     var reportReason by remember { mutableStateOf("Inappropriate Content") }
 
     var myCreations by remember { mutableStateOf<List<GenerationItem>>(emptyList()) }
+    var templates by remember { mutableStateOf<List<TemplateItem>>(emptyList()) }
+    val targetTemplateId = selectedTemplateId ?: "tpl_full_swag_1"
+    var likenessConsentAccepted by rememberSaveable(targetTemplateId) { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val tplRes = repository.fetchTemplates()
+        if (tplRes.isSuccess) {
+            templates = tplRes.getOrNull() ?: emptyList()
+        }
+    }
+
+    val selectedTemplate = templates.find { it.id == targetTemplateId }
+    val requiresLikenessConsent = selectedTemplate?.requiresLikenessConsent == true
 
     // Refresh creations list when user logs in
     LaunchedEffect(user) {
@@ -261,6 +276,57 @@ fun StudioScreen(
             )
         }
 
+        if (requiresLikenessConsent) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = if (likenessConsentAccepted) EmeraldSuccess.copy(alpha = 0.7f) else AmberGold.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable(enabled = !isGenerating) {
+                        likenessConsentAccepted = !likenessConsentAccepted
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Checkbox(
+                        checked = likenessConsentAccepted,
+                        onCheckedChange = { if (!isGenerating) likenessConsentAccepted = it },
+                        enabled = !isGenerating,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = AmberGold,
+                            uncheckedColor = TextSecondary,
+                            checkmarkColor = Color.Black
+                        )
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Likeness & Face Swap Permission",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AmberGold
+                        )
+                        Text(
+                            text = "I confirm I have permission and consent to use the face(s) in this photo/video for Face Swap.",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
 
         // Generate Action Button
@@ -278,9 +344,28 @@ fun StudioScreen(
                     statusMessage = "Please select a photo first."
                     return@Button
                 }
+                if (requiresLikenessConsent && !likenessConsentAccepted) {
+                    statusMessage = "Please confirm likeness permission and consent before generating this FaceSwap video."
+                    return@Button
+                }
 
                 scope.launch {
                     try {
+                        // Resolve template metadata if not loaded yet before any upload occurs
+                        var resolvedTemplate = selectedTemplate
+                        if (resolvedTemplate == null && templates.isEmpty()) {
+                            val tplRes = repository.fetchTemplates()
+                            if (tplRes.isSuccess) {
+                                templates = tplRes.getOrNull() ?: emptyList()
+                                resolvedTemplate = templates.find { it.id == targetTemplateId }
+                            }
+                        }
+                        val resolvedRequiresConsent = resolvedTemplate?.requiresLikenessConsent == true
+                        if (resolvedRequiresConsent && !likenessConsentAccepted) {
+                            statusMessage = "Please confirm likeness permission and consent before generating this FaceSwap video."
+                            return@launch
+                        }
+
                         isGenerating = true
                         currentStep = "Compressing"
                         statusMessage = "Compressing & preparing image..."
@@ -313,11 +398,11 @@ fun StudioScreen(
                         // 3. Create generation job
                         currentStep = "Queued"
                         statusMessage = "Submitting generation job to GPU..."
-                        val targetTemplateId = selectedTemplateId ?: "tpl_full_swag_1"
                         val createResult = repository.createGeneration(
                             templateId = targetTemplateId,
                             inputMediaUrl = mediaUrl,
-                            customPrompt = prompt
+                            customPrompt = prompt,
+                            likenessConsentAccepted = if (resolvedRequiresConsent && likenessConsentAccepted) true else null
                         )
 
                         if (createResult.isFailure) {

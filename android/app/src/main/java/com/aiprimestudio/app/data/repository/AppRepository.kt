@@ -232,17 +232,27 @@ class AppRepository(
         }
     }
 
+    class PlayVerificationException(
+        message: String,
+        val retryable: Boolean = false,
+        val acknowledgementPending: Boolean = false,
+        val consumptionPending: Boolean = false,
+        val reconciliationRequired: Boolean = false
+    ) : Exception(message)
+
     suspend fun createGeneration(
         templateId: String,
         inputMediaUrl: String,
-        customPrompt: String? = null
+        customPrompt: String? = null,
+        likenessConsentAccepted: Boolean? = null
     ): Result<CreateGenerationResponse> {
         val currentToken = _token.value ?: return Result.failure(Exception("Sign in required to create generation"))
         return try {
             val req = CreateGenerationRequest(
                 templateId = templateId,
                 inputMediaUrl = inputMediaUrl,
-                customPrompt = customPrompt
+                customPrompt = customPrompt,
+                likenessConsentAccepted = if (likenessConsentAccepted == true) true else null
             )
             val response = apiService.createGeneration("Bearer $currentToken", req)
             if (response.isSuccessful && response.body() != null) {
@@ -331,7 +341,9 @@ class AppRepository(
         purchaseToken: String,
         orderId: String? = null
     ): Result<GooglePlayVerifyResponse> {
-        val currentToken = _token.value ?: return Result.failure(Exception("Login required to sync purchase"))
+        val currentToken = _token.value ?: return Result.failure(
+            PlayVerificationException("Sign in with Google first to verify purchase", retryable = true)
+        )
         return try {
             val req = GooglePlayVerifyRequest(
                 productId = productId,
@@ -341,19 +353,70 @@ class AppRepository(
             val response = apiService.verifyGooglePlayPurchase("Bearer $currentToken", req)
             if (response.isSuccessful && response.body() != null) {
                 val result = response.body()!!
-                if (result.success && result.verified) {
+                // Strict non-implicit contract: never accept success=true alone or missing verified field
+                if (result.success == true && result.verified == true) {
                     refreshProfile()
                     Result.success(result)
                 } else {
-                    Result.failure(Exception(result.error ?: result.message ?: "Verification rejected"))
+                    val msg = result.error
+                        ?: if (result.success == true && result.verified != true) {
+                            "Server verification response missing explicit verified confirmation."
+                        } else {
+                            result.message ?: "Verification rejected"
+                        }
+                    Result.failure(
+                        PlayVerificationException(
+                            message = msg,
+                            retryable = result.retryable == true ||
+                                result.acknowledgementPending == true ||
+                                result.consumptionPending == true,
+                            acknowledgementPending = result.acknowledgementPending == true,
+                            consumptionPending = result.consumptionPending == true,
+                            reconciliationRequired = result.reconciliationRequired == true
+                        )
+                    )
                 }
             } else if (response.isSuccessful && response.body() == null) {
-                Result.failure(Exception("HTTP ${response.code()}: Empty verification response from server"))
+                Result.failure(PlayVerificationException("HTTP ${response.code()}: Empty verification response from server", retryable = true))
             } else {
-                Result.failure(Exception(extractErrorMessage(response)))
+                val errBodyStr = try { response.errorBody()?.string() } catch (_: Exception) { null }
+                var retryable = response.code() >= 500
+                var ackPending = false
+                var consumePending = false
+                var reconciliationReq = false
+                var parsedMsg: String? = null
+                if (!errBodyStr.isNullOrBlank()) {
+                    try {
+                        val json = JsonParser.parseString(errBodyStr).asJsonObject
+                        parsedMsg = json.get("error")?.takeIf { !it.isJsonNull }?.asString
+                        if (json.has("retryable") && !json.get("retryable").isJsonNull) {
+                            retryable = json.get("retryable").asBoolean
+                        }
+                        if (json.has("acknowledgementPending") && !json.get("acknowledgementPending").isJsonNull) {
+                            ackPending = json.get("acknowledgementPending").asBoolean
+                        }
+                        if (json.has("consumptionPending") && !json.get("consumptionPending").isJsonNull) {
+                            consumePending = json.get("consumptionPending").asBoolean
+                        }
+                        if (json.has("reconciliationRequired") && !json.get("reconciliationRequired").isJsonNull) {
+                            reconciliationReq = json.get("reconciliationRequired").asBoolean
+                        }
+                    } catch (_: Exception) {}
+                }
+                val finalMessage = parsedMsg?.let { "HTTP ${response.code()}: $it" }
+                    ?: "HTTP ${response.code()}: Verification request failed"
+                Result.failure(
+                    PlayVerificationException(
+                        message = finalMessage,
+                        retryable = retryable,
+                        acknowledgementPending = ackPending,
+                        consumptionPending = consumePending,
+                        reconciliationRequired = reconciliationReq
+                    )
+                )
             }
         } catch (e: Exception) {
-            Result.failure(Exception(formatSafeException(e)))
+            Result.failure(PlayVerificationException(formatSafeException(e), retryable = true))
         }
     }
 

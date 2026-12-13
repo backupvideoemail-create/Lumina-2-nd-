@@ -61,6 +61,9 @@ jobs:
       - name: Account Deletion Cascade Verification (isolated mocks, no live DB/R2)
         run: npm run test:deletion
 
+      - name: Google Play Billing & Android Consent Verification (isolated mocks, no live Play API/DB)
+        run: npm run test:googleplay
+
       - name: Web Build & Provenance
         env:
           COMMIT_SHA: ${{ github.sha }}

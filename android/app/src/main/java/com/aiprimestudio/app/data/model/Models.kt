@@ -55,7 +55,11 @@ data class TemplateItem(
     @SerializedName("costCredits") val costCredits: Int? = null,
     @SerializedName("creditsCost") val creditsCost: Int? = null,
     @SerializedName("badge") val badge: String? = null,
-    @SerializedName("type") val type: String? = null
+    @SerializedName("type") val type: String? = null,
+    @SerializedName("provider") val provider: String? = null,
+    @SerializedName("adapter") val adapter: String? = null,
+    @SerializedName("isFaceSwap") val isFaceSwap: Boolean? = null,
+    @SerializedName("workflow") val workflow: String? = null
 ) {
     val displayImage: String
         get() {
@@ -78,6 +82,15 @@ data class TemplateItem(
 
     val displayCredits: Int
         get() = creditCost ?: costCredits ?: creditsCost ?: 10
+
+    val requiresLikenessConsent: Boolean
+        get() {
+            val isVideo = type?.equals("video", ignoreCase = true) == true
+            if (!isVideo) return false
+            val prov = provider?.trim()?.lowercase()
+            val adp = adapter?.trim()
+            return prov == "higgsfield" || adp == "faceSwapAdapter" || isFaceSwap == true
+        }
 }
 
 data class TemplatesResponse(
@@ -127,7 +140,8 @@ data class UploadMediaResponse(
 data class CreateGenerationRequest(
     @SerializedName("templateId") val templateId: String,
     @SerializedName("inputMediaUrl") val inputMediaUrl: String,
-    @SerializedName("customPrompt") val customPrompt: String? = null
+    @SerializedName("customPrompt") val customPrompt: String? = null,
+    @SerializedName("likenessConsentAccepted") val likenessConsentAccepted: Boolean? = null
 )
 
 data class CreateGenerationResponse(
@@ -188,12 +202,27 @@ data class GooglePlayVerifyRequest(
 )
 
 data class GooglePlayVerifyResponse(
-    @SerializedName("success") val success: Boolean = false,
-    @SerializedName("verified") val verified: Boolean = false,
+    @SerializedName("success") val success: Boolean? = null,
+    @SerializedName("verified") val verified: Boolean? = null,
+    @SerializedName("developerApiVerified") val developerApiVerified: Boolean? = null,
+    @SerializedName("duplicate") val duplicate: Boolean? = null,
+    @SerializedName("serverAcknowledged") val serverAcknowledged: Boolean? = null,
+    @SerializedName("serverConsumed") val serverConsumed: Boolean? = null,
+    @SerializedName("acknowledgementPending") val acknowledgementPending: Boolean? = null,
+    @SerializedName("consumptionPending") val consumptionPending: Boolean? = null,
+    @SerializedName("retryable") val retryable: Boolean? = null,
+    @SerializedName("reconciliationRequired") val reconciliationRequired: Boolean? = null,
+    @SerializedName("creditsAdded") val creditsAdded: Int? = null,
+    @SerializedName("orderId") val orderId: String? = null,
+    @SerializedName("basePlanId") val basePlanId: String? = null,
+    @SerializedName("offerId") val offerId: String? = null,
+    @SerializedName("expiryTime") val expiryTime: String? = null,
     @SerializedName("message") val message: String? = null,
     @SerializedName("wallet") val wallet: Wallet? = null,
     @SerializedName("subscription") val subscription: UserSubscription? = null,
-    @SerializedName("error") val error: String? = null
+    @SerializedName("profile") val profile: UserProfile? = null,
+    @SerializedName("error") val error: String? = null,
+    @SerializedName("code") val code: String? = null
 )
 
 data class DeleteAccountResponse(

@@ -1,0 +1,987 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+
+process.env.NODE_ENV = 'test';
+process.env.IS_ISOLATED_TEST = 'true';
+process.env.DISABLE_AUTO_START_SERVER = 'true';
+
+async function runGooglePlayBillingTests() {
+  const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
+  const { app: prodServerApp, __setServerTestDeps } = await import('../server.ts');
+  const { googlePlayService } = await import('../src/services/billing/googlePlayService.ts');
+
+  let passed = 0;
+  let failed = 0;
+
+  function assert(condition: boolean, message: string) {
+    if (condition) {
+      console.log(`[PASS] ${message}`);
+      passed++;
+    } else {
+      console.error(`[FAIL] ${message}`);
+      failed++;
+    }
+  }
+
+  // Generate an ephemeral RSA keypair in memory for Google Play OAuth JWT signing (never persisted, zero real secrets)
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const testPrivateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const prevServiceAccountJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+  const prevBypassPlay = process.env.BYPASS_PLAY_VERIFY;
+  process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON = JSON.stringify({
+    client_email: 'play-verify-test@ai-prime-studio.iam.gserviceaccount.com',
+    private_key: testPrivateKeyPem
+  });
+  process.env.BYPASS_PUBSUB_AUTH = 'true';
+
+  const originalFetch = globalThis.fetch;
+
+  interface MockPlayRouteBehavior {
+    subV2Handler?: (token: string, url: string) => { status: number; body: any };
+    subV1Handler?: (subId: string, token: string, url: string) => { status: number; body: any };
+    ackHandler?: (subId: string, token: string) => { status: number; body?: any };
+    productHandler?: (productId: string, token: string) => { status: number; body: any };
+    consumeHandler?: (productId: string, token: string) => { status: number; body?: any };
+  }
+
+  const playCallsLog: string[] = [];
+  let mockBehavior: MockPlayRouteBehavior = {};
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (urlStr === 'https://oauth2.googleapis.com/token') {
+      playCallsLog.push('oauth_token');
+      return new Response(JSON.stringify({ access_token: 'mock_play_access_token', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    if (urlStr.startsWith('https://androidpublisher.googleapis.com/')) {
+      const subV2Match = urlStr.match(/\/purchases\/subscriptionsv2\/tokens\/([^/?]+)$/);
+      if (subV2Match && (!init?.method || init.method.toUpperCase() === 'GET')) {
+        const token = decodeURIComponent(subV2Match[1]);
+        playCallsLog.push(`sub_v2_get:${token}`);
+        const res = mockBehavior.subV2Handler
+          ? mockBehavior.subV2Handler(token, urlStr)
+          : { status: 404, body: { error: { code: 404, message: 'Not mocked' } } };
+        return new Response(JSON.stringify(res.body), {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+
+      const subAckMatch = urlStr.match(/\/purchases\/subscriptions\/([^/]+)\/tokens\/([^:]+):acknowledge$/);
+      if (subAckMatch) {
+        const subId = decodeURIComponent(subAckMatch[1]);
+        const token = decodeURIComponent(subAckMatch[2]);
+        playCallsLog.push(`sub_ack:${subId}:${token}`);
+        const res = mockBehavior.ackHandler ? mockBehavior.ackHandler(subId, token) : { status: 204 };
+        return res.status === 204
+          ? new Response(null, { status: 204 })
+          : new Response(JSON.stringify(res.body || {}), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const subV1Match = urlStr.match(/\/purchases\/subscriptions\/([^/]+)\/tokens\/([^/?]+)$/);
+      if (subV1Match && (!init?.method || init.method.toUpperCase() === 'GET')) {
+        const subId = decodeURIComponent(subV1Match[1]);
+        const token = decodeURIComponent(subV1Match[2]);
+        playCallsLog.push(`sub_v1_get:${subId}:${token}`);
+        const res = mockBehavior.subV1Handler
+          ? mockBehavior.subV1Handler(subId, token, urlStr)
+          : { status: 404, body: { error: 'Not mocked' } };
+        return new Response(JSON.stringify(res.body), {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+
+      const prodConsumeMatch = urlStr.match(/\/purchases\/products\/([^/]+)\/tokens\/([^:]+):consume$/);
+      if (prodConsumeMatch) {
+        const prodId = decodeURIComponent(prodConsumeMatch[1]);
+        const token = decodeURIComponent(prodConsumeMatch[2]);
+        playCallsLog.push(`prod_consume:${prodId}:${token}`);
+        const res = mockBehavior.consumeHandler ? mockBehavior.consumeHandler(prodId, token) : { status: 204 };
+        return res.status === 204
+          ? new Response(null, { status: 204 })
+          : new Response(JSON.stringify(res.body || {}), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const prodGetMatch = urlStr.match(/\/purchases\/products\/([^/]+)\/tokens\/([^/?]+)$/);
+      if (prodGetMatch && (!init?.method || init.method.toUpperCase() === 'GET')) {
+        const prodId = decodeURIComponent(prodGetMatch[1]);
+        const token = decodeURIComponent(prodGetMatch[2]);
+        playCallsLog.push(`prod_get:${prodId}:${token}`);
+        const res = mockBehavior.productHandler
+          ? mockBehavior.productHandler(prodId, token)
+          : { status: 404, body: { error: 'Not mocked' } };
+        return new Response(JSON.stringify(res.body), {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+    }
+
+    return originalFetch(input as any, init);
+  }) as typeof fetch;
+
+  const fsMock = new InMemoryFirestoreMock();
+  const baseDb = new ProductionDatabase(undefined, { firestoreOverride: fsMock as any, persistToDisk: false });
+
+  let injectCreditWalletFailure: ((userId: string, orderId: string) => Error | null) | null = null;
+  const dbProxy = new Proxy(baseDb, {
+    get(target, prop) {
+      if (prop === 'creditWallet') {
+        return async (...args: any[]) => {
+          const [userId, _amount, _desc, orderId] = args;
+          if (injectCreditWalletFailure) {
+            const err = injectCreditWalletFailure(String(userId), String(orderId || ''));
+            if (err) throw err;
+          }
+          return (target as any).creditWallet(...args);
+        };
+      }
+      const val = (target as any)[prop];
+      return typeof val === 'function' ? val.bind(target) : val;
+    }
+  });
+
+  const userAUid = `gplay_user_a_${Date.now()}`;
+  const userBUid = `gplay_user_b_${Date.now()}`;
+  const userCUid = `gplay_user_c_${Date.now()}`;
+  const tokenUserA = 'mock_fb_token_play_user_a';
+  const tokenUserB = 'mock_fb_token_play_user_b';
+  const tokenUserC = 'mock_fb_token_play_user_c';
+
+  __setServerTestDeps({
+    db: dbProxy,
+    verifyFirebaseToken: async (idToken: string) => {
+      if (idToken === tokenUserA) {
+        return {
+          uid: userAUid,
+          email: 'playuser.a@gmail.com',
+          emailVerified: true,
+          name: 'Play User A',
+          signInProvider: 'google.com'
+        };
+      }
+      if (idToken === tokenUserB) {
+        return {
+          uid: userBUid,
+          email: 'playuser.b@gmail.com',
+          emailVerified: true,
+          name: 'Play User B',
+          signInProvider: 'google.com'
+        };
+      }
+      if (idToken === tokenUserC) {
+        return {
+          uid: userCUid,
+          email: 'playuser.c@gmail.com',
+          emailVerified: true,
+          name: 'Play User C',
+          signInProvider: 'google.com'
+        };
+      }
+      return null;
+    },
+    resetRateLimits: true
+  });
+
+  const server = http.createServer(prodServerApp);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as any).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function signIn(idToken: string) {
+    const r = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken })
+    });
+    return r.json() as Promise<{ token: string; user: { id: string } }>;
+  }
+
+  async function verifyPurchaseHttp(authToken: string, body: Record<string, any>) {
+    const r = await fetch(`${baseUrl}/api/billing/googleplay/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify(body)
+    });
+    return { status: r.status, body: await r.json() };
+  }
+
+  async function postRtdn(payload: Record<string, any>, messageId: string) {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+    const r = await fetch(`${baseUrl}/api/billing/googleplay/rtdn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: {
+          messageId,
+          data: encoded
+        }
+      })
+    });
+    return { status: r.status, body: await r.json() };
+  }
+
+  try {
+    const sessionA = await signIn(tokenUserA);
+    const sessionB = await signIn(tokenUserB);
+    const bearerA = sessionA.token;
+    const bearerB = sessionB.token;
+    const userAId = sessionA.user.id;
+
+    console.log('\n--- SUITE 1: Fresh Verified Subscription & Top-Up API Contracts ---');
+    const futureExpiryIso = new Date(Date.now() + 7 * 86400_000).toISOString();
+    const introExpiryIso = new Date(Date.now() + 24 * 3600_000).toISOString();
+    const introStartIso = new Date().toISOString();
+
+    mockBehavior = {
+      subV2Handler: (token) => {
+        if (token === 'tok_double_intro') {
+          return {
+            status: 200,
+            body: {
+              subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+              acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING',
+              startTime: introStartIso,
+              expiryTime: introExpiryIso,
+              latestOrderId: 'GPA.1111-0001-0001..0',
+              lineItems: [
+                {
+                  productId: 'sub_double_bonanza_weekly',
+                  latestSuccessfulOrderId: 'GPA.1111-0001-0001..0',
+                  expiryTime: introExpiryIso,
+                  offerDetails: {
+                    basePlanId: 'weekly-base-499',
+                    offerId: 'intro-1rs-24h',
+                    offerTags: ['intro']
+                  }
+                }
+              ]
+            }
+          };
+        }
+        if (token === 'tok_weekly_creator') {
+          return {
+            status: 200,
+            body: {
+              subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+              acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+              startTime: introStartIso,
+              expiryTime: futureExpiryIso,
+              lineItems: [
+                {
+                  productId: 'sub_weekly_creator',
+                  latestSuccessfulOrderId: 'GPA.2222-0001',
+                  expiryTime: futureExpiryIso,
+                  offerDetails: { basePlanId: 'weekly-199' }
+                }
+              ]
+            }
+          };
+        }
+        if (token === 'tok_monthly_creator') {
+          return {
+            status: 200,
+            body: {
+              subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+              acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+              startTime: introStartIso,
+              expiryTime: new Date(Date.now() + 30 * 86400_000).toISOString(),
+              lineItems: [
+                {
+                  productId: 'sub_monthly_creator',
+                  latestSuccessfulOrderId: 'GPA.3333-0001',
+                  offerDetails: { basePlanId: 'monthly-998' }
+                }
+              ]
+            }
+          };
+        }
+        return { status: 404, body: { error: 'unknown' } };
+      },
+      ackHandler: () => ({ status: 204 }),
+      productHandler: (prodId, token) => ({
+        status: 200,
+        body: {
+          orderId: `GPA.TOPUP.${prodId}.${token}`,
+          purchaseState: 0,
+          consumptionState: 0,
+          acknowledgementState: 0
+        }
+      }),
+      consumeHandler: () => ({ status: 204 })
+    };
+
+    const resIntro = await verifyPurchaseHttp(bearerA, {
+      productId: 'sub_double_bonanza_weekly',
+      purchaseToken: 'tok_double_intro',
+      orderId: 'GPA.1111-0001-0001..0',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      resIntro.status === 200 &&
+        resIntro.body.success === true &&
+        resIntro.body.verified === true &&
+        resIntro.body.developerApiVerified === true &&
+        resIntro.body.duplicate === false &&
+        resIntro.body.serverAcknowledged === true &&
+        resIntro.body.creditsAdded === 40 &&
+        resIntro.body.basePlanId === 'weekly-base-499' &&
+        resIntro.body.offerId === 'intro-1rs-24h' &&
+        resIntro.body.wallet?.balance === 40,
+      'Double Bonanza ₹1 intro verified returns explicit verified=true, developerApiVerified=true, serverAcknowledged=true, 40 credits, basePlanId & offerId'
+    );
+
+    const resWeekly = await verifyPurchaseHttp(bearerA, {
+      productId: 'sub_weekly_creator',
+      purchaseToken: 'tok_weekly_creator',
+      orderId: 'GPA.2222-0001',
+      packageName: 'com.aiprimestudio.app'
+    });
+    const resMonthly = await verifyPurchaseHttp(bearerA, {
+      productId: 'sub_monthly_creator',
+      purchaseToken: 'tok_monthly_creator',
+      orderId: 'GPA.3333-0001',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      resWeekly.status === 200 && resWeekly.body.verified === true && resWeekly.body.creditsAdded === 230 &&
+        resMonthly.status === 200 && resMonthly.body.verified === true && resMonthly.body.creditsAdded === 1200,
+      'sub_weekly_creator (230 credits) and sub_monthly_creator (1200 credits) both verified & credited'
+    );
+
+    // All 4 configured Top-Ups: 45, 95, 200, 420
+    const expectedTopUps: Array<[string, number]> = [
+      ['topup_49', 45],
+      ['topup_99', 95],
+      ['topup_199', 200],
+      ['topup_399', 420]
+    ];
+    let topUpTotalAdded = 0;
+    for (const [packId, expectedCredits] of expectedTopUps) {
+      const r = await verifyPurchaseHttp(bearerA, {
+        productId: packId,
+        purchaseToken: `tok_${packId}_1`,
+        packageName: 'com.aiprimestudio.app'
+      });
+      topUpTotalAdded += r.body.creditsAdded || 0;
+      assert(
+        r.status === 200 &&
+          r.body.success === true &&
+          r.body.verified === true &&
+          r.body.developerApiVerified === true &&
+          r.body.serverConsumed === true &&
+          r.body.consumptionPending === false &&
+          r.body.creditsAdded === expectedCredits,
+        `Top-up ${packId} returns verified=true, serverConsumed=true, creditsAdded=${expectedCredits}`
+      );
+    }
+    const walletAfterAllPacks = await baseDb.getWalletAuthoritative(userAId);
+    assert(
+      walletAfterAllPacks.balance === 40 + 230 + 1200 + 45 + 95 + 200 + 420,
+      `Wallet balance equals exact sum 2230 (got ${walletAfterAllPacks.balance})`
+    );
+
+    console.log('\n--- SUITE 2: Idempotent Duplicate Retries & Concurrent Locking ---');
+    const dupSub = await verifyPurchaseHttp(bearerA, {
+      productId: 'sub_double_bonanza_weekly',
+      purchaseToken: 'tok_double_intro',
+      orderId: 'GPA.1111-0001-0001..0',
+      packageName: 'com.aiprimestudio.app'
+    });
+    const dupTopUp = await verifyPurchaseHttp(bearerA, {
+      productId: 'topup_49',
+      purchaseToken: 'tok_topup_49_1',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      dupSub.status === 200 &&
+        dupSub.body.success === true &&
+        dupSub.body.verified === true &&
+        dupSub.body.developerApiVerified === true &&
+        dupSub.body.duplicate === true &&
+        dupSub.body.serverAcknowledged === true &&
+        dupTopUp.status === 200 &&
+        dupTopUp.body.verified === true &&
+        dupTopUp.body.duplicate === true &&
+        dupTopUp.body.serverConsumed === true &&
+        (await baseDb.getWalletAuthoritative(userAId)).balance === 2230,
+      'Duplicate subscription & top-up retries return consistent verified=true, duplicate=true, serverAcknowledged/serverConsumed flags with ZERO double credits'
+    );
+
+    // Concurrent calls for the same fresh token serialized by inFlightGooglePlayVerifications
+    const beforeConcurrentBalance = (await baseDb.getWalletAuthoritative(userAId)).balance;
+    const [conc1, conc2] = await Promise.all([
+      verifyPurchaseHttp(bearerA, {
+        productId: 'topup_49',
+        purchaseToken: 'tok_topup_49_concurrent',
+        packageName: 'com.aiprimestudio.app'
+      }),
+      verifyPurchaseHttp(bearerA, {
+        productId: 'topup_49',
+        purchaseToken: 'tok_topup_49_concurrent',
+        packageName: 'com.aiprimestudio.app'
+      })
+    ]);
+    const afterConcurrentBalance = (await baseDb.getWalletAuthoritative(userAId)).balance;
+    assert(
+      conc1.status === 200 &&
+        conc2.status === 200 &&
+        conc1.body.verified === true &&
+        conc2.body.verified === true &&
+        afterConcurrentBalance - beforeConcurrentBalance === 45,
+      `Concurrent verify calls for same purchaseToken granted 45 credits ONCE (delta=${afterConcurrentBalance - beforeConcurrentBalance})`
+    );
+
+    console.log('\n--- SUITE 3: Strict Verification Rejections (Pending/Canceled/Mismatch/CrossUser/AckRetry) ---');
+    const guestAttempt = await fetch(`${baseUrl}/api/billing/googleplay/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productId: 'topup_49', purchaseToken: 't', packageName: 'com.aiprimestudio.app' })
+    });
+    assert(guestAttempt.status === 401, 'Unauthenticated guest cannot call /api/billing/googleplay/verify (HTTP 401)');
+
+    const badPkg = await verifyPurchaseHttp(bearerA, {
+      productId: 'topup_49',
+      purchaseToken: 'tok_bad_pkg',
+      packageName: 'com.evil.clone'
+    });
+    const badProd = await verifyPurchaseHttp(bearerA, {
+      productId: 'topup_99999',
+      purchaseToken: 'tok_bad_prod',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      badPkg.status === 400 && badPkg.body.verified === false && badPkg.body.success === false &&
+        badProd.status === 400 && badProd.body.verified === false && badProd.body.success === false,
+      'Package mismatch and unknown productId strictly fail with HTTP 400 verified=false'
+    );
+
+    // Cross-user claim attempt
+    const crossUserOrder = await verifyPurchaseHttp(bearerB, {
+      productId: 'sub_weekly_creator',
+      purchaseToken: 'tok_weekly_creator',
+      orderId: 'GPA.2222-0001',
+      packageName: 'com.aiprimestudio.app'
+    });
+    const crossUserTopUp = await verifyPurchaseHttp(bearerB, {
+      productId: 'topup_49',
+      purchaseToken: 'tok_topup_49_1',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      crossUserOrder.status === 403 && crossUserOrder.body.verified === false &&
+        crossUserTopUp.status === 403 && crossUserTopUp.body.verified === false &&
+        (await baseDb.getWalletAuthoritative(sessionB.user.id)).balance === 0,
+      'Cross-user token/order claim blocked with HTTP 403 verified=false and 0 credits for User B'
+    );
+
+    // Pending (state 2) & Canceled (state 1) top-ups must NOT be consumed or credited
+    playCallsLog.length = 0;
+    mockBehavior.productHandler = (_pid, token) => ({
+      status: 200,
+      body: {
+        orderId: `GPA.${token}`,
+        purchaseState: token === 'tok_pending_p' ? 2 : 1,
+        consumptionState: 0
+      }
+    });
+    const pendingRes = await verifyPurchaseHttp(bearerB, {
+      productId: 'topup_99',
+      purchaseToken: 'tok_pending_p',
+      packageName: 'com.aiprimestudio.app'
+    });
+    const canceledRes = await verifyPurchaseHttp(bearerB, {
+      productId: 'topup_99',
+      purchaseToken: 'tok_canceled_p',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      pendingRes.status === 400 && pendingRes.body.verified === false &&
+        canceledRes.status === 400 && canceledRes.body.verified === false &&
+        !playCallsLog.some((c) => c.startsWith('prod_consume:')) &&
+        (await baseDb.getWalletAuthoritative(sessionB.user.id)).balance === 0,
+      'Pending (state=2) and Canceled (state=1) purchases rejected (400 verified=false), NOT consumed, 0 credits'
+    );
+
+    // Subscription lineItems productId mismatch rejected
+    mockBehavior.subV2Handler = () => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        lineItems: [{ productId: 'sub_double_bonanza_weekly', latestSuccessfulOrderId: 'GPA.MISMATCH.1' }]
+      }
+    });
+    const mismatchProdRes = await verifyPurchaseHttp(bearerB, {
+      productId: 'sub_monthly_creator',
+      purchaseToken: 'tok_mismatch_prod',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      mismatchProdRes.status === 400 && mismatchProdRes.body.verified === false,
+      'Subscriptions v2 lineItems[0].productId mismatch rejected cleanly (400 verified=false)'
+    );
+
+    // Transient server-side ack/consume failure -> 502 retryable=true, 0 credits -> recovery retry -> 200 verified=true
+    let ackShouldFail = true;
+    mockBehavior.subV2Handler = () => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING',
+        expiryTime: futureExpiryIso,
+        lineItems: [{ productId: 'sub_weekly_creator', latestSuccessfulOrderId: 'GPA.ACK.RETRY.1' }]
+      }
+    });
+    mockBehavior.ackHandler = () => (ackShouldFail ? { status: 500 } : { status: 204 });
+    const ackFailRes = await verifyPurchaseHttp(bearerB, {
+      productId: 'sub_weekly_creator',
+      purchaseToken: 'tok_ack_retry_b',
+      packageName: 'com.aiprimestudio.app'
+    });
+    ackShouldFail = false;
+    const ackRecoverRes = await verifyPurchaseHttp(bearerB, {
+      productId: 'sub_weekly_creator',
+      purchaseToken: 'tok_ack_retry_b',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      ackFailRes.status === 502 &&
+        ackFailRes.body.verified === false &&
+        ackFailRes.body.retryable === true &&
+        ackFailRes.body.acknowledgementPending === true &&
+        ackRecoverRes.status === 200 &&
+        ackRecoverRes.body.verified === true &&
+        ackRecoverRes.body.serverAcknowledged === true &&
+        (await baseDb.getWalletAuthoritative(sessionB.user.id)).balance === 230,
+      'Transient server ack failure returns 502 retryable+acknowledgementPending with 0 credits; retry succeeds once with 230 credits'
+    );
+
+    // Missing GOOGLE_PLAY_SERVICE_ACCOUNT_JSON fails closed
+    const savedJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+    delete process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+    delete process.env.BYPASS_PLAY_VERIFY;
+    const noCredsRes = await googlePlayService.verifyPurchase('com.aiprimestudio.app', 'topup_49', 'tok_x', false);
+    process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON = savedJson;
+    assert(noCredsRes.verified === false && Boolean(noCredsRes.error?.includes('GOOGLE_PLAY_SERVICE_ACCOUNT_JSON')), 'Missing service account JSON fails closed');
+
+    console.log('\n--- SUITE 4: Subscriptions v1 Fallback & Field Audit ---');
+    mockBehavior.subV2Handler = () => ({ status: 404, body: { error: 'v2 unavailable' } });
+    mockBehavior.subV1Handler = () => ({
+      status: 200,
+      body: {
+        paymentState: 1,
+        acknowledgementState: 1,
+        startTimeMillis: String(Date.now() - 1000),
+        expiryTimeMillis: String(Date.now() + 7 * 86400_000),
+        orderId: 'GPA.V1.FALLBACK.1'
+      }
+    });
+    const v1FallbackRes = await verifyPurchaseHttp(bearerB, {
+      productId: 'sub_weekly_creator',
+      purchaseToken: 'tok_v1_fallback',
+      orderId: 'GPA.V1.FALLBACK.1',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      v1FallbackRes.status === 200 &&
+        v1FallbackRes.body.verified === true &&
+        Boolean(v1FallbackRes.body.expiryTime) &&
+        v1FallbackRes.body.basePlanId === null &&
+        v1FallbackRes.body.offerId === null,
+      'Subscriptions v1 fallback verifies paymentState=1 + expiryTimeMillis and exposes null basePlanId/offerId limitation'
+    );
+
+    console.log('\n--- SUITE 5: RTDN Lifecycle, Unknown Event Alerting & Voided Rejection ---');
+    // Dedicated User C activates Double Bonanza intro so mandateId = 'tok_double_rtdn' stays active on User C
+    const sessionC = await signIn(tokenUserC);
+    const bearerC = sessionC.token;
+    const userCId = sessionC.user.id;
+    mockBehavior.subV2Handler = (tok) => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        startTime: introStartIso,
+        expiryTime: introExpiryIso,
+        lineItems: [
+          {
+            productId: 'sub_double_bonanza_weekly',
+            latestSuccessfulOrderId: tok === 'tok_double_rtdn' ? 'GPA.9999-0001..0' : 'GPA.OTHER',
+            offerDetails: { basePlanId: 'weekly-base-499', offerId: 'intro-1rs-24h', offerTags: ['intro'] }
+          }
+        ]
+      }
+    });
+    await verifyPurchaseHttp(bearerC, {
+      productId: 'sub_double_bonanza_weekly',
+      purchaseToken: 'tok_double_rtdn',
+      orderId: 'GPA.9999-0001..0',
+      packageName: 'com.aiprimestudio.app'
+    });
+
+    // Renewal type=2 idempotency on double bonanza (User C)
+    mockBehavior.subV2Handler = () => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        startTime: introStartIso,
+        expiryTime: futureExpiryIso,
+        lineItems: [
+          {
+            productId: 'sub_double_bonanza_weekly',
+            latestSuccessfulOrderId: 'GPA.9999-0001..1',
+            offerDetails: { basePlanId: 'weekly-base-499' }
+          }
+        ]
+      }
+    });
+    const beforeRenewBal = (await baseDb.getWalletAuthoritative(userCId)).balance;
+    const rtdnRenew1 = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now()),
+        subscriptionNotification: {
+          notificationType: 2,
+          purchaseToken: 'tok_double_rtdn',
+          subscriptionId: 'sub_double_bonanza_weekly'
+        }
+      },
+      'rtdn_msg_renew_1'
+    );
+    const rtdnRenewDup = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now()),
+        subscriptionNotification: {
+          notificationType: 2,
+          purchaseToken: 'tok_double_rtdn',
+          subscriptionId: 'sub_double_bonanza_weekly'
+        }
+      },
+      'rtdn_msg_renew_1'
+    );
+    const afterRenewBal = (await baseDb.getWalletAuthoritative(userCId)).balance;
+    assert(
+      rtdnRenew1.status === 200 &&
+        rtdnRenewDup.status === 200 &&
+        rtdnRenewDup.body.status === 'already_processed' &&
+        afterRenewBal - beforeRenewBal === 400,
+      `RTDN renewal (type 2) granted 400 credits once and duplicate messageId ignored cleanly (delta=${afterRenewBal - beforeRenewBal})`
+    );
+
+    // Price change / pause schedule / pending purchase canceled (types 8, 11, 19, 20)
+    const rtdnType8 = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 100),
+        subscriptionNotification: { notificationType: 8, purchaseToken: 'tok_double_rtdn', subscriptionId: 'sub_double_bonanza_weekly' }
+      },
+      'rtdn_msg_type_8'
+    );
+    assert(rtdnType8.status === 200 && rtdnType8.body.status === 'success', 'RTDN notificationType=8 (price change confirmed) handled cleanly');
+
+    // Unknown RTDN notificationType=99 -> MUST emit alert & return 202 WITHOUT marking processed
+    const rtdnUnknown = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 200),
+        subscriptionNotification: { notificationType: 99, purchaseToken: 'tok_double_rtdn', subscriptionId: 'sub_double_bonanza_weekly' }
+      },
+      'rtdn_msg_unknown_99'
+    );
+    const unknownNotMarkedProcessed = !(await baseDb.isWebhookProcessed('rtdn_rtdn_msg_unknown_99'));
+    assert(
+      rtdnUnknown.status === 202 &&
+        rtdnUnknown.body.status === 'reconciliation_required' &&
+        rtdnUnknown.body.alertEmitted === true &&
+        unknownNotMarkedProcessed,
+      'Unknown RTDN type 99 emits alert, returns 202 reconciliation_required, and does NOT silently markWebhookProcessed'
+    );
+
+    // Unmapped subscription RTDN -> 202 reconciliation_required + alertEmitted
+    const rtdnUnmapped = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 250),
+        subscriptionNotification: { notificationType: 2, purchaseToken: 'tok_never_seen_before', subscriptionId: 'sub_weekly_creator' }
+      },
+      'rtdn_msg_unmapped_1'
+    );
+    assert(
+      rtdnUnmapped.status === 202 &&
+        rtdnUnmapped.body.status === 'reconciliation_required' &&
+        rtdnUnmapped.body.reason === 'subscription_not_mapped' &&
+        rtdnUnmapped.body.alertEmitted === true,
+      'Unmapped subscription RTDN returns 202 reconciliation_required + alertEmitted instead of silent 200 drop'
+    );
+
+    // Voided purchase RTDN -> marks refunded/voided -> retry on /verify MUST reject!
+    const rtdnVoided = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 300),
+        voidedPurchaseNotification: { purchaseToken: 'tok_topup_49_1', orderId: 'GPA.TOPUP.topup_49.tok_topup_49_1' }
+      },
+      'rtdn_msg_voided_topup'
+    );
+    const verifyAfterVoid = await verifyPurchaseHttp(bearerA, {
+      productId: 'topup_49',
+      purchaseToken: 'tok_topup_49_1',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      rtdnVoided.status === 200 && verifyAfterVoid.status === 400 && verifyAfterVoid.body.verified === false,
+      'Voided purchase RTDN marks payment voided/refunded and blocks future /verify attempts (400 verified=false)'
+    );
+
+    console.log('\n--- SUITE 6: Financial Safety Partial-Failure Fault Injection (No Financial Logic Modified) ---');
+    mockBehavior.productHandler = () => ({
+      status: 200,
+      body: { orderId: 'GPA.FAULT.999', purchaseState: 0, consumptionState: 0 }
+    });
+    mockBehavior.consumeHandler = () => ({ status: 204 });
+
+    const balBeforeFault = (await baseDb.getWalletAuthoritative(sessionB.user.id)).balance;
+    // Inject failure ONLY into creditWallet for GPA.FAULT.999 AFTER recordPayment runs
+    injectCreditWalletFailure = (_uid, oid) =>
+      oid === 'GPA.FAULT.999' ? new Error('Simulated Firestore creditWallet failure after recordPayment') : null;
+
+    const faultFirstAttempt = await verifyPurchaseHttp(bearerB, {
+      productId: 'topup_199',
+      purchaseToken: 'tok_fault_999',
+      packageName: 'com.aiprimestudio.app'
+    });
+    injectCreditWalletFailure = null;
+
+    const faultRecordedPayment = await baseDb.getPaymentAuthoritative('GPA.FAULT.999');
+    const faultHasTx = await baseDb.hasTransactionForReference('GPA.FAULT.999');
+    const balAfterFault = (await baseDb.getWalletAuthoritative(sessionB.user.id)).balance;
+
+    // Now retry idempotent /verify with DB healthy -> MUST NOT falsely return verified=true!
+    const faultRetryAttempt = await verifyPurchaseHttp(bearerB, {
+      productId: 'topup_199',
+      purchaseToken: 'tok_fault_999',
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      faultFirstAttempt.status === 409 &&
+        faultFirstAttempt.body.verified === false &&
+        faultFirstAttempt.body.reconciliationRequired === true &&
+        faultFirstAttempt.body.code === 'PAYMENT_CREDIT_RECONCILIATION_REQUIRED' &&
+        faultRecordedPayment?.status === 'captured' &&
+        faultHasTx === false &&
+        balAfterFault === balBeforeFault &&
+        faultRetryAttempt.status === 409 &&
+        faultRetryAttempt.body.verified === false &&
+        faultRetryAttempt.body.paymentRecorded === true &&
+        faultRetryAttempt.body.creditGrantProven === false &&
+        faultRetryAttempt.body.code === 'PAYMENT_CREDIT_RECONCILIATION_REQUIRED',
+      'Fault injection confirms partial-failure orphan payment (paymentRecorded=true, creditGrantProven=false) blocks false verified=true on both initial and retry calls (HTTP 409)'
+    );
+
+    console.log('\n--- SUITE 7: FaceSwap Likeness Consent (Backend + Android Contract Verification) ---');
+    // Seed a video FaceSwap template directly into baseDb for /api/generations/create verification
+    const faceSwapTpl = {
+      id: 'tpl_android_faceswap_test',
+      title: 'Test FaceSwap Video',
+      category: 'Trending',
+      type: 'video' as const,
+      engine: 'AI_GENERATION' as const,
+      provider: 'higgsfield' as const,
+      model: 'hf_mult_motion_control_flash',
+      adapter: 'faceSwapAdapter',
+      isFaceSwap: true,
+      workflow: 'MOTION_TRANSFER' as const,
+      readinessStatus: 'READY' as const,
+      creditCost: 10,
+      isActive: true,
+      cover: '/uploads/sample.jpg',
+      preview: '/uploads/sample.mp4',
+      sampleAfter: '/uploads/sample.jpg',
+      drivingVideoUrl: '/uploads/sample.mp4',
+      requiredInputs: [{ key: 'customer_photo', label: 'Face Photo', type: 'photo', required: true }],
+      prompt: 'test cinematic face swap motion',
+      promptTemplate: 'test cinematic face swap motion',
+      recipe: {
+        provider: 'higgsfield',
+        model: 'hf_mult_motion_control_flash',
+        adapter: 'faceSwapAdapter',
+        workflow: 'MOTION_TRANSFER',
+        prompt: 'Cinematic viral face swap reel with dynamic studio lighting',
+        promptTemplate: 'Cinematic viral face swap reel with dynamic studio lighting',
+        drivingVideoUrl: '/uploads/sample.mp4',
+        requiredInputs: [{ key: 'customer_photo', label: 'Face Photo', type: 'photo', required: true }]
+      }
+    };
+    await baseDb.addTemplate(faceSwapTpl as any);
+
+    const prevHfKey = process.env.HIGGSFIELD_API_KEY;
+    const prevHfBilling = process.env.HIGGSFIELD_BILLING_VERIFIED;
+    const prevHfGate = process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION;
+    process.env.HIGGSFIELD_API_KEY = 'test_hf_key_for_consent_unit_check';
+    process.env.HIGGSFIELD_BILLING_VERIFIED = 'true';
+    process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION = 'true';
+
+    const consentMissingRes = await fetch(`${baseUrl}/api/generations/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerA}` },
+      body: JSON.stringify({
+        templateId: 'tpl_android_faceswap_test',
+        inputMediaUrl: '/api/media/nonexistent_test.jpg',
+        customPrompt: 'test'
+      })
+    });
+    const consentMissingBody = await consentMissingRes.json();
+
+    const consentFalseRes = await fetch(`${baseUrl}/api/generations/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerA}` },
+      body: JSON.stringify({
+        templateId: 'tpl_android_faceswap_test',
+        inputMediaUrl: '/api/media/nonexistent_test.jpg',
+        likenessConsentAccepted: false
+      })
+    });
+    const consentFalseBody = await consentFalseRes.json();
+
+    const consentTrueRes = await fetch(`${baseUrl}/api/generations/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerA}` },
+      body: JSON.stringify({
+        templateId: 'tpl_android_faceswap_test',
+        inputMediaUrl: '/api/media/nonexistent_test.jpg',
+        likenessConsentAccepted: true
+      })
+    });
+    const consentTrueBody = await consentTrueRes.json();
+    if (prevHfKey === undefined) delete process.env.HIGGSFIELD_API_KEY;
+    else process.env.HIGGSFIELD_API_KEY = prevHfKey;
+    if (prevHfBilling === undefined) delete process.env.HIGGSFIELD_BILLING_VERIFIED;
+    else process.env.HIGGSFIELD_BILLING_VERIFIED = prevHfBilling;
+    if (prevHfGate === undefined) delete process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION;
+    else process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION = prevHfGate;
+
+    const consentOk =
+      consentMissingRes.status === 400 &&
+      consentMissingBody.code === 'LIKENESS_CONSENT_REQUIRED' &&
+      consentFalseRes.status === 400 &&
+      consentFalseBody.code === 'LIKENESS_CONSENT_REQUIRED' &&
+      consentTrueBody.code !== 'LIKENESS_CONSENT_REQUIRED';
+    if (!consentOk) {
+      console.error('Suite 7 debug:', {
+        missing: { status: consentMissingRes.status, body: consentMissingBody },
+        falseCase: { status: consentFalseRes.status, body: consentFalseBody },
+        trueCase: { status: consentTrueRes.status, body: consentTrueBody }
+      });
+    }
+    assert(
+      consentOk,
+      'Backend /api/generations/create blocks FaceSwap video without explicit likenessConsentAccepted=true and clears consent check when true'
+    );
+
+    console.log('\n--- SUITE 8: Android Kotlin Source Contract Audits ---');
+    const modelsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/data/model/Models.kt'),
+      'utf-8'
+    );
+    const repoSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/data/repository/AppRepository.kt'),
+      'utf-8'
+    );
+    const billingSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/billing/BillingManager.kt'),
+      'utf-8'
+    );
+    const subScreenSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/ui/screens/SubscriptionScreen.kt'),
+      'utf-8'
+    );
+    const studioScreenSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/ui/screens/StudioScreen.kt'),
+      'utf-8'
+    );
+    const mainActSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/MainActivity.kt'),
+      'utf-8'
+    );
+
+    assert(
+      modelsSrc.includes('@SerializedName("verified") val verified: Boolean? = null') &&
+        modelsSrc.includes('@SerializedName("likenessConsentAccepted") val likenessConsentAccepted: Boolean? = null') &&
+        modelsSrc.includes('val requiresLikenessConsent: Boolean'),
+      'Models.kt defines non-implicit Boolean? verified & likenessConsentAccepted + TemplateItem.requiresLikenessConsent'
+    );
+    assert(
+      repoSrc.includes('result.success == true && result.verified == true') &&
+        repoSrc.includes('PlayVerificationException') &&
+        repoSrc.includes('likenessConsentAccepted = if (likenessConsentAccepted == true) true else null'),
+      'AppRepository.kt enforces strict result.success == true && result.verified == true and forwards likenessConsentAccepted only when true'
+    );
+    assert(
+      billingSrc.includes('setObfuscatedAccountId') &&
+        billingSrc.includes('serverConsumed == true') &&
+        billingSrc.includes('serverAcknowledged == true') &&
+        billingSrc.includes('Sign in with Google first') &&
+        billingSrc.includes('Purchase.PurchaseState.PENDING'),
+      'BillingManager.kt enforces guest guard, obfuscatedAccountId, serverConsumed/serverAcknowledged awareness, and PENDING isolation'
+    );
+    assert(
+      subScreenSrc.includes('"Buy Credits / Top-Up"') &&
+        subScreenSrc.includes('"topup_49"') &&
+        subScreenSrc.includes('"topup_99"') &&
+        subScreenSrc.includes('"topup_199"') &&
+        subScreenSrc.includes('"topup_399"') &&
+        subScreenSrc.includes('oneTimePurchaseOfferDetails?.formattedPrice') &&
+        subScreenSrc.includes('rememberSaveable') &&
+        subScreenSrc.includes('"Sign in with Google first"') &&
+        subScreenSrc.includes('"sub_double_bonanza_weekly"') &&
+        subScreenSrc.includes('"sub_weekly_creator"') &&
+        subScreenSrc.includes('"sub_monthly_creator"'),
+      'SubscriptionScreen.kt renders guest guard, rememberSaveable, all 3 subs + separated 4 top-ups with localized Play prices'
+    );
+    assert(
+      studioScreenSrc.includes('var likenessConsentAccepted by rememberSaveable(targetTemplateId) { mutableStateOf(false) }') &&
+        studioScreenSrc.includes('requiresLikenessConsent && !likenessConsentAccepted') &&
+        studioScreenSrc.includes('likenessConsentAccepted = if (resolvedRequiresConsent && likenessConsentAccepted) true else null'),
+      'StudioScreen.kt defaults FaceSwap consent unchecked, blocks before upload/API, and sends likenessConsentAccepted only when checked'
+    );
+    assert(
+      mainActSrc.includes('LaunchedEffect(currentUser?.id, authToken, isBillingReady)') &&
+        mainActSrc.includes('billingManager.restorePurchases(userTriggered = false)') &&
+        mainActSrc.includes('onNavigateToProfile ='),
+      'MainActivity.kt auto-reconciles Play purchases after login/restart and wires Profile navigation from SubscriptionScreen'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevServiceAccountJson === undefined) delete process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+    else process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON = prevServiceAccountJson;
+    if (prevBypassPlay === undefined) delete process.env.BYPASS_PLAY_VERIFY;
+    else process.env.BYPASS_PLAY_VERIFY = prevBypassPlay;
+    delete process.env.BYPASS_PUBSUB_AUTH;
+    __setServerTestDeps();
+    server.close();
+  }
+
+  console.log(`\nGoogle Play Billing & Android Readiness Test Summary: ${passed} passed, ${failed} failed.`);
+  if (failed > 0) {
+    process.exit(1);
+  }
+}
+
+runGooglePlayBillingTests().catch((err) => {
+  console.error('Fatal error in verify_google_play_billing:', err);
+  process.exit(1);
+});

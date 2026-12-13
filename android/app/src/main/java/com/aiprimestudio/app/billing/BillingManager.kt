@@ -6,6 +6,7 @@ import com.android.billingclient.api.*
 import com.aiprimestudio.app.data.repository.AppRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,8 @@ class BillingManager(
 
     // Deduplication map to prevent double-processing in-flight tokens
     private val processedTokens = ConcurrentHashMap.newKeySet<String>()
+    private var reconnectAttempts = 0
+    private val maxReconnectDelayMs = 30_000L
 
     init {
         startConnection()
@@ -54,18 +57,33 @@ class BillingManager(
         billingClient.startConnection(this)
     }
 
+    fun clearStatus() {
+        _purchaseStatus.value = null
+    }
+
+    fun setStatusMessage(message: String) {
+        _purchaseStatus.value = message
+    }
+
     override fun onBillingSetupFinished(billingResult: BillingResult) {
         if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+            reconnectAttempts = 0
             _isReady.value = true
             queryAllProducts()
-            restorePurchases()
+            restorePurchases(userTriggered = false)
         }
     }
 
     override fun onBillingServiceDisconnected() {
         _isReady.value = false
-        // Reconnect when disconnected
-        startConnection()
+        val attempt = reconnectAttempts++
+        val delayMs = (1000L shl attempt.coerceAtMost(5)).coerceAtMost(maxReconnectDelayMs)
+        scope.launch(Dispatchers.Main) {
+            delay(delayMs)
+            if (!_isReady.value) {
+                startConnection()
+            }
+        }
     }
 
     /**
@@ -151,9 +169,21 @@ class BillingManager(
 
     /**
      * Launch purchase flow for either a Subscription or a One-Time Product.
+     * Requires authenticated Google Sign-In session first so purchase credits bind to a real account.
      * For Double Bonanza: strictly requires the verified ₹1 (1,000,000 micros) introductory offer token.
      */
-    fun launchBillingFlow(activity: Activity, productDetails: ProductDetails) {
+    fun launchBillingFlow(
+        activity: Activity,
+        productDetails: ProductDetails,
+        obfuscatedAccountId: String? = null
+    ) {
+        val currentUser = repository.currentUser.value
+        val hasSession = !repository.token.value.isNullOrBlank() && currentUser != null
+        if (!hasSession) {
+            _purchaseStatus.value = "Sign in with Google first"
+            return
+        }
+
         val productDetailsParamsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
             .setProductDetails(productDetails)
 
@@ -182,18 +212,37 @@ class BillingManager(
             productDetailsParamsBuilder.setOfferToken(offerToken)
         }
 
-        val billingFlowParams = BillingFlowParams.newBuilder()
+        val billingFlowParamsBuilder = BillingFlowParams.newBuilder()
             .setProductDetailsParamsList(listOf(productDetailsParamsBuilder.build()))
-            .build()
 
-        billingClient.launchBillingFlow(activity, billingFlowParams)
+        val accountBindingId = (obfuscatedAccountId ?: currentUser?.id)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(64)
+        if (accountBindingId != null) {
+            billingFlowParamsBuilder.setObfuscatedAccountId(accountBindingId)
+        }
+
+        billingClient.launchBillingFlow(activity, billingFlowParamsBuilder.build())
     }
 
     /**
      * Restores active subscriptions and unconsumed top-ups from Google Play.
      */
-    fun restorePurchases() {
-        if (!_isReady.value) return
+    fun restorePurchases(userTriggered: Boolean = true) {
+        if (!_isReady.value) {
+            startConnection()
+            if (userTriggered) {
+                _purchaseStatus.value = "Connecting to Google Play..."
+            }
+            return
+        }
+        if (repository.token.value.isNullOrBlank() || repository.currentUser.value == null) {
+            if (userTriggered) {
+                _purchaseStatus.value = "Sign in with Google first"
+            }
+            return
+        }
         scope.launch(Dispatchers.IO) {
             val subsParams = QueryPurchasesParams.newBuilder()
                 .setProductType(BillingClient.ProductType.SUBS)
@@ -235,6 +284,11 @@ class BillingManager(
 
     private fun handlePurchase(purchase: Purchase) {
         if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
+            if (repository.token.value.isNullOrBlank() || repository.currentUser.value == null) {
+                _purchaseStatus.value = "Sign in with Google first"
+                return
+            }
+
             val token = purchase.purchaseToken
             if (processedTokens.contains(token)) {
                 return
@@ -250,33 +304,54 @@ class BillingManager(
 
             scope.launch(Dispatchers.IO) {
                 _purchaseStatus.value = "Verifying purchase with server..."
-                val result = repository.verifyGooglePlayPurchase(
+                var result = repository.verifyGooglePlayPurchase(
                     productId = productId,
                     purchaseToken = purchase.purchaseToken,
                     orderId = purchase.orderId
                 )
 
+                val firstPlayError = result.exceptionOrNull() as? AppRepository.PlayVerificationException
+                if (result.isFailure && firstPlayError?.retryable == true) {
+                    _purchaseStatus.value = if (firstPlayError.acknowledgementPending || firstPlayError.consumptionPending) {
+                        "Waiting for Google Play confirmation, retrying..."
+                    } else {
+                        "Verification delayed, retrying..."
+                    }
+                    delay(1500L)
+                    result = repository.verifyGooglePlayPurchase(
+                        productId = productId,
+                        purchaseToken = purchase.purchaseToken,
+                        orderId = purchase.orderId
+                    )
+                }
+
                 if (result.isSuccess) {
+                    val verifyResp = result.getOrNull()
                     val isTopUp = productId.startsWith("topup_")
+                    val alreadyServerConsumed = verifyResp?.serverConsumed == true
+                    val alreadyServerAcknowledged = verifyResp?.serverAcknowledged == true
 
                     if (isTopUp) {
-                        // Consumable top-up: confirm local BillingClient consume completes cleanly or allow retry
-                        val consumeParams = ConsumeParams.newBuilder()
-                            .setPurchaseToken(purchase.purchaseToken)
-                            .build()
-                        billingClient.consumeAsync(consumeParams) { consumeResult, _ ->
-                            if (consumeResult.responseCode == BillingClient.BillingResponseCode.OK ||
-                                consumeResult.responseCode == BillingClient.BillingResponseCode.ITEM_NOT_OWNED
-                            ) {
-                                _purchaseStatus.value = "Success! Credits synced."
-                            } else {
-                                // Backend verification already consumed/verified; allow client retry cleanly if Play cache lags
-                                processedTokens.remove(token)
-                                _purchaseStatus.value = "Credits verified on server, but Play consume sync returned (${consumeResult.responseCode}). Tap Restore Purchases to resync."
+                        if (alreadyServerConsumed) {
+                            _purchaseStatus.value = "Success! Credits synced."
+                        } else {
+                            // Server has not marked consumed yet: finalize local Play BillingClient consume
+                            val consumeParams = ConsumeParams.newBuilder()
+                                .setPurchaseToken(purchase.purchaseToken)
+                                .build()
+                            billingClient.consumeAsync(consumeParams) { consumeResult, _ ->
+                                if (consumeResult.responseCode == BillingClient.BillingResponseCode.OK ||
+                                    consumeResult.responseCode == BillingClient.BillingResponseCode.ITEM_NOT_OWNED
+                                ) {
+                                    _purchaseStatus.value = "Success! Credits synced."
+                                } else {
+                                    processedTokens.remove(token)
+                                    _purchaseStatus.value = "Credits verified on server, but Play consume sync returned (${consumeResult.responseCode}). Tap Restore Purchases to resync."
+                                }
                             }
                         }
-                    } else if (!purchase.isAcknowledged) {
-                        // Auto-renewing subscriptions: ensure local Play BillingClient acknowledgement also confirms OK
+                    } else if (!purchase.isAcknowledged && !alreadyServerAcknowledged) {
+                        // Auto-renewing subscriptions: finalize Play BillingClient acknowledgement only when not already acked server-side
                         val acknowledgePurchaseParams = AcknowledgePurchaseParams.newBuilder()
                             .setPurchaseToken(purchase.purchaseToken)
                             .build()
@@ -293,7 +368,13 @@ class BillingManager(
                     }
                 } else {
                     processedTokens.remove(token)
-                    _purchaseStatus.value = "Verification error: ${result.exceptionOrNull()?.message}"
+                    val err = result.exceptionOrNull()
+                    val playErr = err as? AppRepository.PlayVerificationException
+                    _purchaseStatus.value = when {
+                        playErr?.reconciliationRequired == true ->
+                            "Payment recorded and queued for credit reconciliation. Please tap Restore Purchases shortly or contact support."
+                        else -> "Verification error: ${err?.message ?: "Verification failed"}"
+                    }
                 }
             }
         } else if (purchase.purchaseState == Purchase.PurchaseState.PENDING) {

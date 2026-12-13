@@ -62,6 +62,16 @@ fun MainAppNavHost(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val currentUser by repository.currentUser.collectAsState()
+    val authToken by repository.token.collectAsState()
+    val isBillingReady by billingManager.isReady.collectAsState()
+
+    // Reconcile unconsumed/unverified Play purchases automatically after startup session restore or fresh sign-in
+    LaunchedEffect(currentUser?.id, authToken, isBillingReady) {
+        if (currentUser != null && !authToken.isNullOrBlank() && isBillingReady) {
+            billingManager.restorePurchases(userTriggered = false)
+        }
+    }
 
     val screens = listOf(
         Screen.Home,
@@ -147,7 +157,16 @@ fun MainAppNavHost(
             composable(Screen.Subscription.route) {
                 SubscriptionScreen(
                     repository = repository,
-                    billingManager = billingManager
+                    billingManager = billingManager,
+                    onNavigateToProfile = {
+                        navController.navigate(Screen.Profile.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 )
             }
 
