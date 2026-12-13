@@ -3779,7 +3779,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     return new Promise((resolve) => {
       try {
         const video = document.createElement('video');
-        video.crossOrigin = 'anonymous';
+        const isSameOriginOrLocal =
+          videoSource.startsWith('/') ||
+          videoSource.startsWith('blob:') ||
+          videoSource.startsWith('data:') ||
+          (typeof window !== 'undefined' && videoSource.startsWith(window.location.origin));
+        if (!isSameOriginOrLocal) {
+          video.crossOrigin = 'anonymous';
+        }
         video.muted = true;
         video.playsInline = true;
         video.src = videoSource;

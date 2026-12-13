@@ -527,6 +527,8 @@ export const HomeView: React.FC = () => {
   }, [isPaused, fullVideoBanner, banners, currentBannerIndex, timerResetKey]);
 
   const [bannerHdUrls, setBannerHdUrls] = useState<Record<string, string>>({});
+  const [heroRetryUrls, setHeroRetryUrls] = useState<Record<string, string>>({});
+  const heroRetryCountRef = useRef<Record<string, number>>({});
   const [heroPosters, setHeroPosters] = useState<Record<string, string>>(() => {
     try {
       const raw = localStorage.getItem(HERO_POSTERS_CACHE_KEY);
@@ -872,7 +874,10 @@ export const HomeView: React.FC = () => {
                   network: networkProfile,
                   preferHd: Boolean(bannerHdUrls[activeBanner.id])
                 });
-                const heroVideoSrc = rendition.selectedUrl || primaryMediaUrl;
+                const heroVideoSrc =
+                  heroRetryUrls[activeBanner.id] ||
+                  rendition.selectedUrl ||
+                  primaryMediaUrl;
                 const heroImageSrc = bannerHdUrls[activeBanner.id] || effectiveImage;
                 const isReady = Boolean(readyHeroIds[activeBanner.id]);
 
@@ -902,7 +907,6 @@ export const HomeView: React.FC = () => {
                       loop
                       playsInline
                       preload="metadata"
-                      crossOrigin="anonymous"
                       onLoadedData={(e) => {
                         setReadyHeroIds((prev) => ({ ...prev, [activeBanner.id]: true }));
                         captureHeroFramePoster(activeBanner.id, e.currentTarget);
@@ -913,6 +917,28 @@ export const HomeView: React.FC = () => {
                       onPlay={() => mediaPlaybackCoordinator.requestPlay('home_hero_banner')}
                       onPause={() => mediaPlaybackCoordinator.releasePlay('home_hero_banner')}
                       onError={(e) => {
+                        const errCode = e.currentTarget.error?.code ?? 0;
+                        if (errCode === 1) return;
+                        // Fallback cleanly if cached blob ObjectURL was evicted/invalidated
+                        if (heroVideoSrc.startsWith('blob:') && bannerHdUrls[activeBanner.id]) {
+                          setBannerHdUrls((prev) => {
+                            const next = { ...prev };
+                            delete next[activeBanner.id];
+                            return next;
+                          });
+                          return;
+                        }
+                        // Retry once on transient network error before reporting MEDIA_PLAYBACK_FAILURE
+                        const attempts = heroRetryCountRef.current[activeBanner.id] || 0;
+                        if (errCode === 2 && attempts < 1 && primaryMediaUrl && !primaryMediaUrl.startsWith('data:')) {
+                          heroRetryCountRef.current[activeBanner.id] = attempts + 1;
+                          const sep = primaryMediaUrl.includes('?') ? '&' : '?';
+                          const retryUrl = `${primaryMediaUrl}${sep}retry=${attempts + 1}`;
+                          setTimeout(() => {
+                            setHeroRetryUrls((prev) => ({ ...prev, [activeBanner.id]: retryUrl }));
+                          }, 350);
+                          return;
+                        }
                         reportHtmlVideoError({
                           videoEl: e.currentTarget,
                           contextLabel: `Hero banner video failed to load (${activeBanner.id})`,
@@ -1331,13 +1357,23 @@ export const HomeView: React.FC = () => {
                     muted={isFullVideoMuted}
                     onPlay={() => mediaPlaybackCoordinator.requestPlay('modal:hero_fullscreen')}
                     onPause={() => mediaPlaybackCoordinator.releasePlay('modal:hero_fullscreen')}
-                    onError={() => {
-                      reportMediaPlaybackIssue({
-                        vector: 'MEDIA_PLAYBACK_FAILURE',
-                        message: `Fullscreen hero banner playback failed (${fullVideoBanner.id})`,
+                    onError={(e) => {
+                      const activeFullSrc = bannerHdUrls[fullVideoBanner.id] || fullVideoBanner.videoUrl || fullVideoBanner.image;
+                      if (e.currentTarget.error?.code === 1) return;
+                      if (activeFullSrc?.startsWith('blob:') && bannerHdUrls[fullVideoBanner.id]) {
+                        setBannerHdUrls((prev) => {
+                          const next = { ...prev };
+                          delete next[fullVideoBanner.id];
+                          return next;
+                        });
+                        return;
+                      }
+                      reportHtmlVideoError({
+                        videoEl: e.currentTarget,
+                        contextLabel: `Fullscreen hero banner playback failed (${fullVideoBanner.id})`,
                         templateId: fullVideoBanner.targetTemplateId || fullVideoBanner.id,
                         errorStage: 'hero_fullscreen_video',
-                        endpoint: bannerHdUrls[fullVideoBanner.id] || fullVideoBanner.videoUrl || fullVideoBanner.image
+                        endpoint: activeFullSrc
                       });
                     }}
                     onTimeUpdate={() => {
