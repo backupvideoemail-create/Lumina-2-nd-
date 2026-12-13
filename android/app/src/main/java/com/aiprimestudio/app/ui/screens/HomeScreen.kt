@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,11 +36,13 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     repository: AppRepository,
     onNavigateToStudio: (String) -> Unit,
-    onNavigateToSubscription: () -> Unit
+    onNavigateToSubscription: () -> Unit,
+    onNavigateToAvatar: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val user by repository.currentUser.collectAsState()
     val wallet by repository.currentWallet.collectAsState()
+    val avatarGate by repository.aiAvatarGate.collectAsState()
     var templates by remember { mutableStateOf<List<TemplateItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -62,6 +66,7 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         loadTemplates()
+        repository.fetchAiAvatarFeatures()
     }
 
     Column(
@@ -188,6 +193,79 @@ fun HomeScreen(
                         fontSize = 12.sp
                     )
                 }
+            }
+        }
+
+        // AI Avatar Studio Entry Card (Mode A Lip-Sync + Saved Profiles)
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .border(
+                    width = 1.dp,
+                    color = if (avatarGate.effectiveModeAReady) AmberGold.copy(alpha = 0.65f) else CardBorder,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable { onNavigateToAvatar() }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AmberGold.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Face,
+                        contentDescription = "AI Avatar Studio",
+                        tint = AmberGold,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "AI Avatar Studio",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (avatarGate.effectiveModeAReady) "MODE A LIVE" else "COMING SOON / GATED",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black,
+                            color = if (avatarGate.effectiveModeAReady) Color.Black else AmberGold,
+                            modifier = Modifier
+                                .background(
+                                    if (avatarGate.effectiveModeAReady) EmeraldSuccess else AmberGold.copy(alpha = 0.2f),
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "Save up to 5 avatars & lip-sync with your own audio",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = AmberGold
+                )
             }
         }
 

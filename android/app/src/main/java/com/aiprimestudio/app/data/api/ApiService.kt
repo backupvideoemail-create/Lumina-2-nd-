@@ -75,6 +75,57 @@ interface ApiService {
         @Body request: GooglePlayVerifyRequest
     ): Response<GooglePlayVerifyResponse>
 
+    @GET("/api/media/{fileId}/signed-url")
+    suspend fun getSignedMediaUrl(
+        @Header("Authorization") bearerToken: String,
+        @Path("fileId") fileId: String
+    ): Response<SignedMediaUrlResponse>
+
+    @GET("/api/features/ai-avatar")
+    suspend fun getAiAvatarFeatures(): Response<AiAvatarGateStateResponse>
+
+    @GET("/api/ai-avatar/profiles")
+    suspend fun getAvatarProfiles(
+        @Header("Authorization") bearerToken: String
+    ): Response<AiAvatarProfilesResponse>
+
+    @POST("/api/ai-avatar/profiles")
+    suspend fun createAvatarProfile(
+        @Header("Authorization") bearerToken: String,
+        @Body request: CreateAvatarProfileRequest
+    ): Response<AiAvatarProfileMutationResponse>
+
+    @PATCH("/api/ai-avatar/profiles/{profileId}")
+    suspend fun updateAvatarProfile(
+        @Header("Authorization") bearerToken: String,
+        @Path("profileId") profileId: String,
+        @Body request: UpdateAvatarProfileRequest
+    ): Response<AiAvatarProfileMutationResponse>
+
+    @DELETE("/api/ai-avatar/profiles/{profileId}")
+    suspend fun deleteAvatarProfile(
+        @Header("Authorization") bearerToken: String,
+        @Path("profileId") profileId: String
+    ): Response<DeleteAvatarProfileResponse>
+
+    @POST("/api/ai-avatar/quote")
+    suspend fun quoteAiAvatar(
+        @Header("Authorization") bearerToken: String,
+        @Body request: AiAvatarQuoteRequest
+    ): Response<AiAvatarQuoteResponse>
+
+    @POST("/api/ai-avatar/generate")
+    suspend fun generateAiAvatar(
+        @Header("Authorization") bearerToken: String,
+        @Body request: AiAvatarGenerateRequest
+    ): Response<AiAvatarGenerateResponse>
+
+    @GET("/api/ai-avatar/jobs/{id}")
+    suspend fun getAiAvatarJobStatus(
+        @Header("Authorization") bearerToken: String,
+        @Path("id") id: String
+    ): Response<AiAvatarJobStatusResponse>
+
     companion object {
         fun create(): ApiService {
             val logging = HttpLoggingInterceptor().apply {

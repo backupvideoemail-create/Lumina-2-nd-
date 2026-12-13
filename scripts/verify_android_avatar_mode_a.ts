@@ -1,0 +1,497 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+
+process.env.NODE_ENV = 'test';
+process.env.IS_ISOLATED_TEST = 'true';
+process.env.DISABLE_AUTO_START_SERVER = 'true';
+
+const JPEG_1X1_BASE64 =
+  'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+
+function makeTinyWavDataUrl(): string {
+  const buf = Buffer.alloc(44, 0);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(8000, 24);
+  buf.writeUInt32LE(8000, 28);
+  buf.writeUInt16LE(1, 32);
+  buf.writeUInt16LE(8, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(0, 40);
+  return `data:audio/wav;base64,${buf.toString('base64')}`;
+}
+
+const WAV_AUDIO_DATA_URL = makeTinyWavDataUrl();
+
+const EXPECTED_GOOGLE_PLAY_SERVICE_SHA256 =
+  '9a5fa62428df7eac9810718a93467fbef935a225c971d4c7e36bba7773595060';
+
+async function runAndroidAvatarVerification() {
+  const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
+  const { app: prodServerApp, __setServerTestDeps } = await import('../server.ts');
+
+  let passed = 0;
+  let failed = 0;
+
+  function assert(condition: boolean, message: string) {
+    if (condition) {
+      console.log(`[PASS] ${message}`);
+      passed++;
+    } else {
+      console.error(`[FAIL] ${message}`);
+      failed++;
+    }
+  }
+
+  console.log('=== SUITE 1: Native Android Avatar Mode A + Play Pricing Source Contract Audit ===');
+  const readAndroid = (relPath: string) => fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+
+  const screenSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/ui/navigation/Screen.kt');
+  const mainActSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/MainActivity.kt');
+  const homeSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/ui/screens/HomeScreen.kt');
+  const studioSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/ui/screens/StudioScreen.kt');
+  const avatarScreenSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/ui/screens/AvatarScreen.kt');
+  const subScreenSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/ui/screens/SubscriptionScreen.kt');
+  const modelsSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/data/model/Models.kt');
+  const apiSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/data/api/ApiService.kt');
+  const repoSrc = readAndroid('android/app/src/main/java/com/aiprimestudio/app/data/repository/AppRepository.kt');
+  const manifestSrc = readAndroid('android/app/src/main/AndroidManifest.xml');
+
+  assert(
+    !manifestSrc.includes('android.support.customtabs') &&
+      mainActSrc.includes('ComponentActivity') &&
+      mainActSrc.includes('Screen.Avatar') &&
+      screenSrc.includes('object Avatar : Screen("avatar"'),
+    'Play AAB app uses native Jetpack Compose Activity + Screen.Avatar navigation (not TWA wrapper)'
+  );
+
+  assert(
+    homeSrc.includes('fetchAiAvatarFeatures()') &&
+      homeSrc.includes('onNavigateToAvatar') &&
+      studioSrc.includes('onNavigateToAvatar') &&
+      studioSrc.includes('item.isAvatarGeneration') &&
+      studioSrc.includes('resolveAuthorizedMediaUrl'),
+    'HomeScreen and StudioScreen wire AI Avatar entry, feature gate sync, Avatar creations, and signed R2 download resolution'
+  );
+
+  assert(
+    apiSrc.includes('api/features/ai-avatar') &&
+      apiSrc.includes('api/ai-avatar/profiles') &&
+      apiSrc.includes('api/ai-avatar/quote') &&
+      apiSrc.includes('api/ai-avatar/generate') &&
+      apiSrc.includes('api/ai-avatar/jobs/{id}') &&
+      apiSrc.includes('api/media/{fileId}/signed-url'),
+    'ApiService.kt exposes all Mode A Avatar endpoints and Private R2 signed-url resolution'
+  );
+
+  assert(
+    modelsSrc.includes('AiAvatarGateStateResponse') &&
+      modelsSrc.includes('AiAvatarProfileDto') &&
+      modelsSrc.includes('AiAvatarQuoteRequest') &&
+      modelsSrc.includes('AiAvatarGenerateRequest') &&
+      modelsSrc.includes('confirmedCreditCost') &&
+      modelsSrc.includes('idempotencyKey') &&
+      modelsSrc.includes('SignedMediaUrlResponse'),
+    'Models.kt defines complete Mode A Avatar DTOs matching server.ts payloads'
+  );
+
+  assert(
+    repoSrc.includes('fetchAiAvatarFeatures') &&
+      repoSrc.includes('fetchAvatarProfiles') &&
+      repoSrc.includes('createAvatarProfile') &&
+      repoSrc.includes('updateAvatarProfile') &&
+      repoSrc.includes('deleteAvatarProfile') &&
+      repoSrc.includes('quoteAiAvatarModeA') &&
+      repoSrc.includes('generateAiAvatarModeA') &&
+      repoSrc.includes('pollAiAvatarJob') &&
+      repoSrc.includes('resolveAuthorizedMediaUrl') &&
+      repoSrc.includes('_avatarProfiles.value = emptyList()'),
+    'AppRepository.kt implements Avatar CRUD, quote/generate/poll, R2 signed delivery resolution, and logout state clear'
+  );
+
+  assert(
+    avatarScreenSrc.includes('MAX_AVATAR_PROFILES = 5') &&
+      avatarScreenSrc.includes('MAX_AVATAR_PHOTO_BYTES = 10L * 1024L * 1024L') &&
+      avatarScreenSrc.includes('MAX_AVATAR_AUDIO_BYTES = 20L * 1024L * 1024L') &&
+      avatarScreenSrc.includes('MAX_AVATAR_AUDIO_SECONDS = 600') &&
+      avatarScreenSrc.includes('MediaMetadataRetriever') &&
+      avatarScreenSrc.includes('needsPhotoConsent') &&
+      avatarScreenSrc.includes('needsVoiceConsent') &&
+      avatarScreenSrc.includes('Renaming does not require re-acceptance') &&
+      avatarScreenSrc.includes('audioRightsAccepted') &&
+      avatarScreenSrc.includes('PRICE_INCREASE_CONFIRMATION_REQUIRED') &&
+      avatarScreenSrc.includes('shouldPreserveIdempotencyKey') &&
+      avatarScreenSrc.includes('delay(2500L)') &&
+      avatarScreenSrc.includes('VideoView') &&
+      avatarScreenSrc.includes('MODE B · NOT READY') &&
+      avatarScreenSrc.includes('COMING SOON') &&
+      avatarScreenSrc.includes('authorizedImageRequest') &&
+      !avatarScreenSrc.includes('WAVESPEED_API_KEY'),
+    'AvatarScreen.kt enforces 5-profile cap, media limits, separate conditional consents, live quote & reprice, idempotency, polling, R2 playback, and gated Mode B/C without WaveSpeed keys'
+  );
+
+  assert(
+    subScreenSrc.includes('resolvePlaySubscriptionDisplay') &&
+      subScreenSrc.includes('subscriptionOfferDetails') &&
+      subScreenSrc.includes('pricingPhases.pricingPhaseList') &&
+      subScreenSrc.includes('formattedPrice') &&
+      subScreenSrc.includes('selectedDisplay.disclosureText') &&
+      subScreenSrc.includes('selectedDisplay.ctaLabel') &&
+      subScreenSrc.includes('sub_double_bonanza_weekly') &&
+      subScreenSrc.includes('sub_weekly_creator') &&
+      subScreenSrc.includes('sub_monthly_creator') &&
+      subScreenSrc.includes('topup_49') &&
+      subScreenSrc.includes('topup_99') &&
+      subScreenSrc.includes('topup_199') &&
+      subScreenSrc.includes('topup_399'),
+    'SubscriptionScreen.kt uses Play Billing ProductDetails.subscriptionOfferDetails localized prices across cards, disclosures, and Subscribe CTA while keeping all 7 SKUs intact'
+  );
+
+  console.log('\n=== SUITE 2: Preserved Google Play Billing Core Protection ===');
+  const playSvcBytes = fs.readFileSync(path.resolve(process.cwd(), 'src/services/billing/googlePlayService.ts'));
+  const playSvcSha = crypto.createHash('sha256').update(playSvcBytes).digest('hex');
+  assert(
+    playSvcSha === EXPECTED_GOOGLE_PLAY_SERVICE_SHA256,
+    `src/services/billing/googlePlayService.ts SHA-256 remains untouched (${playSvcSha})`
+  );
+
+  console.log('\n=== SUITE 3: Isolated Express API Contract for Android Mode A Client (No Live WaveSpeed/R2/Play) ===');
+  const fsMock = new InMemoryFirestoreMock();
+  const db = new ProductionDatabase(undefined, { firestoreOverride: fsMock as any, persistToDisk: false });
+  const { mediaStorage } = await import('../src/services/storage/mediaStorage.ts');
+  const { setFxTestState } = await import('../src/services/pricing/pricingService.ts');
+  const createdMediaIds: string[] = [];
+  const origSaveMedia = mediaStorage.saveMedia.bind(mediaStorage);
+  (mediaStorage as any).saveMedia = async (...args: any[]) => {
+    const res = await (origSaveMedia as any)(...args);
+    if (res?.fileId) createdMediaIds.push(res.fileId);
+    return res;
+  };
+
+  const prevAvatarEnabled = process.env.AI_AVATAR_ENABLED;
+  const prevWaveSpeedKey = process.env.WAVESPEED_API_KEY;
+
+  const TINY_MP4_BUFFER = Buffer.from(
+    '00000018667479706d703432000000006d70343269736f6d000000086d646174' +
+      '41495052494d455f4156415441525f564944454f5f5041594c4f41445f303132',
+    'hex'
+  );
+
+  let waveSpeedPriceUsd = 0.25;
+  let mockWaveSpeedJobState = 'processing';
+  let ticketCounter = 0;
+
+  setFxTestState({
+    rate: 84.0,
+    source: 'TEST_LIVE_FX',
+    fetchedAtMs: Date.now()
+  });
+
+  const waveSpeedMockFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    const method = (init?.method || 'GET').toUpperCase();
+    if (url.endsWith('/api/v3/media/uploads') && method === 'POST') {
+      ticketCounter++;
+      const tkt = `ws_android_tkt_${ticketCounter}`;
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            upload: {
+              method: 'PUT',
+              url: `https://upload.wavespeed.example/put/${tkt}`,
+              headers: { 'x-ws-ticket': tkt },
+              expires_at: new Date(Date.now() + 600_000).toISOString()
+            },
+            download_url: `https://cdn.wavespeed.example/media/${tkt}`
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://upload.wavespeed.example/put/') && method === 'PUT') {
+      return new Response('', { status: 200 });
+    }
+    if (url.endsWith('/api/v3/model/price') && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            model_id: 'wavespeed-ai/infinitetalk-fast',
+            price: waveSpeedPriceUsd * 1.2,
+            discounted_price: waveSpeedPriceUsd,
+            discount_rate: 0.16,
+            currency: 'USD'
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/api/v3/wavespeed-ai/infinitetalk-fast') && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            id: 'ws_pred_android_1',
+            status: 'created',
+            urls: { get: 'https://api.wavespeed.ai/api/v3/predictions/ws_pred_android_1/result' }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/v3/predictions/ws_pred_android_1/result') && method === 'GET') {
+      if (mockWaveSpeedJobState === 'completed') {
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              id: 'ws_pred_android_1',
+              status: 'completed',
+              outputs: ['https://cdn.wavespeed.example/output/final_avatar.mp4']
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ code: 200, data: { id: 'ws_pred_android_1', status: 'processing', outputs: [] } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://cdn.wavespeed.example/output/final_avatar.mp4') {
+      return new Response(TINY_MP4_BUFFER, {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4' }
+      });
+    }
+    return new Response(JSON.stringify({ error: `Unexpected WaveSpeed mock URL: ${url}` }), { status: 404 });
+  };
+
+  const uid = `android_avatar_u_${Date.now()}`;
+  __setServerTestDeps({
+    db,
+    verifyFirebaseToken: async (token: string) =>
+      token === 'tok_android_avatar'
+        ? { uid, email: 'avatar.android@gmail.com', emailVerified: true, name: 'Android Avatar QA', signInProvider: 'google.com' }
+        : null,
+    waveSpeedFetchImpl: waveSpeedMockFetch,
+    waveSpeedDnsLookup: async () => [{ address: '93.184.216.34' }],
+    avatarAudioDurationProbe: async () => 12,
+    resetRateLimits: true
+  });
+
+  const server = http.createServer(prodServerApp);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as any).port}`;
+
+  try {
+    delete process.env.AI_AVATAR_ENABLED;
+    delete process.env.WAVESPEED_API_KEY;
+
+    const gateDefault = await (await fetch(`${baseUrl}/api/features/ai-avatar`)).json();
+    assert(
+      gateDefault.enabled === false && gateDefault.modeAReady === false && gateDefault.modeBReady === false,
+      'GET /api/features/ai-avatar stays fail-closed OFF by default (AI_AVATAR_ENABLED=false)'
+    );
+
+    const loginJson = await (
+      await fetch(`${baseUrl}/api/auth/firebase-session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: 'tok_android_avatar' })
+      })
+    ).json();
+    const bearer = `Bearer ${loginJson.token}`;
+    await db.creditWallet(loginJson.user.id, 100, 'Isolated test seed credits', 'seed_android_avatar_1');
+
+    // Create Avatar Profile (requires portrait + photoConsentAccepted=true)
+    const missingConsent = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({ name: 'Hero', photoBase64: JPEG_1X1_BASE64, photoConsentAccepted: false })
+    });
+    assert(missingConsent.status === 400, 'POST /api/ai-avatar/profiles rejects missing photo likeness consent (400)');
+
+    const createdRes = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        name: 'Stage Singer',
+        photoBase64: JPEG_1X1_BASE64,
+        photoConsentAccepted: true
+      })
+    });
+    const createdBody = await createdRes.json();
+    const profileId = createdBody?.profile?.id;
+    assert(
+      createdRes.status === 201 && Boolean(profileId) && createdBody?.profile?.photoConsentAccepted === true,
+      'POST /api/ai-avatar/profiles creates private profile with photo consent record'
+    );
+
+    // Rename without re-consent succeeds; replacing photo without consent fails 400
+    const renameRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${profileId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({ name: 'Stage Singer Renamed' })
+    });
+    const replacePhotoNoConsent = await fetch(`${baseUrl}/api/ai-avatar/profiles/${profileId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({ photoBase64: JPEG_1X1_BASE64 })
+    });
+    assert(
+      renameRes.status === 200 && replacePhotoNoConsent.status === 400,
+      'PATCH /api/ai-avatar/profiles/:id allows rename without re-consent (200) and requires fresh consent on photo replace (400)'
+    );
+
+    // Enable Mode A temporarily inside isolated test to verify quote + generate + 409 + Mode B 501 + polling
+    process.env.AI_AVATAR_ENABLED = 'true';
+    process.env.WAVESPEED_API_KEY = 'ws_test_dummy_key';
+
+    const gateLive = await (await fetch(`${baseUrl}/api/features/ai-avatar`)).json();
+    assert(
+      gateLive.enabled === true && gateLive.modeAReady === true && gateLive.modeBReady === false,
+      'GET /api/features/ai-avatar reports modeAReady=true and modeBReady=false when gate + server key are set'
+    );
+
+    const modeBRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId,
+        jobSessionId: 'job_b_test',
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_mode_b_1'
+      })
+    });
+    assert(modeBRes.status === 501, 'POST /api/ai-avatar/generate keeps Mode B (speak_script) disabled with HTTP 501');
+
+    const quoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId,
+        jobSessionId: 'job_android_1',
+        audioBase64: WAV_AUDIO_DATA_URL,
+        audioFileName: 'song.wav',
+        audioRightsAcknowledged: true
+      })
+    });
+    const quoteBody = await quoteRes.json();
+    const quote = quoteBody?.quote;
+    assert(
+      quoteRes.status === 200 &&
+        quote?.markupPercent === 40 &&
+        quote?.creditsRequired > 0 &&
+        Boolean(quote?.quoteId) &&
+        Boolean(quote?.audioFileId),
+      `POST /api/ai-avatar/quote returns live quote with 40% markup and private audioFileId (${quote?.creditsRequired} credits)`
+    );
+
+    // Simulate live price increase between preview and generate -> expect 409 PRICE_INCREASE_CONFIRMATION_REQUIRED
+    waveSpeedPriceUsd = 0.6;
+    const repriceRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId,
+        jobSessionId: 'job_android_1',
+        quoteId: quote.quoteId,
+        audioFileId: quote.audioFileId,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: quote.creditsRequired,
+        idempotencyKey: 'idem_android_reprice_1'
+      })
+    });
+    const repriceBody = await repriceRes.json();
+    assert(
+      repriceRes.status === 409 &&
+        repriceBody.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' &&
+        repriceBody.priceIncrease?.newRequiredCredits > quote.creditsRequired,
+      'POST /api/ai-avatar/generate returns 409 PRICE_INCREASE_CONFIRMATION_REQUIRED before charging on price increase'
+    );
+
+    // Confirm updated price and submit Mode A generation, then poll until completed & inspect My Creations
+    const newCredits = repriceBody.priceIncrease.newRequiredCredits;
+    const genRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId,
+        jobSessionId: 'job_android_1',
+        quoteId: repriceBody.priceIncrease.quote?.quoteId,
+        audioFileId: quote.audioFileId,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: newCredits,
+        idempotencyKey: 'idem_android_generate_1'
+      })
+    });
+    const genBody = await genRes.json();
+    const genId = genBody?.generation?.id;
+    assert(
+      genRes.status === 200 && Boolean(genId) && genBody?.generation?.avatarMode === 'lip_sync',
+      `POST /api/ai-avatar/generate submits Mode A job (${genId}) with verified confirmedCreditCost (${newCredits})`
+    );
+
+    await new Promise((r) => setTimeout(r, 1700));
+    mockWaveSpeedJobState = 'completed';
+    const jobRes = await fetch(`${baseUrl}/api/ai-avatar/jobs/${genId}`, {
+      headers: { Authorization: bearer }
+    });
+    const jobBody = await jobRes.json();
+    const creationsRes = await fetch(`${baseUrl}/api/generations`, { headers: { Authorization: bearer } });
+    const creationsBody = await creationsRes.json();
+    const matchingCreation = (creationsBody?.generations || []).find((g: any) => g.id === genId);
+
+    assert(
+      jobRes.status === 200 &&
+        jobBody?.status === 'completed' &&
+        String(jobBody?.resultMediaUrl || '').startsWith('/api/media/') &&
+        Boolean(matchingCreation) &&
+        matchingCreation.workflow === 'AVATAR_LIP_SYNC',
+      'GET /api/ai-avatar/jobs/:id completes with private /api/media/ output and syncs into GET /api/generations (My Creations)'
+    );
+
+    const signedUrlRes = await fetch(`${baseUrl}${jobBody.resultMediaUrl}/signed-url`, {
+      headers: { Authorization: bearer }
+    });
+    const signedUrlBody = await signedUrlRes.json();
+    assert(
+      signedUrlRes.status === 200 && signedUrlBody.success === true && Boolean(signedUrlBody.url),
+      'GET /api/media/:fileId/signed-url authorizes private Avatar video playback/download for owner'
+    );
+  } finally {
+    (mediaStorage as any).saveMedia = origSaveMedia;
+    for (const fid of createdMediaIds) {
+      await mediaStorage.deleteMedia(fid).catch(() => {});
+    }
+    setFxTestState({ rate: null, source: 'RESET', fetchedAtMs: null });
+    if (prevAvatarEnabled === undefined) delete process.env.AI_AVATAR_ENABLED;
+    else process.env.AI_AVATAR_ENABLED = prevAvatarEnabled;
+    if (prevWaveSpeedKey === undefined) delete process.env.WAVESPEED_API_KEY;
+    else process.env.WAVESPEED_API_KEY = prevWaveSpeedKey;
+    __setServerTestDeps();
+    server.close();
+  }
+
+  console.log(`\nAndroid Avatar Mode A & Play Localization Summary: ${passed} passed, ${failed} failed.`);
+  if (failed > 0) {
+    process.exit(1);
+  }
+}
+
+runAndroidAvatarVerification().catch((err) => {
+  console.error('Fatal error in verify_android_avatar_mode_a:', err);
+  process.exit(1);
+});

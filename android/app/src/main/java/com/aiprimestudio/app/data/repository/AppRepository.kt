@@ -37,6 +37,12 @@ class AppRepository(
     private val _token = MutableStateFlow<String?>(null)
     val token: StateFlow<String?> = _token.asStateFlow()
 
+    private val _aiAvatarGate = MutableStateFlow(AiAvatarGateStateResponse())
+    val aiAvatarGate: StateFlow<AiAvatarGateStateResponse> = _aiAvatarGate.asStateFlow()
+
+    private val _avatarProfiles = MutableStateFlow<List<AiAvatarProfileDto>>(emptyList())
+    val avatarProfiles: StateFlow<List<AiAvatarProfileDto>> = _avatarProfiles.asStateFlow()
+
     init {
         // Restore cached session on startup for instant, flicker-free app relaunch
         prefs?.getString("encrypted_auth_token", null)?.let { encToken ->
@@ -436,11 +442,247 @@ class AppRepository(
         }
     }
 
+    class AiAvatarApiException(
+        message: String,
+        val httpCode: Int = 0,
+        val errorCode: String? = null,
+        val priceIncrease: AiAvatarPriceIncreaseDto? = null,
+        val requiredCredits: Int? = null,
+        val currentBalance: Int? = null,
+        val refunded: Boolean = false,
+        val refundStatus: String? = null,
+        val submissionUnknown: Boolean = false,
+        val generation: AiAvatarGenerationDto? = null
+    ) : Exception(message)
+
+    suspend fun fetchAiAvatarFeatures(): Result<AiAvatarGateStateResponse> {
+        return try {
+            val response = apiService.getAiAvatarFeatures()
+            if (response.isSuccessful && response.body() != null) {
+                val gate = response.body()!!
+                _aiAvatarGate.value = gate
+                Result.success(gate)
+            } else {
+                Result.failure(Exception(extractErrorMessage(response)))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    suspend fun fetchAvatarProfiles(): Result<AiAvatarProfilesResponse> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to view Avatar Profiles"))
+        return try {
+            val response = apiService.getAvatarProfiles("Bearer $currentToken")
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                _avatarProfiles.value = body.profiles
+                Result.success(body)
+            } else {
+                Result.failure(Exception(extractErrorMessage(response)))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    suspend fun createAvatarProfile(request: CreateAvatarProfileRequest): Result<AiAvatarProfileDto> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to save an Avatar Profile"))
+        return try {
+            val response = apiService.createAvatarProfile("Bearer $currentToken", request)
+            if (response.isSuccessful && response.body()?.profile != null) {
+                val saved = response.body()!!.profile!!
+                _avatarProfiles.value = listOf(saved) + _avatarProfiles.value.filterNot { it.id == saved.id }
+                Result.success(saved)
+            } else {
+                val errBody = try { response.errorBody()?.string() } catch (_: Exception) { null }
+                val parsed = errBody?.let {
+                    try { gson.fromJson(it, AiAvatarProfileMutationResponse::class.java) } catch (_: Exception) { null }
+                }
+                val msg = parsed?.error ?: response.body()?.error ?: extractErrorMessage(response)
+                Result.failure(AiAvatarApiException(msg, httpCode = response.code(), errorCode = parsed?.code ?: response.body()?.code))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    suspend fun updateAvatarProfile(profileId: String, request: UpdateAvatarProfileRequest): Result<AiAvatarProfileDto> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to update Avatar Profile"))
+        return try {
+            val response = apiService.updateAvatarProfile("Bearer $currentToken", profileId, request)
+            if (response.isSuccessful && response.body()?.profile != null) {
+                val updated = response.body()!!.profile!!
+                _avatarProfiles.value = _avatarProfiles.value.map { if (it.id == updated.id) updated else it }
+                Result.success(updated)
+            } else {
+                val errBody = try { response.errorBody()?.string() } catch (_: Exception) { null }
+                val parsed = errBody?.let {
+                    try { gson.fromJson(it, AiAvatarProfileMutationResponse::class.java) } catch (_: Exception) { null }
+                }
+                val msg = parsed?.error ?: response.body()?.error ?: extractErrorMessage(response)
+                Result.failure(AiAvatarApiException(msg, httpCode = response.code(), errorCode = parsed?.code ?: response.body()?.code))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    suspend fun deleteAvatarProfile(profileId: String): Result<DeleteAvatarProfileResponse> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to delete Avatar Profile"))
+        return try {
+            val response = apiService.deleteAvatarProfile("Bearer $currentToken", profileId)
+            if (response.isSuccessful && response.body()?.success == true) {
+                _avatarProfiles.value = _avatarProfiles.value.filterNot { it.id == profileId }
+                Result.success(response.body()!!)
+            } else {
+                Result.failure(Exception(extractErrorMessage(response)))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    suspend fun quoteAiAvatarModeA(request: AiAvatarQuoteRequest): Result<AiAvatarQuoteDto> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to preview live pricing"))
+        return try {
+            val response = apiService.quoteAiAvatar("Bearer $currentToken", request)
+            if (response.isSuccessful && response.body()?.quote != null) {
+                Result.success(response.body()!!.quote!!)
+            } else {
+                val errBody = try { response.errorBody()?.string() } catch (_: Exception) { null }
+                val parsed = errBody?.let {
+                    try { gson.fromJson(it, AiAvatarQuoteResponse::class.java) } catch (_: Exception) { null }
+                }
+                val msg = parsed?.error ?: response.body()?.error ?: extractErrorMessage(response)
+                Result.failure(
+                    AiAvatarApiException(
+                        message = msg,
+                        httpCode = response.code(),
+                        errorCode = parsed?.code ?: response.body()?.code
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    suspend fun generateAiAvatarModeA(request: AiAvatarGenerateRequest): Result<AiAvatarGenerateResponse> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to generate Avatar video"))
+        return try {
+            val response = apiService.generateAiAvatar("Bearer $currentToken", request)
+            if (response.isSuccessful && response.body()?.generation != null) {
+                val body = response.body()!!
+                body.remainingCredits?.let { rem ->
+                    _currentWallet.value = (_currentWallet.value ?: Wallet(userId = _currentUser.value?.id ?: "")).copy(balance = rem)
+                }
+                refreshProfile()
+                Result.success(body)
+            } else {
+                val errBody = try { response.errorBody()?.string() } catch (_: Exception) { null }
+                val parsed = errBody?.let {
+                    try { gson.fromJson(it, AiAvatarGenerateResponse::class.java) } catch (_: Exception) { null }
+                } ?: response.body()
+
+                parsed?.remainingCredits?.let { rem ->
+                    _currentWallet.value = (_currentWallet.value ?: Wallet(userId = _currentUser.value?.id ?: "")).copy(balance = rem)
+                }
+                if (parsed?.refunded == true || parsed?.generation != null) {
+                    refreshProfile()
+                }
+                val msg = parsed?.error ?: parsed?.message ?: extractErrorMessage(response)
+                Result.failure(
+                    AiAvatarApiException(
+                        message = msg,
+                        httpCode = response.code(),
+                        errorCode = parsed?.code,
+                        priceIncrease = parsed?.priceIncrease,
+                        requiredCredits = parsed?.requiredCredits,
+                        currentBalance = parsed?.currentBalance,
+                        refunded = parsed?.refunded == true,
+                        refundStatus = parsed?.refundStatus ?: parsed?.generation?.refundStatus,
+                        submissionUnknown = parsed?.submissionUnknown == true,
+                        generation = parsed?.generation
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(AiAvatarApiException(formatSafeException(e), httpCode = 0))
+        }
+    }
+
+    suspend fun pollAiAvatarJob(generationId: String): Result<AiAvatarJobStatusResponse> {
+        val currentToken = _token.value ?: return Result.failure(Exception("Sign in required"))
+        return try {
+            val response = apiService.getAiAvatarJobStatus("Bearer $currentToken", generationId)
+            if (response.isSuccessful && response.body() != null) {
+                Result.success(response.body()!!)
+            } else {
+                Result.failure(Exception(extractErrorMessage(response)))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(formatSafeException(e)))
+        }
+    }
+
+    /**
+     * Resolves a private /api/media/<fileId> reference into an authorized short-lived R2 presigned URL
+     * (or same-origin signed fallback URL) so VideoView, MediaPlayer, and DownloadManager can access
+     * private owner-isolated R2 media without exposing Bearer tokens or raw WaveSpeed URLs.
+     */
+    suspend fun resolveAuthorizedMediaUrl(rawUrlOrPath: String?): Result<String> {
+        val raw = rawUrlOrPath?.trim()
+        if (raw.isNullOrBlank()) {
+            return Result.failure(Exception("Media URL is unavailable"))
+        }
+        if (raw.contains("/api/media/signed/")) {
+            val resolved = if (raw.startsWith("http://") || raw.startsWith("https://")) raw
+            else "${com.aiprimestudio.app.BuildConfig.SERVER_URL.trimEnd('/')}/${raw.trimStart('/')}"
+            return Result.success(resolved)
+        }
+        val marker = "/api/media/"
+        val idx = raw.indexOf(marker)
+        if (idx >= 0) {
+            val after = raw.substring(idx + marker.length).substringBefore('?').substringBefore('/')
+            val currentToken = _token.value
+            if (after.isNotBlank() && !currentToken.isNullOrBlank()) {
+                return try {
+                    val response = apiService.getSignedMediaUrl("Bearer $currentToken", after)
+                    if (response.isSuccessful && response.body()?.success == true) {
+                        val b = response.body()!!
+                        val target = b.url?.takeIf { it.isNotBlank() }
+                            ?: b.fallbackUrl?.takeIf { it.isNotBlank() }
+                            ?: b.downloadUrl?.takeIf { it.isNotBlank() }
+                        if (target != null) {
+                            val absolute = if (target.startsWith("http://") || target.startsWith("https://")) {
+                                target
+                            } else {
+                                "${com.aiprimestudio.app.BuildConfig.SERVER_URL.trimEnd('/')}/${target.trimStart('/')}"
+                            }
+                            return Result.success(absolute)
+                        }
+                    }
+                    Result.failure(Exception(extractErrorMessage(response)))
+                } catch (e: Exception) {
+                    Result.failure(Exception(formatSafeException(e)))
+                }
+            }
+        }
+        val absolute = if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            raw
+        } else {
+            "${com.aiprimestudio.app.BuildConfig.SERVER_URL.trimEnd('/')}/${raw.trimStart('/')}"
+        }
+        return Result.success(absolute)
+    }
+
     fun logout() {
         _token.value = null
         _currentUser.value = null
         _currentWallet.value = null
         _currentSubscription.value = null
+        _avatarProfiles.value = emptyList()
         prefs?.edit()?.clear()?.apply()
     }
 }

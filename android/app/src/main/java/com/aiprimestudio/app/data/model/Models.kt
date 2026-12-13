@@ -255,8 +255,22 @@ data class GenerationItem(
     @SerializedName("resultMediaUrl") val resultMediaUrl: String? = null,
     @SerializedName("resultVideoPreview") val resultVideoPreview: String? = null,
     @SerializedName("createdAt") val createdAt: String? = null,
-    @SerializedName("templateId") val templateId: String? = null
+    @SerializedName("completedAt") val completedAt: String? = null,
+    @SerializedName("templateId") val templateId: String? = null,
+    @SerializedName("templateTitle") val templateTitle: String? = null,
+    @SerializedName("templateType") val templateType: String? = null,
+    @SerializedName("workflow") val workflow: String? = null,
+    @SerializedName("avatarMode") val avatarMode: String? = null,
+    @SerializedName("avatarProfileId") val avatarProfileId: String? = null,
+    @SerializedName("avatarName") val avatarName: String? = null,
+    @SerializedName("creditCost") val creditCost: Int? = null,
+    @SerializedName("refundStatus") val refundStatus: String? = null,
+    @SerializedName("submissionState") val submissionState: String? = null,
+    @SerializedName("error") val error: String? = null
 ) {
+    val isAvatarGeneration: Boolean
+        get() = workflow == "AVATAR_LIP_SYNC" || templateId == "ai_avatar_lip_sync" || !avatarMode.isNullOrBlank()
+
     val effectiveResultUrl: String?
         get() {
             val raw = resultMediaUrl?.takeIf { it.isNotBlank() }
@@ -272,3 +286,251 @@ data class GenerationItem(
         }
 }
 
+data class SignedMediaUrlResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("url") val url: String? = null,
+    @SerializedName("fallbackUrl") val fallbackUrl: String? = null,
+    @SerializedName("downloadUrl") val downloadUrl: String? = null,
+    @SerializedName("mimeType") val mimeType: String? = null,
+    @SerializedName("sizeBytes") val sizeBytes: Long? = null,
+    @SerializedName("provider") val provider: String? = null,
+    @SerializedName("expiresInSeconds") val expiresInSeconds: Int? = null,
+    @SerializedName("expiresAt") val expiresAt: String? = null,
+    @SerializedName("error") val error: String? = null
+)
+
+data class AiAvatarGateStateResponse(
+    @SerializedName("enabled") val enabled: Boolean = false,
+    @SerializedName("providerReady") val providerReady: Boolean = false,
+    @SerializedName("modeAReady") val modeAReady: Boolean? = null,
+    @SerializedName("modeBReady") val modeBReady: Boolean? = null,
+    @SerializedName("source") val source: String = "env_default_off",
+    @SerializedName("reason") val reason: String = "AI Avatar Studio status unavailable."
+) {
+    val effectiveModeAReady: Boolean
+        get() = enabled && (modeAReady ?: providerReady)
+
+    val effectiveModeBReady: Boolean
+        get() = modeBReady == true
+}
+
+data class AiAvatarConsentRecordDto(
+    @SerializedName("id") val id: String = "",
+    @SerializedName("profileId") val profileId: String = "",
+    @SerializedName("userId") val userId: String = "",
+    @SerializedName("consentType") val consentType: String = "",
+    @SerializedName("mediaFileId") val mediaFileId: String = "",
+    @SerializedName("mediaVersion") val mediaVersion: Int = 1,
+    @SerializedName("policyVersion") val policyVersion: String = "",
+    @SerializedName("accepted") val accepted: Boolean = false,
+    @SerializedName("acceptedAt") val acceptedAt: String = "",
+    @SerializedName("auditRef") val auditRef: String = "",
+    @SerializedName("status") val status: String = "active"
+)
+
+data class AiAvatarProfileDto(
+    @SerializedName("id") val id: String,
+    @SerializedName("userId") val userId: String? = null,
+    @SerializedName("name") val name: String,
+    @SerializedName("photoFileId") val photoFileId: String? = null,
+    @SerializedName("photoMediaVersion") val photoMediaVersion: Int = 1,
+    @SerializedName("photoPreviewUrl") val photoPreviewUrl: String = "",
+    @SerializedName("voiceSampleFileId") val voiceSampleFileId: String? = null,
+    @SerializedName("voiceMediaVersion") val voiceMediaVersion: Int? = null,
+    @SerializedName("voiceSampleName") val voiceSampleName: String? = null,
+    @SerializedName("voiceSamplePreviewUrl") val voiceSamplePreviewUrl: String? = null,
+    @SerializedName("photoConsentAccepted") val photoConsentAccepted: Boolean = false,
+    @SerializedName("voiceConsentAccepted") val voiceConsentAccepted: Boolean = false,
+    @SerializedName("photoConsent") val photoConsent: AiAvatarConsentRecordDto? = null,
+    @SerializedName("voiceConsent") val voiceConsent: AiAvatarConsentRecordDto? = null,
+    @SerializedName("status") val status: String? = "active",
+    @SerializedName("createdAt") val createdAt: String = "",
+    @SerializedName("updatedAt") val updatedAt: String? = null
+) {
+    val resolvedPhotoUrl: String
+        get() {
+            val raw = photoPreviewUrl.trim()
+            if (raw.isBlank()) return ""
+            return if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                raw
+            } else {
+                "${BuildConfig.SERVER_URL.trimEnd('/')}/${raw.trimStart('/')}"
+            }
+        }
+
+    val hasVoiceSample: Boolean
+        get() = !voiceSampleFileId.isNullOrBlank() || !voiceSamplePreviewUrl.isNullOrBlank()
+}
+
+data class AiAvatarProfilesResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("profiles") val profiles: List<AiAvatarProfileDto> = emptyList(),
+    @SerializedName("maxProfiles") val maxProfiles: Int = 5,
+    @SerializedName("activeCount") val activeCount: Int = 0,
+    @SerializedName("error") val error: String? = null
+)
+
+data class CreateAvatarProfileRequest(
+    @SerializedName("name") val name: String,
+    @SerializedName("photoBase64") val photoBase64: String,
+    @SerializedName("photoConsentAccepted") val photoConsentAccepted: Boolean,
+    @SerializedName("voiceSampleBase64") val voiceSampleBase64: String? = null,
+    @SerializedName("voiceSampleName") val voiceSampleName: String? = null,
+    @SerializedName("voiceConsentAccepted") val voiceConsentAccepted: Boolean? = null
+)
+
+data class UpdateAvatarProfileRequest(
+    @SerializedName("name") val name: String? = null,
+    @SerializedName("photoBase64") val photoBase64: String? = null,
+    @SerializedName("photoConsentAccepted") val photoConsentAccepted: Boolean? = null,
+    @SerializedName("voiceSampleBase64") val voiceSampleBase64: String? = null,
+    @SerializedName("voiceSampleName") val voiceSampleName: String? = null,
+    @SerializedName("voiceConsentAccepted") val voiceConsentAccepted: Boolean? = null,
+    @SerializedName("removeVoiceSample") val removeVoiceSample: Boolean? = null
+)
+
+data class AiAvatarProfileMutationResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("profile") val profile: AiAvatarProfileDto? = null,
+    @SerializedName("code") val code: String? = null,
+    @SerializedName("error") val error: String? = null
+)
+
+data class DeleteAvatarProfileResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("deletedProfileId") val deletedProfileId: String? = null,
+    @SerializedName("deletedMediaCount") val deletedMediaCount: Int = 0,
+    @SerializedName("retainedMediaCount") val retainedMediaCount: Int = 0,
+    @SerializedName("error") val error: String? = null
+)
+
+data class AiAvatarQuoteRequest(
+    @SerializedName("mode") val mode: String = "lip_sync",
+    @SerializedName("profileId") val profileId: String,
+    @SerializedName("jobSessionId") val jobSessionId: String,
+    @SerializedName("audioBase64") val audioBase64: String? = null,
+    @SerializedName("audioFileName") val audioFileName: String? = null,
+    @SerializedName("audioFileId") val audioFileId: String? = null,
+    @SerializedName("audioRightsAcknowledged") val audioRightsAcknowledged: Boolean,
+    @SerializedName("visualDirection") val visualDirection: String? = null
+)
+
+data class AiAvatarQuoteDto(
+    @SerializedName("quoteId") val quoteId: String,
+    @SerializedName("mode") val mode: String = "lip_sync",
+    @SerializedName("modelId") val modelId: String = "",
+    @SerializedName("profileId") val profileId: String = "",
+    @SerializedName("jobSessionId") val jobSessionId: String = "",
+    @SerializedName("audioFileId") val audioFileId: String = "",
+    @SerializedName("audioSha256") val audioSha256: String = "",
+    @SerializedName("audioRightsAuditRef") val audioRightsAuditRef: String = "",
+    @SerializedName("providerDiscountedPriceUsd") val providerDiscountedPriceUsd: Double = 0.0,
+    @SerializedName("providerListPriceUsd") val providerListPriceUsd: Double = 0.0,
+    @SerializedName("providerDiscountRate") val providerDiscountRate: Double = 0.0,
+    @SerializedName("currency") val currency: String = "USD",
+    @SerializedName("usdToInrRate") val usdToInrRate: Double = 0.0,
+    @SerializedName("fxSource") val fxSource: String = "",
+    @SerializedName("fxFetchedAt") val fxFetchedAt: String = "",
+    @SerializedName("markupPercent") val markupPercent: Double = 40.0,
+    @SerializedName("estimatedInrCost") val estimatedInrCost: Double = 0.0,
+    @SerializedName("creditsRequired") val creditsRequired: Int = 0,
+    @SerializedName("quotedAt") val quotedAt: String = "",
+    @SerializedName("expiresAt") val expiresAt: String = ""
+)
+
+data class AiAvatarQuoteResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("quote") val quote: AiAvatarQuoteDto? = null,
+    @SerializedName("code") val code: String? = null,
+    @SerializedName("error") val error: String? = null
+)
+
+data class AiAvatarPriceIncreaseDto(
+    @SerializedName("previousCredits") val previousCredits: Int = 0,
+    @SerializedName("newRequiredCredits") val newRequiredCredits: Int = 0,
+    @SerializedName("deltaCredits") val deltaCredits: Int? = null,
+    @SerializedName("quote") val quote: AiAvatarQuoteDto? = null
+)
+
+data class AiAvatarGenerateRequest(
+    @SerializedName("mode") val mode: String = "lip_sync",
+    @SerializedName("profileId") val profileId: String,
+    @SerializedName("jobSessionId") val jobSessionId: String,
+    @SerializedName("quoteId") val quoteId: String? = null,
+    @SerializedName("audioBase64") val audioBase64: String? = null,
+    @SerializedName("audioFileName") val audioFileName: String? = null,
+    @SerializedName("audioFileId") val audioFileId: String? = null,
+    @SerializedName("audioRightsAcknowledged") val audioRightsAcknowledged: Boolean,
+    @SerializedName("visualDirection") val visualDirection: String? = null,
+    @SerializedName("confirmedCreditCost") val confirmedCreditCost: Int? = null,
+    @SerializedName("idempotencyKey") val idempotencyKey: String
+)
+
+data class AiAvatarGenerationDto(
+    @SerializedName("id") val id: String,
+    @SerializedName("userId") val userId: String? = null,
+    @SerializedName("templateId") val templateId: String? = null,
+    @SerializedName("templateTitle") val templateTitle: String? = null,
+    @SerializedName("templateType") val templateType: String? = null,
+    @SerializedName("status") val status: String = "processing",
+    @SerializedName("refundStatus") val refundStatus: String? = null,
+    @SerializedName("submissionState") val submissionState: String? = null,
+    @SerializedName("resultMediaUrl") val resultMediaUrl: String? = null,
+    @SerializedName("creditCost") val creditCost: Int? = null,
+    @SerializedName("avatarMode") val avatarMode: String? = null,
+    @SerializedName("avatarProfileId") val avatarProfileId: String? = null,
+    @SerializedName("avatarName") val avatarName: String? = null,
+    @SerializedName("audioFileId") val audioFileId: String? = null,
+    @SerializedName("providerStatus") val providerStatus: String? = null,
+    @SerializedName("createdAt") val createdAt: String? = null,
+    @SerializedName("completedAt") val completedAt: String? = null,
+    @SerializedName("error") val error: String? = null
+)
+
+data class AiAvatarGenerateResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("generation") val generation: AiAvatarGenerationDto? = null,
+    @SerializedName("stage") val stage: String? = null,
+    @SerializedName("quote") val quote: AiAvatarQuoteDto? = null,
+    @SerializedName("remainingCredits") val remainingCredits: Int? = null,
+    @SerializedName("refunded") val refunded: Boolean? = null,
+    @SerializedName("refundStatus") val refundStatus: String? = null,
+    @SerializedName("submissionUnknown") val submissionUnknown: Boolean? = null,
+    @SerializedName("deduplicated") val deduplicated: Boolean? = null,
+    @SerializedName("message") val message: String? = null,
+    @SerializedName("code") val code: String? = null,
+    @SerializedName("error") val error: String? = null,
+    @SerializedName("priceIncrease") val priceIncrease: AiAvatarPriceIncreaseDto? = null,
+    @SerializedName("requiredCredits") val requiredCredits: Int? = null,
+    @SerializedName("currentBalance") val currentBalance: Int? = null
+)
+
+data class AiAvatarJobStatusResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("generation") val generation: AiAvatarGenerationDto? = null,
+    @SerializedName("stage") val stage: String? = null,
+    @SerializedName("status") val status: String? = null,
+    @SerializedName("providerStatus") val providerStatus: String? = null,
+    @SerializedName("resultMediaUrl") val resultMediaUrl: String? = null,
+    @SerializedName("resultDeliveryUrl") val resultDeliveryUrl: String? = null,
+    @SerializedName("error") val error: String? = null,
+    @SerializedName("code") val code: String? = null
+) {
+    val currentStatus: String
+        get() = status ?: generation?.status ?: "processing"
+
+    val rawMediaPathOrUrl: String?
+        get() = resultDeliveryUrl?.takeIf { it.isNotBlank() }
+            ?: resultMediaUrl?.takeIf { it.isNotBlank() }
+            ?: generation?.resultMediaUrl?.takeIf { it.isNotBlank() }
+
+    val resolvedMediaUrl: String?
+        get() {
+            val raw = rawMediaPathOrUrl ?: return null
+            return if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                raw
+            } else {
+                "${BuildConfig.SERVER_URL.trimEnd('/')}/${raw.trimStart('/')}"
+            }
+        }
+}

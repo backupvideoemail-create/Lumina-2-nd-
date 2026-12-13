@@ -1,0 +1,2540 @@
+package com.aiprimestudio.app.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.aiprimestudio.app.BuildConfig
+import com.aiprimestudio.app.data.model.*
+import com.aiprimestudio.app.data.repository.AppRepository
+import com.aiprimestudio.app.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+
+private const val MAX_AVATAR_PROFILES = 5
+private const val MAX_AVATAR_PHOTO_BYTES = 10L * 1024L * 1024L
+private const val MAX_AVATAR_AUDIO_BYTES = 20L * 1024L * 1024L
+private const val MAX_AVATAR_AUDIO_SECONDS = 600
+
+private enum class AvatarSubScreen {
+    HOME,
+    CREATE_OR_EDIT_PROFILE,
+    LIP_SYNC,
+    RESULT
+}
+
+private data class PickedBinaryFile(
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationSeconds: Int?,
+    val dataUrl: String
+)
+
+private data class AvatarActiveJobState(
+    val generationId: String,
+    val avatarProfileId: String?,
+    val avatarName: String,
+    val avatarPhotoUrl: String,
+    val audioName: String,
+    val stage: String,
+    val status: String,
+    val providerStatus: String? = null,
+    val submissionState: String? = null,
+    val refundStatus: String? = null,
+    val creditCost: Int? = null,
+    val rawMediaUrl: String? = null,
+    val resolvedDeliveryUrl: String? = null,
+    val errorMessage: String? = null
+)
+
+private fun authorizedImageRequest(context: Context, url: String?, authToken: String?): Any? {
+    val cleanUrl = url?.trim().takeIf { !it.isNullOrBlank() } ?: return null
+    val serverBase = BuildConfig.SERVER_URL.trimEnd('/')
+    val isFirstPartyPrivate = cleanUrl.startsWith(serverBase) && cleanUrl.contains("/api/media/")
+    val builder = ImageRequest.Builder(context)
+        .data(cleanUrl)
+        .crossfade(true)
+    if (isFirstPartyPrivate && !authToken.isNullOrBlank()) {
+        builder.addHeader("Authorization", "Bearer $authToken")
+    }
+    return builder.build()
+}
+
+private fun queryUriMeta(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "selected_file"
+    var size = -1L
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) {
+                    name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: name
+                }
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+    return name to size
+}
+
+private suspend fun readPickedPhotoAsDataUrl(context: Context, uri: Uri): Result<PickedBinaryFile> =
+    withContext(Dispatchers.IO) {
+        try {
+            val (displayName, queriedSize) = queryUriMeta(context, uri)
+            if (queriedSize > MAX_AVATAR_PHOTO_BYTES) {
+                return@withContext Result.failure(Exception("Portrait photo exceeds the 10 MB limit."))
+            }
+            val rawMime = (context.contentResolver.getType(uri) ?: "image/jpeg").lowercase()
+            val normalizedMime = when {
+                rawMime.contains("png") -> "image/png"
+                rawMime.contains("webp") -> "image/webp"
+                rawMime.contains("jpeg") || rawMime.contains("jpg") -> "image/jpeg"
+                else -> return@withContext Result.failure(Exception("Portrait photo must be JPG, PNG, or WebP."))
+            }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_AVATAR_PHOTO_BYTES) {
+                        return@withContext Result.failure(Exception("Portrait photo exceeds the 10 MB limit."))
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: return@withContext Result.failure(Exception("Could not open selected portrait photo."))
+
+            if (bytes.isEmpty()) {
+                return@withContext Result.failure(Exception("Selected portrait photo is empty."))
+            }
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            Result.success(
+                PickedBinaryFile(
+                    displayName = displayName,
+                    mimeType = normalizedMime,
+                    sizeBytes = bytes.size.toLong(),
+                    durationSeconds = null,
+                    dataUrl = "data:$normalizedMime;base64,$b64"
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to read portrait photo."))
+        }
+    }
+
+private suspend fun readPickedAudioAsDataUrl(context: Context, uri: Uri): Result<PickedBinaryFile> =
+    withContext(Dispatchers.IO) {
+        try {
+            val (displayName, queriedSize) = queryUriMeta(context, uri)
+            if (queriedSize > MAX_AVATAR_AUDIO_BYTES) {
+                return@withContext Result.failure(Exception("Audio file exceeds the 20 MB limit."))
+            }
+            val lowerName = displayName.lowercase()
+            val rawMime = (context.contentResolver.getType(uri) ?: "").lowercase()
+            val ext = lowerName.substringAfterLast('.', "")
+            val allowedExts = setOf("mp3", "wav", "m4a", "aac", "ogg", "webm")
+            val isAllowedAudio = rawMime.startsWith("audio/") || ext in allowedExts
+            if (!isAllowedAudio) {
+                return@withContext Result.failure(
+                    Exception("Unsupported audio format. Please pick MP3, WAV, M4A, AAC, OGG, or WebM.")
+                )
+            }
+            val normalizedMime = when {
+                rawMime == "audio/mpeg" || ext == "mp3" -> "audio/mpeg"
+                rawMime.contains("wav") || ext == "wav" -> "audio/wav"
+                rawMime.contains("mp4") || rawMime.contains("m4a") || ext == "m4a" -> "audio/mp4"
+                rawMime.contains("aac") || ext == "aac" -> "audio/aac"
+                rawMime.contains("ogg") || ext == "ogg" -> "audio/ogg"
+                rawMime.contains("webm") || ext == "webm" -> "audio/webm"
+                rawMime.startsWith("audio/") -> rawMime
+                else -> "audio/mpeg"
+            }
+
+            var durationSeconds: Int? = null
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (durMs != null && durMs > 0) {
+                    durationSeconds = kotlin.math.ceil(durMs / 1000.0).toInt()
+                }
+            } catch (_: Exception) {
+                // Server will authoritatively probe bytes with FFmpeg/header parser as fallback
+            } finally {
+                try { mmr.release() } catch (_: Exception) {}
+            }
+
+            if (durationSeconds != null && durationSeconds > MAX_AVATAR_AUDIO_SECONDS) {
+                return@withContext Result.failure(
+                    Exception("Audio is $durationSeconds seconds long. Maximum allowed is ${MAX_AVATAR_AUDIO_SECONDS / 60} minutes (600s).")
+                )
+            }
+
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_AVATAR_AUDIO_BYTES) {
+                        return@withContext Result.failure(Exception("Audio file exceeds the 20 MB limit."))
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: return@withContext Result.failure(Exception("Could not open selected audio file."))
+
+            if (bytes.isEmpty()) {
+                return@withContext Result.failure(Exception("Selected audio track is empty."))
+            }
+
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            Result.success(
+                PickedBinaryFile(
+                    displayName = displayName,
+                    mimeType = normalizedMime,
+                    sizeBytes = bytes.size.toLong(),
+                    durationSeconds = durationSeconds,
+                    dataUrl = "data:$normalizedMime;base64,$b64"
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to read audio file."))
+        }
+    }
+
+private fun shouldPreserveIdempotencyKey(ex: AppRepository.AiAvatarApiException): Boolean {
+    if (ex.httpCode == 0) return true
+    if (ex.errorCode in setOf(
+            "IDEMPOTENCY_IN_PROGRESS",
+            "PREVIOUS_ATTEMPT_REFUND_PENDING",
+            "AUTHORITATIVE_DB_UNAVAILABLE",
+            "IDEMPOTENCY_LEASE_PREEMPTED"
+        )
+    ) {
+        return true
+    }
+    if (ex.httpCode >= 500 && ex.httpCode != 501 && !ex.refunded && ex.refundStatus != "refunded") {
+        return true
+    }
+    return false
+}
+
+@Composable
+fun AvatarScreen(
+    repository: AppRepository,
+    onNavigateToSubscription: () -> Unit,
+    onNavigateToProfile: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val user by repository.currentUser.collectAsState()
+    val authToken by repository.token.collectAsState()
+    val wallet by repository.currentWallet.collectAsState()
+    val gate by repository.aiAvatarGate.collectAsState()
+    val profiles by repository.avatarProfiles.collectAsState()
+
+    val isSignedIn = user != null && !authToken.isNullOrBlank()
+    val availableCredits = wallet?.effectiveBalance ?: user?.credits ?: 0
+
+    var subScreen by remember { mutableStateOf(AvatarSubScreen.HOME) }
+    var editingProfile by remember { mutableStateOf<AiAvatarProfileDto?>(null) }
+    var activeJob by remember { mutableStateOf<AvatarActiveJobState?>(null) }
+
+    var isLoadingHome by remember { mutableStateOf(false) }
+    var homeError by remember { mutableStateOf<String?>(null) }
+    var myAvatarCreations by remember { mutableStateOf<List<GenerationItem>>(emptyList()) }
+    var modeBNoticeOpen by remember { mutableStateOf(false) }
+
+    fun reloadAvatarHub() {
+        scope.launch {
+            isLoadingHome = true
+            homeError = null
+            val gateRes = repository.fetchAiAvatarFeatures()
+            if (gateRes.isFailure) {
+                homeError = gateRes.exceptionOrNull()?.message
+            }
+            if (isSignedIn) {
+                val profRes = repository.fetchAvatarProfiles()
+                if (profRes.isFailure && homeError == null) {
+                    homeError = profRes.exceptionOrNull()?.message
+                }
+                val genRes = repository.fetchMyCreations()
+                if (genRes.isSuccess) {
+                    myAvatarCreations = (genRes.getOrNull() ?: emptyList()).filter { it.isAvatarGeneration }
+                }
+            } else {
+                myAvatarCreations = emptyList()
+            }
+            isLoadingHome = false
+        }
+    }
+
+    LaunchedEffect(isSignedIn, user?.id) {
+        reloadAvatarHub()
+    }
+
+    when (subScreen) {
+        AvatarSubScreen.HOME -> {
+            AvatarHomeView(
+                repository = repository,
+                gate = gate,
+                profiles = profiles,
+                avatarCreations = myAvatarCreations,
+                isSignedIn = isSignedIn,
+                authToken = authToken,
+                availableCredits = availableCredits,
+                isLoading = isLoadingHome,
+                errorMessage = homeError,
+                onRefresh = { reloadAvatarHub() },
+                onRequireSignIn = onNavigateToProfile,
+                onNavigateToSubscription = onNavigateToSubscription,
+                onCreateProfile = {
+                    if (!isSignedIn) {
+                        onNavigateToProfile()
+                    } else {
+                        editingProfile = null
+                        subScreen = AvatarSubScreen.CREATE_OR_EDIT_PROFILE
+                    }
+                },
+                onEditProfile = { prof ->
+                    editingProfile = prof
+                    subScreen = AvatarSubScreen.CREATE_OR_EDIT_PROFILE
+                },
+                onOpenLipSync = {
+                    if (!isSignedIn) {
+                        onNavigateToProfile()
+                    } else {
+                        subScreen = AvatarSubScreen.LIP_SYNC
+                    }
+                },
+                onOpenModeBInfo = { modeBNoticeOpen = true },
+                onOpenCreation = { gen ->
+                    scope.launch {
+                        val signedUrl = repository.resolveAuthorizedMediaUrl(gen.effectiveResultUrl).getOrNull()
+                        activeJob = AvatarActiveJobState(
+                            generationId = gen.id,
+                            avatarProfileId = gen.avatarProfileId,
+                            avatarName = gen.avatarName ?: gen.templateTitle ?: "AI Avatar",
+                            avatarPhotoUrl = profiles.find { it.id == gen.avatarProfileId }?.resolvedPhotoUrl ?: "",
+                            audioName = "Lip-Sync Track",
+                            stage = when (gen.status) {
+                                "completed" -> "completed"
+                                "failed" -> "failed"
+                                "submission_unknown" -> "saving_result"
+                                else -> "creating_video"
+                            },
+                            status = gen.status,
+                            submissionState = gen.submissionState,
+                            refundStatus = gen.refundStatus,
+                            creditCost = gen.creditCost,
+                            rawMediaUrl = gen.effectiveResultUrl,
+                            resolvedDeliveryUrl = signedUrl,
+                            errorMessage = gen.error
+                        )
+                        subScreen = AvatarSubScreen.RESULT
+                    }
+                }
+            )
+        }
+
+        AvatarSubScreen.CREATE_OR_EDIT_PROFILE -> {
+            CreateOrEditAvatarProfileView(
+                repository = repository,
+                existingProfile = editingProfile,
+                activeProfileCount = profiles.size,
+                authToken = authToken,
+                onBack = {
+                    editingProfile = null
+                    subScreen = AvatarSubScreen.HOME
+                },
+                onSaved = {
+                    editingProfile = null
+                    subScreen = AvatarSubScreen.HOME
+                    reloadAvatarHub()
+                }
+            )
+        }
+
+        AvatarSubScreen.LIP_SYNC -> {
+            LipSyncModeAView(
+                repository = repository,
+                gate = gate,
+                profiles = profiles,
+                availableCredits = availableCredits,
+                authToken = authToken,
+                onBack = { subScreen = AvatarSubScreen.HOME },
+                onCreateNewProfile = {
+                    editingProfile = null
+                    subScreen = AvatarSubScreen.CREATE_OR_EDIT_PROFILE
+                },
+                onNavigateToSubscription = onNavigateToSubscription,
+                onJobStarted = { startedJob ->
+                    activeJob = startedJob
+                    subScreen = AvatarSubScreen.RESULT
+                }
+            )
+        }
+
+        AvatarSubScreen.RESULT -> {
+            val job = activeJob
+            if (job == null) {
+                subScreen = AvatarSubScreen.HOME
+            } else {
+                AvatarResultView(
+                    repository = repository,
+                    initialJob = job,
+                    authToken = authToken,
+                    onBack = {
+                        reloadAvatarHub()
+                        subScreen = AvatarSubScreen.HOME
+                    },
+                    onSwitchToLipSync = { subScreen = AvatarSubScreen.LIP_SYNC }
+                )
+            }
+        }
+    }
+
+    if (modeBNoticeOpen) {
+        AlertDialog(
+            onDismissRequest = { modeBNoticeOpen = false },
+            containerColor = CardSurface,
+            title = {
+                Text("Speak My Script (Mode B) · Not Ready", color = AmberGold, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Mode B (Speak My Script / Voice Cloning) is currently disabled on the server (HTTP 501 MODE_B_NOT_READY). You can save an optional private voice sample inside your Avatar Profile for future eligibility, and use Mode A (Sing / Lip-Sync with My Audio) today.",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        modeBNoticeOpen = false
+                        if (!isSignedIn) onNavigateToProfile() else subScreen = AvatarSubScreen.LIP_SYNC
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberGold)
+                ) {
+                    Text("Use Mode A Lip-Sync", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { modeBNoticeOpen = false }) {
+                    Text("Close", color = TextMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AvatarHomeView(
+    repository: AppRepository,
+    gate: AiAvatarGateStateResponse,
+    profiles: List<AiAvatarProfileDto>,
+    avatarCreations: List<GenerationItem>,
+    isSignedIn: Boolean,
+    authToken: String?,
+    availableCredits: Int,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onRequireSignIn: () -> Unit,
+    onNavigateToSubscription: () -> Unit,
+    onCreateProfile: () -> Unit,
+    onEditProfile: (AiAvatarProfileDto) -> Unit,
+    onOpenLipSync: () -> Unit,
+    onOpenModeBInfo: () -> Unit,
+    onOpenCreation: (GenerationItem) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var confirmDeleteProfile by remember { mutableStateOf<AiAvatarProfileDto?>(null) }
+    var deletingProfileId by remember { mutableStateOf<String?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+
+    val atLimit = profiles.size >= MAX_AVATAR_PROFILES
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "AI AVATAR STUDIO",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black,
+                    color = AmberGold,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = "Create your Avatar & lip-sync with your audio",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = CardSurface,
+                modifier = Modifier
+                    .border(1.dp, AmberPrimary.copy(alpha = 0.45f), CircleShape)
+                    .clickable { onNavigateToSubscription() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.Bolt, contentDescription = null, tint = AmberGold, modifier = Modifier.size(15.dp))
+                    Text("$availableCredits", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Feature Flag Status Card (Respects AI_AVATAR_ENABLED strictly)
+        if (!gate.enabled) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = AmberGold.copy(alpha = 0.1f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = AmberGold, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI Avatar Generation Locked (Server Gate Off)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AmberGold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = gate.reason,
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        } else if (!gate.effectiveModeAReady) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = AmberGold.copy(alpha = 0.1f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            ) {
+                Text(
+                    text = gate.reason,
+                    fontSize = 12.sp,
+                    color = AmberGold,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        if (!isSignedIn) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sign in with Google", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AmberGold)
+                        Text(
+                            "Required to save private Avatar Profiles and generate Mode A Lip-Sync videos.",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onRequireSignIn,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Sign In", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        if (errorMessage != null) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = RoseError.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, RoseError.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(errorMessage, color = RoseError, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onRefresh) {
+                        Text("Retry", color = AmberGold, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // Mode A Card (Active Workflow)
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.5.dp, if (gate.effectiveModeAReady) AmberGold else CardBorder, RoundedCornerShape(18.dp))
+                .clickable { onOpenLipSync() }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF1D1333), CardSurface)
+                        )
+                    )
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AmberGold.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = AmberGold, modifier = Modifier.size(26.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Sing / Lip-Sync with My Audio",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            color = if (gate.effectiveModeAReady) EmeraldSuccess else AmberGold.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = if (gate.effectiveModeAReady) "MODE A LIVE" else "GATED",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (gate.effectiveModeAReady) Color.Black else AmberGold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "Upload your song or audio clip, preview live credit cost, and render a lip-synced Avatar video.",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        lineHeight = 16.sp
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AmberGold)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Mode B Card (Disabled / HTTP 501)
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .clickable { onOpenModeBInfo() }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.06f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = TextMuted)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Speak My Script", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
+                        Surface(color = Color.White.copy(alpha = 0.1f), shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                text = "MODE B · NOT READY",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberGold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Text-to-speech & custom voice cloning remain disabled pending release.",
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
+                }
+                Icon(Icons.Default.Lock, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Mode C Card (Coming Soon)
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.05f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Movie, contentDescription = null, tint = TextMuted)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Cinematic Avatar Reels", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
+                        Surface(color = Color.White.copy(alpha = 0.1f), shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                text = "COMING SOON",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextMuted,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Full-motion talking Avatar reels are planned for a future update.",
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Saved Avatar Profiles Section
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "MY AVATAR PROFILES (${profiles.size} / $MAX_AVATAR_PROFILES)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Private to your account · Required portrait + optional future voice",
+                    fontSize = 11.sp,
+                    color = TextMuted
+                )
+            }
+            Button(
+                onClick = onCreateProfile,
+                enabled = !atLimit,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberGold,
+                    disabledContainerColor = CardSurface
+                ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = if (atLimit) TextMuted else Color.Black, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (atLimit) "5/5 Full" else "Create",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (atLimit) TextMuted else Color.Black
+                )
+            }
+        }
+
+        if (deleteError != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(deleteError!!, color = RoseError, fontSize = 12.sp)
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        when {
+            isLoading && profiles.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = AmberGold, strokeWidth = 2.5.dp)
+                }
+            }
+            profiles.isEmpty() -> {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardSurface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Face, contentDescription = null, tint = AmberGold, modifier = Modifier.size(36.dp))
+                        Text("No Avatar Profiles Yet", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text(
+                            text = "Add a clear portrait photo (up to 5 active profiles) to use AI Avatar Studio.",
+                            fontSize = 12.sp,
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = onCreateProfile,
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Create My Avatar", color = Color.Black, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            else -> {
+                profiles.forEach { prof ->
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardSurface),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 5.dp)
+                            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AsyncImage(
+                                    model = authorizedImageRequest(context, prof.resolvedPhotoUrl, authToken),
+                                    contentDescription = prof.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(58.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.dp, AmberGold.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                        .background(ObsidianBackground)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = prof.name,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (prof.photoConsentAccepted) {
+                                            Text("Photo consent saved", fontSize = 11.sp, color = EmeraldSuccess, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (prof.hasVoiceSample) {
+                                            Text("· Voice (Mode B future)", fontSize = 11.sp, color = NeonViolet)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onEditProfile(prof) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Edit", color = TextPrimary, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        deleteError = null
+                                        confirmDeleteProfile = prof
+                                    },
+                                    enabled = deletingProfileId != prof.id,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = RoseError, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (deletingProfileId == prof.id) "Deleting..." else "Delete",
+                                        color = RoseError,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent Avatar Creations integrated with My Creations
+        if (avatarCreations.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(
+                text = "AVATAR CREATIONS (MY CREATIONS)",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = AmberGold
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(avatarCreations) { item ->
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardSurface),
+                        modifier = Modifier
+                            .width(170.dp)
+                            .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                            .clickable { onOpenCreation(item) }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = item.avatarName ?: item.templateTitle ?: "Lip-Sync",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Text(
+                                text = when (item.status) {
+                                    "completed" -> "Ready to Play"
+                                    "failed" -> if (item.refundStatus == "refunded") "Failed · Refunded" else "Failed"
+                                    "submission_unknown" -> "Verifying Submission"
+                                    else -> "Processing..."
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (item.status) {
+                                    "completed" -> EmeraldSuccess
+                                    "failed" -> RoseError
+                                    else -> AmberGold
+                                }
+                            )
+                            Text(
+                                text = "Tap to open",
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    confirmDeleteProfile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (deletingProfileId == null) confirmDeleteProfile = null },
+            containerColor = CardSurface,
+            title = { Text("Delete Avatar Profile?", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Delete '${target.name}'? Unreferenced private portrait/voice media will also be cleaned up.",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            deletingProfileId = target.id
+                            val res = repository.deleteAvatarProfile(target.id)
+                            deletingProfileId = null
+                            confirmDeleteProfile = null
+                            if (res.isFailure) {
+                                deleteError = res.exceptionOrNull()?.message ?: "Could not delete Avatar Profile."
+                            }
+                        }
+                    },
+                    enabled = deletingProfileId == null,
+                    colors = ButtonDefaults.buttonColors(containerColor = RoseError)
+                ) {
+                    Text("Confirm Delete", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDeleteProfile = null },
+                    enabled = deletingProfileId == null
+                ) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CreateOrEditAvatarProfileView(
+    repository: AppRepository,
+    existingProfile: AiAvatarProfileDto?,
+    activeProfileCount: Int,
+    authToken: String?,
+    onBack: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isEditing = existingProfile != null
+    val atLimit = !isEditing && activeProfileCount >= MAX_AVATAR_PROFILES
+
+    var name by remember { mutableStateOf(existingProfile?.name ?: "My Studio Avatar") }
+    var existingPhotoUrl by remember { mutableStateOf(existingProfile?.resolvedPhotoUrl ?: "") }
+    var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedPhoto by remember { mutableStateOf<PickedBinaryFile?>(null) }
+    var photoReplaced by remember { mutableStateOf(false) }
+
+    var voiceSampleName by remember { mutableStateOf(existingProfile?.voiceSampleName ?: "") }
+    var hasExistingVoice by remember { mutableStateOf(existingProfile?.hasVoiceSample == true) }
+    var pickedVoice by remember { mutableStateOf<PickedBinaryFile?>(null) }
+    var voiceReplacedOrAdded by remember { mutableStateOf(false) }
+    var voiceRemoved by remember { mutableStateOf(false) }
+
+    // Unchecked by default whenever fresh consent is required (create or media replacement)
+    var photoConsentAccepted by remember { mutableStateOf(false) }
+    var voiceConsentAccepted by remember { mutableStateOf(false) }
+
+    var isReadingMedia by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var formError by remember { mutableStateOf<String?>(null) }
+
+    val needsPhotoConsent = !isEditing || photoReplaced
+    val hasVoiceAttached = (hasExistingVoice && !voiceRemoved) || pickedVoice != null
+    val needsVoiceConsent = hasVoiceAttached && (!isEditing || voiceReplacedOrAdded)
+    val hasPhoto = pickedPhoto != null || existingPhotoUrl.isNotBlank()
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            formError = null
+            isReadingMedia = true
+            val res = readPickedPhotoAsDataUrl(context, uri)
+            isReadingMedia = false
+            if (res.isSuccess) {
+                pickedPhotoUri = uri
+                pickedPhoto = res.getOrNull()
+                photoReplaced = true
+                photoConsentAccepted = false // Fresh likeness consent required on new/replaced photo
+            } else {
+                formError = res.exceptionOrNull()?.message ?: "Could not load selected portrait photo."
+            }
+        }
+    }
+
+    val voicePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            formError = null
+            isReadingMedia = true
+            val res = readPickedAudioAsDataUrl(context, uri)
+            isReadingMedia = false
+            if (res.isSuccess) {
+                val file = res.getOrNull()!!
+                pickedVoice = file
+                voiceSampleName = file.displayName
+                voiceReplacedOrAdded = true
+                voiceRemoved = false
+                voiceConsentAccepted = false // Fresh voice consent required on new/replaced voice
+            } else {
+                formError = res.exceptionOrNull()?.message ?: "Could not load selected voice sample."
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+            }
+            Column {
+                Text(
+                    text = if (isEditing) "EDIT AVATAR PROFILE" else "CREATE AVATAR PROFILE",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    color = AmberGold
+                )
+                Text("Required portrait + optional private voice for future Mode B", fontSize = 11.sp, color = TextSecondary)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (atLimit) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = AmberGold.copy(alpha = 0.14f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Maximum $MAX_AVATAR_PROFILES active Avatar Profiles reached. Delete one before creating another.",
+                    color = AmberGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        if (formError != null) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = RoseError.copy(alpha = 0.15f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, RoseError.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            ) {
+                Text(formError!!, color = RoseError, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // Portrait Picker Card
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                .clickable(enabled = !isSaving && !isReadingMedia) {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                when {
+                    pickedPhotoUri != null -> {
+                        AsyncImage(
+                            model = pickedPhotoUri,
+                            contentDescription = "Selected Portrait",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    existingPhotoUrl.isNotBlank() -> {
+                        AsyncImage(
+                            model = authorizedImageRequest(context, existingPhotoUrl, authToken),
+                            contentDescription = "Saved Portrait",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.AddAPhoto, contentDescription = null, tint = AmberGold, modifier = Modifier.size(42.dp))
+                            Text("Tap to Select Portrait Photo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text("Required · JPG, PNG or WebP · Max 10 MB", fontSize = 11.sp, color = TextMuted)
+                        }
+                    }
+                }
+                if (hasPhoto) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (photoReplaced) "New Photo Ready · Tap to Change" else "Tap to Replace Photo",
+                            fontSize = 11.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = { if (it.length <= 80) name = it },
+            enabled = !isSaving,
+            label = { Text("Profile Name", color = TextSecondary) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                focusedBorderColor = AmberGold,
+                unfocusedBorderColor = CardBorder,
+                focusedContainerColor = CardSurface,
+                unfocusedContainerColor = CardSurface
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Optional Private Voice Sample (Future Mode B only)
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Optional Voice Sample", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("Future Mode B only", fontSize = 10.sp, color = NeonViolet, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    text = "Stored privately for future Speak My Script eligibility only. Mode A uses the audio track you pick per job.",
+                    fontSize = 11.sp,
+                    color = TextSecondary,
+                    lineHeight = 15.sp
+                )
+                if (hasVoiceAttached) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ObsidianBackground, RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Mic, contentDescription = null, tint = NeonViolet, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = voiceSampleName.ifBlank { "Saved Voice Reference" },
+                                fontSize = 12.sp,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                pickedVoice = null
+                                voiceSampleName = ""
+                                voiceReplacedOrAdded = false
+                                voiceRemoved = hasExistingVoice
+                                voiceConsentAccepted = false
+                            },
+                            enabled = !isSaving
+                        ) {
+                            Text("Remove", color = RoseError, fontSize = 12.sp)
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = { voicePicker.launch(arrayOf("audio/*")) },
+                    enabled = !isSaving && !isReadingMedia,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (hasVoiceAttached) "Replace Voice Sample" else "Add Optional Voice Sample (MP3/WAV/M4A)",
+                        color = TextPrimary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Separate Consents — Required ONLY when creating or replacing the matching media
+        if (needsPhotoConsent) {
+            ConsentCheckboxCard(
+                title = "Photo / Likeness Consent (Required)",
+                subtitle = "I confirm I have permission and consent to use this portrait photo.",
+                checked = photoConsentAccepted,
+                enabled = !isSaving,
+                onCheckedChange = {
+                    photoConsentAccepted = it
+                    formError = null
+                }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (needsVoiceConsent) {
+            ConsentCheckboxCard(
+                title = "Voice Cloning Consent (Required for Voice Sample)",
+                subtitle = "This voice is mine, or I have the speaker's explicit permission to store and use it for future voice features.",
+                checked = voiceConsentAccepted,
+                enabled = !isSaving,
+                onCheckedChange = {
+                    voiceConsentAccepted = it
+                    formError = null
+                }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (!needsPhotoConsent && !needsVoiceConsent) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = EmeraldSuccess.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, EmeraldSuccess.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Likeness permission is already saved for this media. Renaming does not require re-acceptance.",
+                        fontSize = 11.sp,
+                        color = EmeraldSuccess
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Button(
+            onClick = {
+                val cleanName = name.trim()
+                if (cleanName.isBlank()) {
+                    formError = "Please enter a name for your Avatar Profile."
+                    return@Button
+                }
+                if (atLimit) {
+                    formError = "Maximum $MAX_AVATAR_PROFILES active Avatar Profiles allowed."
+                    return@Button
+                }
+                if (!hasPhoto) {
+                    formError = "A portrait photo is required."
+                    return@Button
+                }
+                if (needsPhotoConsent && !photoConsentAccepted) {
+                    formError = "Please accept Photo / Likeness Consent to save."
+                    return@Button
+                }
+                if (needsVoiceConsent && !voiceConsentAccepted) {
+                    formError = "Please accept Voice Cloning Consent for the attached voice sample."
+                    return@Button
+                }
+
+                scope.launch {
+                    isSaving = true
+                    formError = null
+                    val res = if (isEditing && existingProfile != null) {
+                        repository.updateAvatarProfile(
+                            profileId = existingProfile.id,
+                            request = UpdateAvatarProfileRequest(
+                                name = cleanName,
+                                photoBase64 = if (photoReplaced) pickedPhoto?.dataUrl else null,
+                                photoConsentAccepted = if (photoReplaced) true else null,
+                                voiceSampleBase64 = if (voiceReplacedOrAdded && !voiceRemoved) pickedVoice?.dataUrl else null,
+                                voiceSampleName = if (voiceReplacedOrAdded && !voiceRemoved) voiceSampleName else null,
+                                voiceConsentAccepted = if (voiceReplacedOrAdded && !voiceRemoved) true else null,
+                                removeVoiceSample = if (voiceRemoved) true else null
+                            )
+                        )
+                    } else {
+                        repository.createAvatarProfile(
+                            CreateAvatarProfileRequest(
+                                name = cleanName,
+                                photoBase64 = pickedPhoto!!.dataUrl,
+                                photoConsentAccepted = true,
+                                voiceSampleBase64 = pickedVoice?.dataUrl,
+                                voiceSampleName = pickedVoice?.displayName,
+                                voiceConsentAccepted = if (pickedVoice != null) true else null
+                            )
+                        )
+                    }
+                    isSaving = false
+                    if (res.isSuccess) {
+                        onSaved()
+                    } else {
+                        formError = res.exceptionOrNull()?.message ?: "Could not save Avatar Profile."
+                    }
+                }
+            },
+            enabled = !isSaving && !isReadingMedia && !atLimit,
+            colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) {
+            if (isSaving || isReadingMedia) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.Black, strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = when {
+                    isReadingMedia -> "Preparing Media..."
+                    isSaving -> "Saving..."
+                    isEditing -> "Save Changes"
+                    else -> "Save Avatar Profile"
+                },
+                color = Color.Black,
+                fontWeight = FontWeight.Black,
+                fontSize = 15.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun LipSyncModeAView(
+    repository: AppRepository,
+    gate: AiAvatarGateStateResponse,
+    profiles: List<AiAvatarProfileDto>,
+    availableCredits: Int,
+    authToken: String?,
+    onBack: () -> Unit,
+    onCreateNewProfile: () -> Unit,
+    onNavigateToSubscription: () -> Unit,
+    onJobStarted: (AvatarActiveJobState) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var selectedProfileId by remember { mutableStateOf(profiles.firstOrNull()?.id ?: "") }
+    LaunchedEffect(profiles) {
+        if (profiles.isNotEmpty() && profiles.none { it.id == selectedProfileId }) {
+            selectedProfileId = profiles.first().id
+        }
+    }
+    val selectedProfile = profiles.find { it.id == selectedProfileId } ?: profiles.firstOrNull()
+
+    var pickedAudio by remember { mutableStateOf<PickedBinaryFile?>(null) }
+    var audioRightsAccepted by remember { mutableStateOf(false) }
+    var visualDirection by remember { mutableStateOf("") }
+    var jobSessionId by remember { mutableStateOf("job_${UUID.randomUUID().toString().replace("-", "").take(16)}") }
+    var idempotencyKey by remember { mutableStateOf<String?>(null) }
+
+    var quote by remember { mutableStateOf<AiAvatarQuoteDto?>(null) }
+    var priceIncrease by remember { mutableStateOf<AiAvatarPriceIncreaseDto?>(null) }
+
+    var isReadingAudio by remember { mutableStateOf(false) }
+    var isQuoting by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var formError by remember { mutableStateOf<String?>(null) }
+
+    val isBusy = isReadingAudio || isQuoting || isSubmitting
+    val isGateBlocked = !gate.effectiveModeAReady
+
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            formError = null
+            priceIncrease = null
+            idempotencyKey = null
+            audioRightsAccepted = false
+            quote = null
+            isReadingAudio = true
+            val res = readPickedAudioAsDataUrl(context, uri)
+            isReadingAudio = false
+            if (res.isSuccess) {
+                pickedAudio = res.getOrNull()
+                jobSessionId = "job_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            } else {
+                formError = res.exceptionOrNull()?.message ?: "Could not load selected audio track."
+            }
+        }
+    }
+
+    val requiredCredits = priceIncrease?.newRequiredCredits ?: quote?.creditsRequired
+    val hasInsufficientCredits = requiredCredits != null && availableCredits < requiredCredits
+
+    fun requestLiveQuote() {
+        val prof = selectedProfile
+        val audio = pickedAudio
+        if (prof == null) {
+            formError = "Please create and select an Avatar Profile first."
+            return
+        }
+        if (audio == null && quote?.audioFileId.isNullOrBlank()) {
+            formError = "Please choose an audio track first."
+            return
+        }
+        if (!audioRightsAccepted) {
+            formError = "Please accept the Audio Rights Confirmation checkbox before requesting a quote."
+            return
+        }
+        if (isBusy || isGateBlocked) return
+
+        scope.launch {
+            isQuoting = true
+            formError = null
+            priceIncrease = null
+            val existingAudioId = quote?.audioFileId?.takeIf { it.isNotBlank() }
+            val res = repository.quoteAiAvatarModeA(
+                AiAvatarQuoteRequest(
+                    profileId = prof.id,
+                    jobSessionId = jobSessionId,
+                    audioBase64 = if (existingAudioId == null) audio?.dataUrl else null,
+                    audioFileName = if (existingAudioId == null) audio?.displayName else null,
+                    audioFileId = existingAudioId,
+                    audioRightsAcknowledged = true,
+                    visualDirection = visualDirection.trim().takeIf { it.isNotBlank() }
+                )
+            )
+            isQuoting = false
+            if (res.isSuccess) {
+                quote = res.getOrNull()
+            } else {
+                formError = res.exceptionOrNull()?.message ?: "Could not compute live price quote."
+            }
+        }
+    }
+
+    fun submitLipSync(overrideConfirmedCredits: Int? = null) {
+        val prof = selectedProfile
+        val activeQuote = priceIncrease?.quote ?: quote
+        val audio = pickedAudio
+        if (prof == null) {
+            formError = "Please select or create an Avatar Profile first."
+            return
+        }
+        if (audio == null && activeQuote?.audioFileId.isNullOrBlank()) {
+            formError = "Please pick an audio track first."
+            return
+        }
+        if (!audioRightsAccepted) {
+            formError = "Please confirm audio rights ownership/permission."
+            return
+        }
+        if (isGateBlocked) {
+            formError = gate.reason
+            return
+        }
+        if (overrideConfirmedCredits == null && activeQuote == null) {
+            formError = "Please tap Preview Price first so you can confirm the exact credit cost."
+            return
+        }
+        val expectedCost = overrideConfirmedCredits ?: activeQuote!!.creditsRequired
+        if (availableCredits < expectedCost) {
+            formError = "Insufficient credits: need $expectedCost Credits, available balance is $availableCredits."
+            return
+        }
+        if (isBusy) return
+
+        val activeIdemKey = idempotencyKey ?: "android_av_${jobSessionId}_${System.currentTimeMillis()}"
+        if (idempotencyKey == null) idempotencyKey = activeIdemKey
+
+        scope.launch {
+            isSubmitting = true
+            formError = null
+            val storedAudioId = activeQuote?.audioFileId?.takeIf { it.isNotBlank() }
+            val res = repository.generateAiAvatarModeA(
+                AiAvatarGenerateRequest(
+                    profileId = prof.id,
+                    jobSessionId = jobSessionId,
+                    quoteId = activeQuote?.quoteId,
+                    audioBase64 = if (storedAudioId == null) audio?.dataUrl else null,
+                    audioFileName = if (storedAudioId == null) audio?.displayName else null,
+                    audioFileId = storedAudioId,
+                    audioRightsAcknowledged = true,
+                    visualDirection = visualDirection.trim().takeIf { it.isNotBlank() },
+                    confirmedCreditCost = expectedCost,
+                    idempotencyKey = activeIdemKey
+                )
+            )
+            isSubmitting = false
+
+            if (res.isSuccess) {
+                val body = res.getOrNull()!!
+                val gen = body.generation!!
+                priceIncrease = null
+                idempotencyKey = null
+                onJobStarted(
+                    AvatarActiveJobState(
+                        generationId = gen.id,
+                        avatarProfileId = prof.id,
+                        avatarName = prof.name,
+                        avatarPhotoUrl = prof.resolvedPhotoUrl,
+                        audioName = audio?.displayName ?: "Lip-Sync Track",
+                        stage = body.stage ?: "creating_video",
+                        status = gen.status,
+                        providerStatus = gen.providerStatus,
+                        submissionState = gen.submissionState,
+                        refundStatus = gen.refundStatus,
+                        creditCost = gen.creditCost ?: expectedCost,
+                        rawMediaUrl = gen.resultMediaUrl,
+                        errorMessage = gen.error ?: body.message
+                    )
+                )
+            } else {
+                val ex = res.exceptionOrNull() as? AppRepository.AiAvatarApiException
+                if (ex?.errorCode == "PRICE_INCREASE_CONFIRMATION_REQUIRED" && ex.priceIncrease != null) {
+                    ex.priceIncrease.quote?.let { quote = it }
+                    priceIncrease = ex.priceIncrease
+                    return@launch
+                }
+                if (ex == null || !shouldPreserveIdempotencyKey(ex)) {
+                    idempotencyKey = null
+                }
+                val baseMsg = res.exceptionOrNull()?.message ?: "Could not start Lip-Sync generation."
+                formError = when {
+                    ex?.refunded == true || ex?.refundStatus == "refunded" ->
+                        "$baseMsg Credits have been automatically refunded."
+                    ex?.errorCode == "PREVIOUS_ATTEMPT_REFUND_PENDING" ->
+                        "$baseMsg Previous attempt refund is finalizing."
+                    else -> baseMsg
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            IconButton(onClick = onBack, enabled = !isSubmitting) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+            }
+            Column {
+                Text("MODE A · LIP-SYNC WITH MY AUDIO", fontSize = 16.sp, fontWeight = FontWeight.Black, color = AmberGold)
+                Text("Live server quote · Full credit reservation · Private R2 video", fontSize = 11.sp, color = TextSecondary)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (isGateBlocked) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = AmberGold.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            ) {
+                Text(
+                    text = gate.reason,
+                    color = AmberGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        if (formError != null) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = RoseError.copy(alpha = 0.15f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, RoseError.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            ) {
+                Text(formError!!, color = RoseError, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // Step 1: Select Avatar Profile
+        Text("1. Select Avatar Profile", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        Spacer(modifier = Modifier.height(8.dp))
+        if (profiles.isEmpty()) {
+            Button(
+                onClick = onCreateNewProfile,
+                colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Create My Avatar Profile First", color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(profiles) { prof ->
+                    val isSelected = prof.id == selectedProfile?.id
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardSurface),
+                        modifier = Modifier
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) AmberGold else CardBorder,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable(enabled = !isBusy) {
+                                selectedProfileId = prof.id
+                                quote = null
+                                priceIncrease = null
+                                idempotencyKey = null
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AsyncImage(
+                                model = authorizedImageRequest(context, prof.resolvedPhotoUrl, authToken),
+                                contentDescription = prof.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                            )
+                            Text(
+                                text = prof.name,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) AmberGold else TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Step 2: Pick Audio Track
+        Text("2. Select Audio Track", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .clickable(enabled = !isBusy) { audioPicker.launch(arrayOf("audio/*")) }
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Default.AudioFile, contentDescription = null, tint = AmberGold, modifier = Modifier.size(28.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = pickedAudio?.displayName ?: "Tap to Upload Audio (MP3, WAV, M4A, AAC, OGG)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (pickedAudio != null) {
+                            val durPart = pickedAudio?.durationSeconds?.let { "${it}s · " } ?: ""
+                            "${durPart}${String.format("%.1f", pickedAudio!!.sizeBytes / (1024f * 1024f))} MB"
+                        } else {
+                            "Max 20 MB · Max 10 minutes (600s)"
+                        },
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+                Text(
+                    text = if (pickedAudio != null) "Change" else "Choose",
+                    color = AmberGold,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Per-Job Audio Rights Acknowledgement
+        ConsentCheckboxCard(
+            title = "Audio Rights Confirmation (Required)",
+            subtitle = "I confirm this audio track or voice is my own, or that I hold all necessary rights and permissions to use it.",
+            checked = audioRightsAccepted,
+            enabled = !isBusy,
+            onCheckedChange = {
+                audioRightsAccepted = it
+                formError = null
+            }
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = visualDirection,
+            onValueChange = { if (it.length <= 400) visualDirection = it },
+            enabled = !isBusy,
+            label = { Text("Visual Direction (Optional)", color = TextSecondary) },
+            placeholder = { Text("e.g., Expressive singing mood, natural head motion", color = TextMuted) },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                focusedBorderColor = AmberGold,
+                unfocusedBorderColor = CardBorder,
+                focusedContainerColor = CardSurface,
+                unfocusedContainerColor = CardSurface
+            ),
+            shape = RoundedCornerShape(14.dp),
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Step 3: Live Quote & Wallet Comparison
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("Required Credits", fontSize = 11.sp, color = TextSecondary)
+                    Text(
+                        text = requiredCredits?.let { "$it Credits" } ?: "Tap Preview Price",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        color = AmberGold
+                    )
+                }
+            }
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                    .clickable { onNavigateToSubscription() }
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("Available Balance", fontSize = 11.sp, color = TextSecondary)
+                    Text(
+                        text = "$availableCredits Credits",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (hasInsufficientCredits) RoseError else EmeraldSuccess
+                    )
+                }
+            }
+        }
+
+        if (quote != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Live server quote (${quote!!.creditsRequired} credits incl. platform margin) · Audit Ref: ${quote!!.audioRightsAuditRef}",
+                fontSize = 10.sp,
+                color = TextMuted
+            )
+        }
+
+        if (hasInsufficientCredits) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = RoseError.copy(alpha = 0.14f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Need $requiredCredits Credits (have $availableCredits).",
+                        color = RoseError,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = onNavigateToSubscription,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Get Credits", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        if (priceIncrease != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = AmberGold.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberGold, RoundedCornerShape(14.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Live quote changed from ${priceIncrease!!.previousCredits} to ${priceIncrease!!.newRequiredCredits} Credits. Zero credits were deducted.",
+                        color = AmberGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(
+                        onClick = { submitLipSync(priceIncrease!!.newRequiredCredits) },
+                        enabled = !isBusy && !hasInsufficientCredits && audioRightsAccepted,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Confirm ${priceIncrease!!.newRequiredCredits} Credits & Generate",
+                            color = Color.Black,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        OutlinedButton(
+            onClick = { requestLiveQuote() },
+            enabled = !isBusy && !isGateBlocked && selectedProfile != null && pickedAudio != null && audioRightsAccepted,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            if (isQuoting) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = AmberGold, strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = if (quote != null) "Refresh Live Quote" else "Preview Price (Live Quote)",
+                color = AmberGold,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        val canGenerate = !isBusy && !isGateBlocked && selectedProfile != null && pickedAudio != null && audioRightsAccepted && quote != null && !hasInsufficientCredits
+        Button(
+            onClick = { submitLipSync() },
+            enabled = canGenerate,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AmberGold,
+                disabledContainerColor = CardSurface
+            ),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.Black, strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = when {
+                    isSubmitting -> "Reserving & Submitting..."
+                    isGateBlocked -> "Mode A Currently Locked"
+                    quote == null -> "Preview Price First"
+                    hasInsufficientCredits -> "Insufficient Credits"
+                    else -> "Generate Lip-Sync Video (${quote!!.creditsRequired} Credits)"
+                },
+                color = if (canGenerate) Color.Black else TextMuted,
+                fontWeight = FontWeight.Black,
+                fontSize = 14.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun AvatarResultView(
+    repository: AppRepository,
+    initialJob: AvatarActiveJobState,
+    authToken: String?,
+    onBack: () -> Unit,
+    onSwitchToLipSync: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var job by remember(initialJob.generationId) { mutableStateOf(initialJob) }
+    var pollError by remember { mutableStateOf<String?>(null) }
+    var isManualPolling by remember { mutableStateOf(false) }
+    var isPollInFlight by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
+    var reportReason by remember { mutableStateOf("Likeness or voice consent concern") }
+    var reportMessage by remember { mutableStateOf<String?>(null) }
+
+    suspend fun pollOnce(manual: Boolean) {
+        if (isPollInFlight) return
+        isPollInFlight = true
+        if (manual) isManualPolling = true
+        val res = repository.pollAiAvatarJob(job.generationId)
+        if (res.isSuccess) {
+            val body = res.getOrNull()!!
+            val gen = body.generation
+            val newStatus = body.currentStatus
+            val newStage = body.stage ?: when (newStatus) {
+                "completed" -> "completed"
+                "failed" -> "failed"
+                "submission_unknown" -> "saving_result"
+                else -> job.stage
+            }
+            var resolvedDelivery = body.resultDeliveryUrl?.takeIf { it.isNotBlank() } ?: job.resolvedDeliveryUrl
+            val rawUrl = body.rawMediaPathOrUrl ?: job.rawMediaUrl
+            if (newStatus == "completed" && resolvedDelivery.isNullOrBlank() && !rawUrl.isNullOrBlank()) {
+                resolvedDelivery = repository.resolveAuthorizedMediaUrl(rawUrl).getOrNull()
+            }
+            job = job.copy(
+                stage = newStage,
+                status = newStatus,
+                providerStatus = body.providerStatus ?: gen?.providerStatus,
+                submissionState = gen?.submissionState ?: job.submissionState,
+                refundStatus = gen?.refundStatus ?: job.refundStatus,
+                creditCost = gen?.creditCost ?: job.creditCost,
+                rawMediaUrl = rawUrl,
+                resolvedDeliveryUrl = resolvedDelivery,
+                errorMessage = body.error ?: gen?.error ?: job.errorMessage
+            )
+            pollError = null
+            if (newStatus in setOf("completed", "failed", "submission_unknown")) {
+                repository.refreshProfile()
+                repository.fetchMyCreations()
+            }
+        } else {
+            pollError = res.exceptionOrNull()?.message ?: "Temporary status check delay"
+        }
+        isPollInFlight = false
+        if (manual) isManualPolling = false
+    }
+
+    LaunchedEffect(job.generationId, job.status) {
+        if (job.status == "processing") {
+            while (job.status == "processing") {
+                pollOnce(manual = false)
+                if (job.status != "processing") break
+                delay(2500L)
+            }
+        } else if (job.status == "completed" && job.resolvedDeliveryUrl.isNullOrBlank() && !job.rawMediaUrl.isNullOrBlank()) {
+            val signed = repository.resolveAuthorizedMediaUrl(job.rawMediaUrl).getOrNull()
+            if (signed != null) {
+                job = job.copy(resolvedDeliveryUrl = signed)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                }
+                Column {
+                    Text("AVATAR LIP-SYNC RESULT", fontSize = 16.sp, fontWeight = FontWeight.Black, color = AmberGold)
+                    Text(
+                        text = "${job.avatarName} · ${job.creditCost ?: 0} Credits",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            IconButton(onClick = { showReportDialog = true }) {
+                Icon(Icons.Default.Flag, contentDescription = "Report", tint = RoseError)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Mandatory AI-generated Transparency Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(color = CardSurface, shape = RoundedCornerShape(8.dp)) {
+                Text(
+                    text = "AI-generated · AI Prime Studio",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AmberGold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            Surface(color = CardSurface, shape = RoundedCornerShape(8.dp)) {
+                Text(
+                    text = "Private Studio Output",
+                    fontSize = 11.sp,
+                    color = NeonViolet,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = CardSurface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(380.dp)
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    job.status == "completed" && !job.resolvedDeliveryUrl.isNullOrBlank() -> {
+                        val videoUrl = job.resolvedDeliveryUrl!!
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoURI(Uri.parse(videoUrl))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        start()
+                                    }
+                                }
+                            },
+                            update = { vv ->
+                                if (vv.tag != videoUrl) {
+                                    vv.tag = videoUrl
+                                    vv.setVideoURI(Uri.parse(videoUrl))
+                                    vv.start()
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    job.status == "submission_unknown" -> {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, tint = AmberGold, modifier = Modifier.size(44.dp))
+                            Text("Submission Verification In Progress", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text(
+                                text = job.errorMessage ?: "Provider request timed out before returning a job ID. Held safely in My Creations to prevent duplicate charges or retries.",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                    job.status == "failed" -> {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = RoseError, modifier = Modifier.size(44.dp))
+                            Text("Generation Failed", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text(
+                                text = job.errorMessage ?: "Provider failed to render this Lip-Sync video.",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            Surface(color = EmeraldSuccess.copy(alpha = 0.14f), shape = RoundedCornerShape(10.dp)) {
+                                Text(
+                                    text = when (job.refundStatus) {
+                                        "refunded" -> "${job.creditCost ?: 0} Credits automatically refunded"
+                                        "refund_pending" -> "Refund verification in progress — check Wallet"
+                                        else -> if ((job.creditCost ?: 0) == 0) "No credits charged" else "Check Wallet for refund status"
+                                    },
+                                    color = EmeraldSuccess,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        if (job.avatarPhotoUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = authorizedImageRequest(context, job.avatarPhotoUrl, authToken),
+                                contentDescription = job.avatarName,
+                                contentScale = ContentScale.Crop,
+                                alpha = 0.35f,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(color = AmberGold)
+                            Text(
+                                text = when (job.stage) {
+                                    "preparing_audio" -> "Preparing Audio..."
+                                    "saving_result" -> "Saving Private R2 Video..."
+                                    else -> "Rendering Lip-Sync Video..."
+                                },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Text("Private result will appear here and in My Creations.", fontSize = 12.sp, color = TextSecondary, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pollError != null && job.status == "processing") {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CardSurface, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(pollError!!, color = AmberGold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { scope.launch { pollOnce(manual = true) } }, enabled = !isManualPolling) {
+                    Text(if (isManualPolling) "Checking..." else "Check Status Now", color = AmberGold, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (job.status == "completed" && !job.resolvedDeliveryUrl.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val freshUrl = job.rawMediaUrl?.let {
+                                repository.resolveAuthorizedMediaUrl(it).getOrNull()
+                            } ?: job.resolvedDeliveryUrl!!
+                            downloadMediaToDevice(context, freshUrl, "AI_Prime_Avatar_${job.generationId}.mp4")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, tint = Color.Black)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save MP4", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Check out my AI-generated Avatar Lip-Sync video created on AI Prime Studio! https://ai-prime-studio.ai.studio"
+                            )
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share AI Avatar Creation"))
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, tint = AmberGold)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Share", color = TextPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (job.status == "failed") {
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = onSwitchToLipSync,
+                colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Try Another Audio Track", color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (reportMessage != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(reportMessage!!, color = EmeraldSuccess, fontSize = 12.sp)
+        }
+    }
+
+    if (showReportDialog) {
+        AlertDialog(
+            onDismissRequest = { showReportDialog = false },
+            containerColor = CardSurface,
+            title = { Text("Report / Flag AI Avatar Output", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Report likeness, consent, audio-rights, or quality concerns to safety review:",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = reportReason,
+                        onValueChange = { reportReason = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val r = repository.reportContent(
+                                generationId = job.generationId,
+                                reason = reportReason
+                            )
+                            showReportDialog = false
+                            reportMessage = if (r.isSuccess) {
+                                "Safety report submitted."
+                            } else {
+                                r.exceptionOrNull()?.message ?: "Could not submit report."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberGold)
+                ) {
+                    Text("Submit Report", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReportDialog = false }) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ConsentCheckboxCard(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CardSurface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (checked) EmeraldSuccess.copy(alpha = 0.7f) else AmberGold.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { if (enabled) onCheckedChange(it) },
+                enabled = enabled,
+                colors = CheckboxDefaults.colors(
+                    checkedColor = AmberGold,
+                    uncheckedColor = TextSecondary,
+                    checkmarkColor = Color.Black
+                )
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AmberGold)
+                Text(subtitle, fontSize = 11.sp, color = TextSecondary, lineHeight = 15.sp)
+            }
+        }
+    }
+}

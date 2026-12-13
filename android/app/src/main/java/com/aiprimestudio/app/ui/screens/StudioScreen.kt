@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.aiprimestudio.app.BuildConfig
 import com.aiprimestudio.app.data.model.GenerationItem
 import com.aiprimestudio.app.data.model.TemplateItem
 import com.aiprimestudio.app.data.repository.AppRepository
@@ -45,6 +47,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+
+private fun authorizedStudioImageRequest(context: Context, url: String?, authToken: String?): Any? {
+    val cleanUrl = url?.trim().takeIf { !it.isNullOrBlank() } ?: return null
+    val serverBase = BuildConfig.SERVER_URL.trimEnd('/')
+    val isFirstPartyPrivate = cleanUrl.startsWith(serverBase) && cleanUrl.contains("/api/media/")
+    val builder = ImageRequest.Builder(context)
+        .data(cleanUrl)
+        .crossfade(true)
+    if (isFirstPartyPrivate && !authToken.isNullOrBlank()) {
+        builder.addHeader("Authorization", "Bearer $authToken")
+    }
+    return builder.build()
+}
 
 fun downloadMediaToDevice(context: Context, mediaUrl: String, filename: String = "AI_Prime_Creation.mp4") {
     try {
@@ -69,11 +84,13 @@ fun downloadMediaToDevice(context: Context, mediaUrl: String, filename: String =
 fun StudioScreen(
     repository: AppRepository,
     selectedTemplateId: String?,
-    onNavigateToSubscription: () -> Unit
+    onNavigateToSubscription: () -> Unit,
+    onNavigateToAvatar: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val user by repository.currentUser.collectAsState()
+    val authToken by repository.token.collectAsState()
     val wallet by repository.currentWallet.collectAsState()
 
     var prompt by remember { mutableStateOf("Ultra-cinematic viral reel transformation, 4K HDR quality") }
@@ -150,7 +167,24 @@ fun StudioScreen(
             color = TextSecondary
         )
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedButton(
+            onClick = onNavigateToAvatar,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Face, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Open AI Avatar Studio (Lip-Sync Mode A)",
+                color = AmberGold,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         // Photo Upload / Picker Card
         Card(
@@ -526,7 +560,7 @@ fun StudioScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     AsyncImage(
-                        model = generatedOutputUrl,
+                        model = authorizedStudioImageRequest(context, generatedOutputUrl, authToken),
                         contentDescription = "Generated Output",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -541,7 +575,11 @@ fun StudioScreen(
                     ) {
                         Button(
                             onClick = {
-                                downloadMediaToDevice(context, generatedOutputUrl!!)
+                                scope.launch {
+                                    val resolved = repository.resolveAuthorizedMediaUrl(generatedOutputUrl).getOrNull()
+                                        ?: generatedOutputUrl!!
+                                    downloadMediaToDevice(context, resolved)
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
                             modifier = Modifier.weight(1f)
@@ -555,7 +593,10 @@ fun StudioScreen(
                             onClick = {
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "Look what I made on AI Prime Studio: $generatedOutputUrl")
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "Look what I made on AI Prime Studio! https://ai-prime-studio.ai.studio"
+                                    )
                                 }
                                 context.startActivity(Intent.createChooser(shareIntent, "Share Creation"))
                             },
@@ -581,7 +622,7 @@ fun StudioScreen(
             }
         }
 
-        // My Creations Section
+        // My Creations Section (supports both standard studio creations and private AI Avatar creations)
         if (myCreations.isNotEmpty()) {
             Spacer(modifier = Modifier.height(28.dp))
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -599,39 +640,98 @@ fun StudioScreen(
                 ) {
                     items(myCreations) { item ->
                         val url = item.effectiveResultUrl
-                        if (url != null) {
+                        if (item.isAvatarGeneration || url != null) {
                             Card(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(containerColor = CardSurface),
                                 modifier = Modifier
-                                    .width(140.dp)
+                                    .width(148.dp)
                                     .height(200.dp)
                                     .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
                                     .clickable {
-                                        generatedOutputUrl = url
+                                        if (item.isAvatarGeneration) {
+                                            onNavigateToAvatar()
+                                        } else if (url != null) {
+                                            generatedOutputUrl = url
+                                            currentGenerationId = item.id
+                                        }
                                     }
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
-                                    AsyncImage(
-                                        model = url,
-                                        contentDescription = "Creation",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    IconButton(
-                                        onClick = { downloadMediaToDevice(context, url) },
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(4.dp)
-                                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                            .size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Download,
-                                            contentDescription = "Download",
-                                            tint = AmberGold,
-                                            modifier = Modifier.size(16.dp)
+                                    if (item.isAvatarGeneration) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Surface(
+                                                color = AmberGold.copy(alpha = 0.2f),
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "AI AVATAR",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = AmberGold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Face,
+                                                    contentDescription = null,
+                                                    tint = AmberGold,
+                                                    modifier = Modifier.size(32.dp)
+                                                )
+                                                Text(
+                                                    text = item.avatarName ?: item.templateTitle ?: "Lip-Sync",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = TextPrimary,
+                                                    maxLines = 2
+                                                )
+                                                Text(
+                                                    text = when (item.status) {
+                                                        "completed" -> "Tap to play"
+                                                        "failed" -> if (item.refundStatus == "refunded") "Failed · Refunded" else "Failed"
+                                                        "submission_unknown" -> "Verifying..."
+                                                        else -> "Processing..."
+                                                    },
+                                                    fontSize = 10.sp,
+                                                    color = if (item.status == "completed") EmeraldSuccess else AmberGold
+                                                )
+                                            }
+                                        }
+                                    } else if (url != null) {
+                                        AsyncImage(
+                                            model = authorizedStudioImageRequest(context, url, authToken),
+                                            contentDescription = "Creation",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
+                                    }
+                                    if (url != null && item.status == "completed") {
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val resolved = repository.resolveAuthorizedMediaUrl(url).getOrNull() ?: url
+                                                    downloadMediaToDevice(context, resolved)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                                .size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = "Download",
+                                                tint = AmberGold,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

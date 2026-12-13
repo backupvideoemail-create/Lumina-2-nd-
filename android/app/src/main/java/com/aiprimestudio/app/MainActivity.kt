@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.*
@@ -76,6 +78,7 @@ fun MainAppNavHost(
     val screens = listOf(
         Screen.Home,
         Screen.Studio,
+        Screen.Avatar,
         Screen.Subscription,
         Screen.Profile
     )
@@ -86,10 +89,19 @@ fun MainAppNavHost(
                 containerColor = CardSurface
             ) {
                 screens.forEach { screen ->
-                    val selected = currentRoute == screen.route
+                    val selected = currentRoute == screen.route ||
+                        (screen == Screen.Studio && currentRoute?.startsWith(Screen.Studio.route) == true)
                     NavigationBarItem(
                         icon = { Icon(screen.icon, contentDescription = screen.title) },
-                        label = { Text(screen.title) },
+                        label = {
+                            Text(
+                                text = screen.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 11.sp
+                            )
+                        },
                         selected = selected,
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = AmberGold,
@@ -129,6 +141,15 @@ fun MainAppNavHost(
                     },
                     onNavigateToSubscription = {
                         navController.navigate(Screen.Subscription.route)
+                    },
+                    onNavigateToAvatar = {
+                        navController.navigate(Screen.Avatar.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -140,6 +161,15 @@ fun MainAppNavHost(
                     selectedTemplateId = templateId,
                     onNavigateToSubscription = {
                         navController.navigate(Screen.Subscription.route)
+                    },
+                    onNavigateToAvatar = {
+                        navController.navigate(Screen.Avatar.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -150,6 +180,33 @@ fun MainAppNavHost(
                     selectedTemplateId = null,
                     onNavigateToSubscription = {
                         navController.navigate(Screen.Subscription.route)
+                    },
+                    onNavigateToAvatar = {
+                        navController.navigate(Screen.Avatar.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                )
+            }
+
+            composable(Screen.Avatar.route) {
+                AvatarScreen(
+                    repository = repository,
+                    onNavigateToSubscription = {
+                        navController.navigate(Screen.Subscription.route)
+                    },
+                    onNavigateToProfile = {
+                        navController.navigate(Screen.Profile.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }

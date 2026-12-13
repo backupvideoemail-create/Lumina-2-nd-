@@ -51,6 +51,121 @@ data class PlayTopUpPack(
     val badge: String? = null
 )
 
+private data class ResolvedPlaySubDisplay(
+    val primaryPrice: String,
+    val periodSummary: String,
+    val disclosureText: String,
+    val ctaLabel: String
+)
+
+private fun formatIsoBillingPeriod(isoPeriod: String?): String {
+    return when (isoPeriod?.uppercase()) {
+        "P1D" -> "24 hours"
+        "P1W", "P7D" -> "7 days"
+        "P1M" -> "month"
+        "P1Y" -> "year"
+        else -> isoPeriod?.takeIf { it.isNotBlank() } ?: "billing cycle"
+    }
+}
+
+private fun formatIsoShortPeriod(isoPeriod: String?): String {
+    return when (isoPeriod?.uppercase()) {
+        "P1D" -> "24h"
+        "P1W", "P7D" -> "week"
+        "P1M" -> "month"
+        "P1Y" -> "year"
+        else -> formatIsoBillingPeriod(isoPeriod)
+    }
+}
+
+private fun resolvePlaySubscriptionDisplay(
+    productDetails: ProductDetails?,
+    plan: PlayPlan
+): ResolvedPlaySubDisplay {
+    val offers = productDetails?.subscriptionOfferDetails
+    if (offers.isNullOrEmpty()) {
+        val fallbackCta = when (plan.id) {
+            "sub_double_bonanza_weekly" -> "Subscribe · ₹1 Today (then ₹499/week)"
+            "sub_weekly_creator" -> "Subscribe · ₹199/week"
+            "sub_monthly_creator" -> "Subscribe · ₹998/month"
+            else -> "Subscribe on Google Play"
+        }
+        return ResolvedPlaySubDisplay(
+            primaryPrice = plan.price,
+            periodSummary = plan.period,
+            disclosureText = plan.disclosureText,
+            ctaLabel = fallbackCta
+        )
+    }
+
+    if (plan.id == "sub_double_bonanza_weekly") {
+        val matchingIntroOffer = offers.find { offer ->
+            offer.pricingPhases.pricingPhaseList.any { phase ->
+                phase.priceAmountMicros == 1_000_000L &&
+                    (phase.billingCycleCount == 1 || phase.billingPeriod == "P1D")
+            }
+        } ?: offers.first()
+
+        val phases = matchingIntroOffer.pricingPhases.pricingPhaseList
+        val introPhase = phases.firstOrNull()
+        val recurringPhase = phases.lastOrNull()
+        val introPrice = introPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: plan.price
+        val recurringPrice = recurringPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: "₹499"
+        val recurringLong = formatIsoBillingPeriod(recurringPhase?.billingPeriod ?: "P1W")
+        val recurringShort = formatIsoShortPeriod(recurringPhase?.billingPeriod ?: "P1W")
+        val hasMultiPhaseIntro = phases.size > 1 && introPhase != null && introPhase.priceAmountMicros == 1_000_000L
+
+        return if (hasMultiPhaseIntro) {
+            val introShort = formatIsoShortPeriod(introPhase?.billingPeriod ?: "P1D")
+            val introLong = formatIsoBillingPeriod(introPhase?.billingPeriod ?: "P1D")
+            ResolvedPlaySubDisplay(
+                primaryPrice = introPrice,
+                periodSummary = "$introShort Intro, then $recurringPrice/$recurringShort",
+                disclosureText = "$introPrice for the first $introLong, then $recurringPrice every $recurringLong until cancelled. Auto-renews. Intro credits expire after 24 hours; each verified renewal grants 400 credits valid for 7 days.",
+                ctaLabel = "Subscribe · $introPrice Today (then $recurringPrice/$recurringShort)"
+            )
+        } else {
+            ResolvedPlaySubDisplay(
+                primaryPrice = recurringPrice,
+                periodSummary = "$recurringPrice/$recurringShort Recurring",
+                disclosureText = "$recurringPrice every $recurringLong until cancelled. Auto-renews. Each verified renewal grants 400 credits valid for 7 days.",
+                ctaLabel = "Subscribe · $recurringPrice/$recurringShort"
+            )
+        }
+    }
+
+    val baseOffer = offers.first()
+    val recurringPhase = baseOffer.pricingPhases.pricingPhaseList.lastOrNull()
+    val localizedPrice = recurringPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: plan.price
+    val longPeriod = formatIsoBillingPeriod(
+        recurringPhase?.billingPeriod ?: if (plan.id == "sub_monthly_creator") "P1M" else "P1W"
+    )
+    val shortPeriod = formatIsoShortPeriod(
+        recurringPhase?.billingPeriod ?: if (plan.id == "sub_monthly_creator") "P1M" else "P1W"
+    )
+    val creditClause = when (plan.id) {
+        "sub_weekly_creator" -> "230 credits per paid cycle, valid for 7 days"
+        "sub_monthly_creator" -> "1,200 credits per paid cycle, valid for 30 days"
+        else -> plan.creditSubtitle
+    }
+    val periodHeadline = when (plan.id) {
+        "sub_weekly_creator" -> "7 Days Recurring · $localizedPrice"
+        "sub_monthly_creator" -> "30 Days Recurring · $localizedPrice"
+        else -> "$longPeriod Recurring"
+    }
+    val disclosure = if (shortPeriod == "month") {
+        "$localizedPrice per month. $creditClause. Auto-renews until cancelled."
+    } else {
+        "$localizedPrice every $longPeriod. $creditClause. Auto-renews until cancelled."
+    }
+    return ResolvedPlaySubDisplay(
+        primaryPrice = localizedPrice,
+        periodSummary = periodHeadline,
+        disclosureText = disclosure,
+        ctaLabel = "Subscribe · $localizedPrice/$shortPeriod"
+    )
+}
+
 @Composable
 fun SubscriptionScreen(
     repository: AppRepository,
@@ -147,6 +262,7 @@ fun SubscriptionScreen(
     val matchingProduct = productDetailsList.find {
         it.productId == selectedPlanId && it.productType == BillingClient.ProductType.SUBS
     }
+    val selectedDisplay = resolvePlaySubscriptionDisplay(matchingProduct, currentSelectedPlan)
 
     fun handlePurchaseLaunch(productDetails: ProductDetails) {
         if (!isSignedIn) {
@@ -312,10 +428,14 @@ fun SubscriptionScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Plan Selection Cards
+        // Plan Selection Cards (using Google Play localized pricing when available)
         plans.forEach { plan ->
             val isSelected = plan.id == selectedPlanId
             val borderColor = if (isSelected) AmberPrimary else CardBorder
+            val planProduct = productDetailsList.find {
+                it.productId == plan.id && it.productType == BillingClient.ProductType.SUBS
+            }
+            val planDisplay = resolvePlaySubscriptionDisplay(planProduct, plan)
 
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -368,14 +488,14 @@ fun SubscriptionScreen(
                         )
 
                         Text(
-                            text = plan.period,
+                            text = planDisplay.periodSummary,
                             fontSize = 11.sp,
                             color = TextSecondary
                         )
                     }
 
                     Text(
-                        text = plan.price,
+                        text = planDisplay.primaryPrice,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Black,
                         color = if (isSelected) AmberGold else TextPrimary
@@ -396,7 +516,7 @@ fun SubscriptionScreen(
                 .padding(10.dp)
         ) {
             Text(
-                text = currentSelectedPlan.disclosureText,
+                text = selectedDisplay.disclosureText,
                 fontSize = 11.sp,
                 color = TextSecondary,
                 textAlign = TextAlign.Center,
@@ -449,11 +569,8 @@ fun SubscriptionScreen(
                         "Connecting to Google Play..."
                     } else if (selectedPlanId == "sub_double_bonanza_weekly" && !isIntroEligible) {
                         "Intro Offer Already Claimed"
-                    } else when (selectedPlanId) {
-                        "sub_double_bonanza_weekly" -> "Subscribe · ₹1 Today (then ₹499/week)"
-                        "sub_weekly_creator" -> "Subscribe · ₹199/week"
-                        "sub_monthly_creator" -> "Subscribe · ₹998/month"
-                        else -> "Subscribe on Google Play"
+                    } else {
+                        selectedDisplay.ctaLabel
                     },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Black,

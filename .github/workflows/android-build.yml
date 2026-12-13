@@ -64,6 +64,9 @@ jobs:
       - name: Google Play Billing & Android Consent Verification (isolated mocks, no live Play API/DB)
         run: npm run test:googleplay
 
+      - name: Native Android Avatar Mode A & Localized Play Pricing Verification (isolated mocks)
+        run: npm run test:android-avatar
+
       - name: Web Build & Provenance
         env:
           COMMIT_SHA: ${{ github.sha }}
