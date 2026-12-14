@@ -32,12 +32,16 @@ import {
   resolveCanonicalModelId,
   resolveTemplateCapability
 } from '../pricing/pricingService.ts';
+import { GoogleGenAI } from '@google/genai';
+import { CURATED_HINDI_FIRST_PRESET_VOICES } from '../../config/avatarVoiceCatalog.ts';
 import {
   requestModelQuote,
   submitInfiniteTalkFast,
+  submitOmniVoiceVoiceClone,
   getPredictionResult,
   INFINITETALK_FAST_MODEL_ID,
   OMNIVOICE_VOICE_CLONE_MODEL_ID,
+  type OmniVoiceInput,
   type ParsedQuote,
   type WaveSpeedSubmitResult,
   type WaveSpeedPredictionState
@@ -48,6 +52,50 @@ import {
   type WaveSpeedUploadResult
 } from './waveSpeedMediaUpload.ts';
 import type { WaveSpeedDeps } from './waveSpeedCommon.ts';
+
+let cachedTtsAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
+
+function getGeminiTtsClient(apiKey: string): GoogleGenAI {
+  const cleanKey = apiKey.trim();
+  if (cachedTtsAiClient && cachedTtsAiClient.apiKey === cleanKey) {
+    return cachedTtsAiClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey: cleanKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+  cachedTtsAiClient = { apiKey: cleanKey, client };
+  return client;
+}
+
+function wrapRawPcm24kMono16ToWav(pcmBuffer: Buffer): Buffer {
+  const sampleRate = 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const dataSize = pcmBuffer.length;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
 
 export interface ModelEvaluationCandidate {
   modelId: string;
@@ -793,7 +841,7 @@ export class AIRouter {
     });
   }
 
-  // 6. AI Avatar Studio — Mode A (WaveSpeedAI InfiniteTalk Fast)
+  // 6. AI Avatar Studio — Mode A (WaveSpeedAI InfiniteTalk Fast) & Mode B (Gemini TTS + OmniVoice)
   async uploadWaveSpeedAvatarMedia(
     params: WaveSpeedUploadInput,
     deps?: WaveSpeedDeps
@@ -804,16 +852,25 @@ export class AIRouter {
   async quoteWaveSpeedAvatar(
     params: {
       modelId?: string;
-      imageUrl: string;
+      imageUrl?: string;
       audioUrl: string;
+      text?: string;
       prompt?: string;
       seed?: number;
+      speed?: number;
     },
     deps?: WaveSpeedDeps
   ): Promise<ParsedQuote | { ok: false; code: 'MISSING_API_KEY' | 'NETWORK_ERROR'; message: string }> {
     const modelId = resolveCanonicalModelId(params.modelId || INFINITETALK_FAST_MODEL_ID) || INFINITETALK_FAST_MODEL_ID;
     if (modelId === OMNIVOICE_VOICE_CLONE_MODEL_ID || modelId.includes('omnivoice')) {
-      throw new Error('MODE_B_NOT_READY: Speak My Script (OmniVoice / Gemini TTS) is not enabled in Batch 2.');
+      return await this.quoteWaveSpeedOmniVoice(
+        {
+          text: String(params.text || ''),
+          referenceAudioUrl: params.audioUrl,
+          speed: params.speed
+        },
+        deps
+      );
     }
     const entry = getRegisteredModelEntry(modelId);
     if (!entry || entry.provider !== 'wavespeed' || entry.adapterId !== 'waveSpeedAvatarAdapter') {
@@ -834,6 +891,30 @@ export class AIRouter {
     );
   }
 
+  async quoteWaveSpeedOmniVoice(
+    params: {
+      text: string;
+      referenceAudioUrl: string;
+      speed?: number;
+    },
+    deps?: WaveSpeedDeps
+  ): Promise<ParsedQuote | { ok: false; code: 'MISSING_API_KEY' | 'NETWORK_ERROR'; message: string }> {
+    const cleanText = String(params.text || '').trim();
+    const cleanAudio = String(params.referenceAudioUrl || '').trim();
+    if (!cleanText || !cleanAudio) {
+      throw new Error('VALIDATION_ERROR: Both script text and reference audio URL are required for OmniVoice quote.');
+    }
+    return await requestModelQuote(
+      OMNIVOICE_VOICE_CLONE_MODEL_ID,
+      {
+        text: cleanText,
+        audio: cleanAudio,
+        ...(typeof params.speed === 'number' && Number.isFinite(params.speed) ? { speed: params.speed } : {})
+      },
+      deps
+    );
+  }
+
   async submitWaveSpeedLipSync(
     params: {
       modelId?: string;
@@ -847,7 +928,7 @@ export class AIRouter {
   ): Promise<WaveSpeedSubmitResult> {
     const modelId = resolveCanonicalModelId(params.modelId || INFINITETALK_FAST_MODEL_ID) || INFINITETALK_FAST_MODEL_ID;
     if (modelId !== INFINITETALK_FAST_MODEL_ID) {
-      throw new Error(`PROVIDER_ROUTING_MISMATCH: Mode A lip-sync requires '${INFINITETALK_FAST_MODEL_ID}', received '${modelId}'.`);
+      throw new Error(`PROVIDER_ROUTING_MISMATCH: Lip-sync video requires '${INFINITETALK_FAST_MODEL_ID}', received '${modelId}'.`);
     }
     return await submitInfiniteTalkFast(
       {
@@ -859,6 +940,138 @@ export class AIRouter {
       },
       deps
     );
+  }
+
+  async submitWaveSpeedOmniVoice(
+    params: OmniVoiceInput,
+    deps?: WaveSpeedDeps
+  ): Promise<WaveSpeedSubmitResult> {
+    return await submitOmniVoiceVoiceClone(params, deps);
+  }
+
+  async generateGeminiPresetSpeech(params: {
+    spokenScript: string;
+    voiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+    voiceLanguage: 'hi-IN' | 'en-IN';
+    modelId?: string;
+    apiKeyOverride?: string;
+  }): Promise<{
+    audioBuffer: Buffer;
+    mimeType: string;
+    ext: 'wav' | 'mp3';
+    modelUsed: string;
+  }> {
+    const apiKey = (params.apiKeyOverride || process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new Error('GEMINI_TTS_NOT_CONFIGURED: GEMINI_API_KEY is not configured on the server.');
+    }
+    const cleanScript = String(params.spokenScript || '').trim();
+    if (!cleanScript) {
+      throw new Error('VALIDATION_ERROR: spokenScript cannot be empty for Gemini TTS.');
+    }
+    const voiceEntry = CURATED_HINDI_FIRST_PRESET_VOICES.find((v) => v.voiceId === params.voiceId);
+    if (!voiceEntry) {
+      throw new Error(`VALIDATION_ERROR: Unsupported presetVoiceId '${String(params.voiceId)}'.`);
+    }
+
+    const ttsAi = getGeminiTtsClient(apiKey);
+    const primaryModel = (params.modelId || 'gemini-3.8-flash-lite-tts').trim();
+    const styleHint =
+      params.voiceLanguage === 'hi-IN'
+        ? `Natural, clear studio narration in Hindi (hi-IN), ${voiceEntry.toneTag.toLowerCase()} tone`
+        : `Natural, clear studio narration in Indian English (en-IN), ${voiceEntry.toneTag.toLowerCase()} tone`;
+
+    const invokeTts = async (model: string, includeSpeechMetadata: boolean) => {
+      return await ttsAi.models.generateContent({
+        model,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              includeSpeechMetadata
+                ? {
+                    text: cleanScript,
+                    speechMetadata: { style: styleHint }
+                  }
+                : { text: cleanScript }
+            ]
+          }
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: voiceEntry.voiceId }
+            }
+          }
+        }
+      });
+    };
+
+    let response: any;
+    let modelUsed = primaryModel;
+    try {
+      response = await invokeTts(primaryModel, true);
+    } catch (primaryErr: any) {
+      const msg = String(primaryErr?.message || primaryErr || '');
+      const status = Number(primaryErr?.status || primaryErr?.code || 0);
+      const isModelNotFound =
+        !params.modelId &&
+        primaryModel === 'gemini-3.8-flash-lite-tts' &&
+        (status === 404 || /not found|unsupported model|404/i.test(msg));
+      if (isModelNotFound) {
+        modelUsed = 'gemini-2.5-flash-preview-tts';
+        response = await invokeTts(modelUsed, false);
+      } else {
+        throw primaryErr;
+      }
+    }
+
+    const parts = response?.candidates?.[0]?.content?.parts;
+    const audioPart = Array.isArray(parts)
+      ? parts.find((p: any) => typeof p?.inlineData?.data === 'string' && p.inlineData.data.length > 0)
+      : null;
+    if (!audioPart?.inlineData?.data) {
+      throw new Error('GEMINI_TTS_EMPTY_AUDIO: Gemini TTS returned no audio payload.');
+    }
+
+    const rawBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
+    if (rawBuffer.length === 0) {
+      throw new Error('GEMINI_TTS_EMPTY_AUDIO: Decoded Gemini TTS audio payload is empty.');
+    }
+
+    const rawMime = String(audioPart.inlineData.mimeType || 'audio/wav').toLowerCase();
+    const hasRiffHeader =
+      rawBuffer.length >= 12 &&
+      rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      rawBuffer.subarray(8, 12).toString('ascii') === 'WAVE';
+
+    if (hasRiffHeader) {
+      return {
+        audioBuffer: rawBuffer,
+        mimeType: 'audio/wav',
+        ext: 'wav',
+        modelUsed
+      };
+    }
+
+    if (rawMime.includes('mp3') || rawMime.includes('mpeg')) {
+      return {
+        audioBuffer: rawBuffer,
+        mimeType: 'audio/mpeg',
+        ext: 'mp3',
+        modelUsed
+      };
+    }
+
+    // Fallback when TTS returns raw headerless 24kHz mono 16-bit PCM (audio/l16 or audio/pcm)
+    const wavBuffer = wrapRawPcm24kMono16ToWav(rawBuffer);
+    return {
+      audioBuffer: wavBuffer,
+      mimeType: 'audio/wav',
+      ext: 'wav',
+      modelUsed
+    };
   }
 
   async pollWaveSpeedAvatarPrediction(

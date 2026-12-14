@@ -283,7 +283,11 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
             </button>
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
-                {result.isDemoPreview ? 'Avatar Result Preview' : 'Avatar Lip-Sync Result'}
+                {result.isDemoPreview
+                  ? 'Avatar Result Preview'
+                  : result.mode === 'speak_script'
+                  ? 'Avatar Speak Script Result'
+                  : 'Avatar Lip-Sync Result'}
               </h1>
               <p className="text-xs text-stone-400 truncate">
                 {result.isDemoPreview
@@ -393,11 +397,16 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                     {STAGE_STEPS.find((s) => s.id === stage)?.label}
                   </h2>
                   <p className="text-xs text-stone-300">
-                    {stage === 'preparing_audio' && 'Preparing audio track for lip-sync alignment...'}
+                    {stage === 'preparing_audio' &&
+                      (result.mode === 'speak_script'
+                        ? result.voiceMode === 'my_voice'
+                          ? 'Generating speech in your saved voice with OmniVoice...'
+                          : 'Synthesizing studio preset voice audio...'
+                        : 'Preparing audio track for lip-sync alignment...')}
                     {stage === 'creating_video' &&
                       (result.isDemoPreview
                         ? 'Rendering avatar facial motion (Demo preview)...'
-                        : 'WaveSpeed InfiniteTalk Fast is rendering your lip-sync video...')}
+                        : 'WaveSpeed InfiniteTalk Fast is rendering your talking video...')}
                     {stage === 'saving_result' && 'Saving verified video privately to your Creations library...'}
                   </p>
                 </div>
@@ -412,7 +421,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                   </div>
                   <h2 className="text-lg font-extrabold text-white">Generation Failed</h2>
                   <p className="text-xs text-stone-300">
-                    {errorMessage || 'Provider failed to generate this Lip-Sync video.'}
+                    {errorMessage || 'Provider failed to generate this Avatar video.'}
                   </p>
                   <div className="p-3 rounded-xl bg-black/70 border border-emerald-500/40 text-xs text-emerald-300 inline-flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -441,12 +450,33 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                     <CheckCircle2 className="w-4 h-4" /> Completed (Demo Preview)
                   </p>
                   <p className="text-xs text-stone-200 mt-0.5">
-                    {result.avatarName} · Sing / Lip-Sync
+                    {result.avatarName} · {result.mode === 'speak_script' ? 'Speak My Script' : 'Sing / Lip-Sync'}
                   </p>
                 </div>
               </div>
             )}
           </div>
+
+          {/* Mode B Script Summary */}
+          {result.mode === 'speak_script' && (result.spokenScript || result.presetVoiceLabel || result.voiceMode) && (
+            <div className="px-4 pt-3 pb-1 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="min-w-0 flex-1">
+                <p className="text-stone-400 font-semibold">
+                  {result.voiceMode === 'my_voice'
+                    ? `My Voice (OmniVoice)${result.voiceLanguage ? ` · ${result.voiceLanguage}` : ''}`
+                    : `${result.presetVoiceLabel || result.presetVoiceId || 'AI Preset Voice'}${result.voiceLanguage ? ` · ${result.voiceLanguage}` : ''}`}
+                </p>
+                {result.spokenScript && (
+                  <p className="text-stone-200 line-clamp-2 mt-0.5">“{result.spokenScript}”</p>
+                )}
+              </div>
+              {stage === 'completed' && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300 shrink-0">
+                  Final settled cost
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Pipeline Progress Bar */}
           <div className="p-4 border-t border-white/10 grid grid-cols-4 gap-2 text-center">

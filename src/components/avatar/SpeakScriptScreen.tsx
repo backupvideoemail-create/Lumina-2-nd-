@@ -1,8 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight, AudioLines, ChevronRight, HelpCircle, Layers, Lock, Mic, Play, SlidersHorizontal, Wallet } from 'lucide-react';
-import { AiAvatarProfile, AiAvatarDemoResult } from '../../types';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  AudioLines,
+  ChevronRight,
+  HelpCircle,
+  Layers,
+  Lock,
+  Mic,
+  Play,
+  RefreshCw,
+  SlidersHorizontal,
+  Square,
+  Volume2,
+  Wallet
+} from 'lucide-react';
+import {
+  AiAvatarDemoResult,
+  AiAvatarProfile,
+  AiAvatarQuoteResponse,
+  AiAvatarVoiceLanguage,
+  AiAvatarVoiceMode
+} from '../../types';
+import { useApp } from '../../context/AppContext';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
-import { AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
+import { AuthorizedAvatarAudio, AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
+import { shouldPreserveAvatarIdempotencyKey } from './LipSyncScreen';
 import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
 import {
   AvatarPageHeader,
@@ -10,48 +34,484 @@ import {
   FOCUS,
   FRAME,
   FRAME_OFF,
+  GOLD_CTA,
   GOLD_OFF,
-  IconTile,
+  InfoChip,
   INNER,
   INNER_OFF,
-  InfoChip,
+  PermissionRow,
   PURPLE_CTA,
-  PURPLE_OFF,
-  SoonPill
+  PURPLE_OFF
 } from './avatarUi';
+
+type PresetVoiceId = 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+
+const PRESET_VOICES: Array<{
+  voiceId: PresetVoiceId;
+  customerLabel: string;
+  gender: 'Female' | 'Male';
+  tone: string;
+  sampleHindi: string;
+  sampleEnglish: string;
+}> = [
+  {
+    voiceId: 'Kore',
+    customerLabel: 'Priya · Clear Studio Host',
+    gender: 'Female',
+    tone: 'Warm & Natural',
+    sampleHindi: 'नमस्ते! AI Prime Studio में आपका स्वागत है।',
+    sampleEnglish: 'Hello! Welcome to AI Prime Studio.'
+  },
+  {
+    voiceId: 'Aoede',
+    customerLabel: 'Kavya · Storyteller',
+    gender: 'Female',
+    tone: 'Expressive & Soft',
+    sampleHindi: 'आज हम आपके विचारों को एक जीवंत कहानी में बदलेंगे।',
+    sampleEnglish: 'Today we turn your words into a lively story.'
+  },
+  {
+    voiceId: 'Puck',
+    customerLabel: 'Aarav · Youthful Creator',
+    gender: 'Male',
+    tone: 'Crisp & Friendly',
+    sampleHindi: 'दोस्तों, चलिए कुछ नया और शानदार बनाते हैं!',
+    sampleEnglish: 'Hey everyone, let us create something awesome today!'
+  },
+  {
+    voiceId: 'Charon',
+    customerLabel: 'Vikram · Authoritative Host',
+    gender: 'Male',
+    tone: 'Deep & Clear',
+    sampleHindi: 'स्पष्ट और प्रभावशाली प्रस्तुति के लिए यह आवाज़ चुनें।',
+    sampleEnglish: 'Choose this voice for a confident studio delivery.'
+  }
+];
+
+const SPEED_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0.85, label: '0.85x Slow' },
+  { value: 1.0, label: '1.0x Normal' },
+  { value: 1.15, label: '1.15x Fast' }
+];
+
+function createJobSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `job_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
+  return `job_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface SpeakScriptScreenProps {
   avatars: AiAvatarProfile[];
   walletBalance: number;
+  isAuthenticated: boolean;
+  isDemoMode: boolean;
   isGateOff: boolean;
   isModeBReady: boolean;
+  isModeBPresetReady: boolean;
+  isModeBMyVoiceReady: boolean;
+  onRequireAuth: () => void;
   onBack: () => void;
   onTryLipSync?: () => void;
   onCreateNewAvatar: () => void;
+  onEditAvatar: (profile: AiAvatarProfile) => void;
   onPreviewResult: (result: AiAvatarDemoResult) => void;
 }
 
-/**
- * Speak My Script is not available yet: every control below is intentionally disabled
- * and nothing is sent to the server. This screen is presentation only.
- */
 export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   avatars,
   walletBalance,
+  isAuthenticated,
+  isDemoMode,
+  isGateOff,
+  isModeBReady,
+  isModeBPresetReady,
+  isModeBMyVoiceReady,
+  onRequireAuth,
   onBack,
-  onTryLipSync,
-  onCreateNewAvatar
+  onCreateNewAvatar,
+  onEditAvatar,
+  onPreviewResult
 }) => {
+  const { getAiAvatarSpeakScriptQuote, startAiAvatarSpeakScript, setInsufficientCreditsModal } = useApp();
+  const atProfileLimit = avatars.length >= 5;
+
   const [selectedAvatarId, setSelectedAvatarId] = useState<string>(avatars[0]?.id || '');
-  const [imgError, setImgError] = useState(false);
-  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [spokenScript, setSpokenScript] = useState<string>('');
+  const [voiceMode, setVoiceMode] = useState<AiAvatarVoiceMode>('preset_ai');
+  const [voiceLanguage, setVoiceLanguage] = useState<AiAvatarVoiceLanguage>('hi-IN');
+  const [presetVoiceId, setPresetVoiceId] = useState<PresetVoiceId>('Kore');
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
+  const [visualDirection, setVisualDirection] = useState<string>('');
+  const [directionOpen, setDirectionOpen] = useState<boolean>(false);
+  const [audioRightsAccepted, setAudioRightsAccepted] = useState<boolean>(false);
+  const [jobSessionId, setJobSessionId] = useState<string>(() => createJobSessionId());
+
+  const [quote, setQuote] = useState<AiAvatarQuoteResponse | null>(null);
+  const [quoteExpiredNow, setQuoteExpiredNow] = useState<number>(() => Date.now());
+  const [isQuoting, setIsQuoting] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
+  const [priceIncreasePrompt, setPriceIncreasePrompt] = useState<{
+    previousCredits: number;
+    newRequiredCredits: number;
+    quote?: AiAvatarQuoteResponse;
+  } | null>(null);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null);
+  const [isPreviewSpeaking, setIsPreviewSpeaking] = useState<boolean>(false);
+  const [imgError, setImgError] = useState<boolean>(false);
+  const [tutorialOpen, setTutorialOpen] = useState<boolean>(false);
+
+  const quoteInFlightRef = useRef<boolean>(false);
+  const submitInFlightRef = useRef<boolean>(false);
+  const isBusy = isQuoting || isSubmitting;
+
   useEffect(() => {
     if (avatars.length > 0 && !avatars.some((a) => a.id === selectedAvatarId)) {
       setSelectedAvatarId(avatars[0].id);
     }
   }, [avatars, selectedAvatarId]);
 
+  useEffect(() => {
+    if (!quote?.expiresAt) return;
+    const expiryMs = Date.parse(quote.expiresAt);
+    if (!Number.isFinite(expiryMs)) return;
+    const remainingMs = expiryMs - Date.now();
+    if (remainingMs <= 0) {
+      setQuoteExpiredNow(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => setQuoteExpiredNow(Date.now()), remainingMs + 50);
+    return () => clearTimeout(timer);
+  }, [quote?.expiresAt]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
+  const selectedPresetVoice = PRESET_VOICES.find((v) => v.voiceId === presetVoiceId) || PRESET_VOICES[0];
+  const hasSavedVoiceSample = Boolean(selectedAvatar?.voiceSampleFileId && selectedAvatar?.voiceConsentAccepted);
+  const isSelectedVoicePathReady =
+    voiceMode === 'preset_ai' ? isModeBPresetReady : isModeBMyVoiceReady;
+
+  const quoteExpiryMs = quote?.expiresAt ? Date.parse(quote.expiresAt) : NaN;
+  const isQuoteExpired = Boolean(quote && Number.isFinite(quoteExpiryMs) && quoteExpiredNow >= quoteExpiryMs);
+
+  const requiredCreditsForAction = priceIncreasePrompt
+    ? priceIncreasePrompt.newRequiredCredits
+    : quote?.creditsRequired;
+  const hasInsufficientCredits =
+    !isDemoMode &&
+    typeof requiredCreditsForAction === 'number' &&
+    walletBalance < requiredCreditsForAction;
+
+  const invalidateQuoteOnInputChange = () => {
+    setQuote(null);
+    setPriceIncreasePrompt(null);
+    setIdempotencyKey(null);
+    setFormError(null);
+  };
+
+  // Zero-credit local preview using Web Speech API (never calls Gemini TTS or OmniVoice APIs)
+  const handlePreviewVoice = () => {
+    setPreviewNotice(null);
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setPreviewNotice('Browser voice preview unavailable here — Studio voice synthesis runs accurately when you Generate.');
+      return;
+    }
+    try {
+      if (isPreviewSpeaking) {
+        window.speechSynthesis.cancel();
+        setIsPreviewSpeaking(false);
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const trimmedScript = spokenScript.trim();
+      const sampleText =
+        trimmedScript.length > 0
+          ? trimmedScript.slice(0, 140)
+          : voiceLanguage === 'hi-IN'
+          ? selectedPresetVoice.sampleHindi
+          : selectedPresetVoice.sampleEnglish;
+      const utterance = new SpeechSynthesisUtterance(sampleText);
+      utterance.lang = voiceLanguage;
+      utterance.rate = voiceSpeed;
+      utterance.pitch = selectedPresetVoice.gender === 'Female' ? 1.08 : 0.92;
+      utterance.onend = () => setIsPreviewSpeaking(false);
+      utterance.onerror = () => setIsPreviewSpeaking(false);
+      setIsPreviewSpeaking(true);
+      window.speechSynthesis.speak(utterance);
+      setPreviewNotice(`Sample preview · 0 credits (${selectedPresetVoice.customerLabel})`);
+    } catch {
+      setIsPreviewSpeaking(false);
+      setPreviewNotice('Browser sample preview unavailable — 0 credits used.');
+    }
+  };
+
+  const handlePreviewPrice = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
+    if (!selectedAvatar || selectedAvatar.isLocalDemo) {
+      setFormError('Please create and select a saved Avatar Profile first.');
+      return;
+    }
+    const trimmedScript = spokenScript.trim();
+    if (!trimmedScript) {
+      setFormError('Please type what your avatar should speak (Hindi or English).');
+      return;
+    }
+    if (trimmedScript.length > 500) {
+      setFormError('Spoken script must be 500 characters or fewer.');
+      return;
+    }
+    if (voiceMode === 'my_voice' && !hasSavedVoiceSample) {
+      setFormError('Please add a private Voice Sample and accept Voice Cloning Consent in your Avatar Profile first.');
+      return;
+    }
+    if (!audioRightsAccepted) {
+      setFormError('Please check the Rights & Voice Confirmation box before requesting a live quote.');
+      return;
+    }
+    if (quoteInFlightRef.current || submitInFlightRef.current || isQuoting || isSubmitting) return;
+
+    quoteInFlightRef.current = true;
+    setFormError(null);
+    setPriceIncreasePrompt(null);
+    setIsQuoting(true);
+
+    try {
+      const res = await getAiAvatarSpeakScriptQuote({
+        profileId: selectedAvatar.id,
+        jobSessionId,
+        voiceMode,
+        voiceLanguage,
+        ...(voiceMode === 'preset_ai' ? { presetVoiceId } : {}),
+        spokenScript: trimmedScript,
+        voiceSpeed,
+        visualDirection: visualDirection.trim() || undefined,
+        audioRightsAcknowledged: audioRightsAccepted
+      });
+      if (!res.ok || !res.quote) {
+        setFormError(res.error || 'Unable to fetch live pricing quote for Speak My Script.');
+        return;
+      }
+      setQuote(res.quote);
+      setQuoteExpiredNow(Date.now());
+    } finally {
+      quoteInFlightRef.current = false;
+      setIsQuoting(false);
+    }
+  };
+
+  const submitGeneration = async (confirmedOverrideCredits?: number) => {
+    if (submitInFlightRef.current || isSubmitting) return;
+
+    if (!selectedAvatar) {
+      setFormError('Please select or create an Avatar Profile first.');
+      return;
+    }
+    const trimmedScript = spokenScript.trim();
+    if (!trimmedScript) {
+      setFormError('Please enter a script for your Avatar to speak.');
+      return;
+    }
+    if (trimmedScript.length > 500) {
+      setFormError('Spoken script must be 500 characters or fewer.');
+      return;
+    }
+    if (!audioRightsAccepted) {
+      setFormError('Please confirm script, likeness, and voice permission before generating.');
+      return;
+    }
+
+    if (!isAuthenticated && isDemoMode) {
+      setFormError(null);
+      onPreviewResult({
+        id: `avatar_speak_demo_${Date.now()}`,
+        mode: 'speak_script',
+        avatarName: selectedAvatar.name,
+        avatarPhotoUrl: selectedAvatar.photoPreviewUrl,
+        spokenScript: trimmedScript,
+        voiceMode,
+        voiceLanguage,
+        ...(voiceMode === 'preset_ai'
+          ? { presetVoiceId, presetVoiceLabel: selectedPresetVoice.customerLabel }
+          : {}),
+        visualDirection: visualDirection.trim() || undefined,
+        stage: 'preparing_audio',
+        createdAt: new Date().toISOString(),
+        isDemoPreview: true
+      });
+      return;
+    }
+
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
+
+    if (selectedAvatar.isLocalDemo) {
+      setFormError('Please save a real Avatar Profile first.');
+      return;
+    }
+
+    if (voiceMode === 'my_voice' && !hasSavedVoiceSample) {
+      setFormError('Please add a Voice Sample and Voice Consent to this Avatar Profile first.');
+      return;
+    }
+
+    if (isGateOff || !isModeBReady || !isSelectedVoicePathReady) {
+      setFormError('Selected Speak My Script voice path is temporarily unavailable on the server.');
+      return;
+    }
+
+    if (confirmedOverrideCredits === undefined) {
+      if (!quote) {
+        setFormError('Please tap Preview Price first to inspect the estimated cost and max credit reserve.');
+        return;
+      }
+      if (isQuoteExpired) {
+        setFormError('Your live price quote expired. Please tap Refresh Price before generating.');
+        return;
+      }
+    }
+
+    const expectedCredits = confirmedOverrideCredits ?? quote?.creditsRequired ?? 0;
+    if (walletBalance < expectedCredits) {
+      setFormError(
+        `Insufficient credits. Upfront reserve needs ${expectedCredits} Credits, available balance is ${walletBalance} Credits.`
+      );
+      return;
+    }
+
+    const activeIdemKey = idempotencyKey || `av_speak_${jobSessionId}_${Date.now()}`;
+    if (!idempotencyKey) {
+      setIdempotencyKey(activeIdemKey);
+    }
+
+    submitInFlightRef.current = true;
+    setFormError(null);
+    setIsSubmitting(true);
+
+    try {
+      const activeQuote = priceIncreasePrompt?.quote || quote;
+      const res = await startAiAvatarSpeakScript({
+        profileId: selectedAvatar.id,
+        jobSessionId,
+        ...(activeQuote?.quoteId ? { quoteId: activeQuote.quoteId } : {}),
+        voiceMode,
+        voiceLanguage,
+        ...(voiceMode === 'preset_ai' ? { presetVoiceId } : {}),
+        spokenScript: trimmedScript,
+        voiceSpeed,
+        visualDirection: visualDirection.trim() || undefined,
+        audioRightsAcknowledged: audioRightsAccepted,
+        confirmedCreditCost: confirmedOverrideCredits ?? quote?.creditsRequired,
+        idempotencyKey: activeIdemKey
+      });
+
+      if (!res.ok) {
+        if (res.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' && res.priceIncrease) {
+          if (res.priceIncrease.quote) {
+            setQuote(res.priceIncrease.quote);
+            setQuoteExpiredNow(Date.now());
+          }
+          setPriceIncreasePrompt({
+            previousCredits: res.priceIncrease.previousCredits,
+            newRequiredCredits: res.priceIncrease.newRequiredCredits,
+            quote: res.priceIncrease.quote
+          });
+          return;
+        }
+
+        const preserveKey = shouldPreserveAvatarIdempotencyKey(res);
+        if (!preserveKey) {
+          setIdempotencyKey(null);
+        }
+
+        const baseMsg = res.error || 'Could not start Speak My Script generation.';
+        if (res.refunded || res.refundStatus === 'refunded') {
+          setFormError(`${baseMsg} Credits have been automatically refunded to your wallet.`);
+        } else if (res.code === 'PREVIOUS_ATTEMPT_REFUND_PENDING') {
+          setFormError(`${baseMsg} Your previous attempt refund is still finalizing.`);
+        } else {
+          setFormError(baseMsg);
+        }
+        return;
+      }
+
+      if (res.generation) {
+        setPriceIncreasePrompt(null);
+        onPreviewResult({
+          id: res.generation.id,
+          generationId: res.generation.id,
+          mode: 'speak_script',
+          avatarProfileId: selectedAvatar.id,
+          avatarName: selectedAvatar.name,
+          avatarPhotoUrl: selectedAvatar.photoPreviewUrl,
+          spokenScript: trimmedScript,
+          voiceMode,
+          voiceLanguage,
+          ...(voiceMode === 'preset_ai'
+            ? { presetVoiceId, presetVoiceLabel: selectedPresetVoice.customerLabel }
+            : {}),
+          visualDirection: visualDirection.trim() || undefined,
+          resultVideoUrl: res.generation.resultMediaUrl,
+          creditCost: res.generation.creditCost,
+          stage: res.stage || 'preparing_audio',
+          status: res.generation.status,
+          providerStatus: res.generation.providerStatus,
+          submissionState: res.generation.submissionState,
+          refundStatus: res.generation.refundStatus,
+          createdAt: res.generation.createdAt,
+          completedAt: res.generation.completedAt,
+          isDemoPreview: false,
+          errorMessage: res.generation.error || res.message
+        });
+      }
+    } finally {
+      submitInFlightRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const trimmedLength = spokenScript.trim().length;
+  const voiceReadyForSubmission = voiceMode === 'preset_ai' || hasSavedVoiceSample;
+  const canPreviewLivePrice =
+    Boolean(selectedAvatar && trimmedLength > 0 && trimmedLength <= 500 && audioRightsAccepted && voiceReadyForSubmission) &&
+    !isQuoting &&
+    !isSubmitting &&
+    !isGateOff &&
+    isModeBReady &&
+    isSelectedVoicePathReady;
+
+  const canSubmitLiveGeneration =
+    !isSubmitting &&
+    !isQuoting &&
+    Boolean(selectedAvatar && trimmedLength > 0 && trimmedLength <= 500 && audioRightsAccepted && voiceReadyForSubmission) &&
+    !isGateOff &&
+    isModeBReady &&
+    isSelectedVoicePathReady &&
+    Boolean(quote) &&
+    !isQuoteExpired &&
+    !hasInsufficientCredits;
+
+  const generateDisabled = isDemoMode
+    ? isSubmitting || isQuoting || !selectedAvatar || trimmedLength === 0 || !audioRightsAccepted
+    : !canSubmitLiveGeneration;
 
   return (
     <AvatarScreenShell>
@@ -59,17 +519,36 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
         Speak My Script
       </AvatarPageHeader>
 
-      {selectedAvatar ? (
+      {formError && (
+        <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-rose-500/45 bg-rose-950/60 p-3.5 text-xs text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+          <span>{formError}</span>
+        </div>
+      )}
+
+      {/* Avatar Profile Selector */}
+      {avatars.length === 0 ? (
+        <button type="button" onClick={onCreateNewAvatar} className={`${FRAME} mb-3 block w-full cursor-pointer text-left ${FOCUS}`}>
+          <span className={`${INNER} flex min-h-[52px] items-center gap-3 px-3`}>
+            <span className="flex-1 text-base font-bold text-white">Create My Avatar first</span>
+            <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />
+          </span>
+        </button>
+      ) : (
         <div className="mb-3">
           <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
             {avatars.map((avatar) => {
-              const isSelected = selectedAvatar.id === avatar.id;
+              const isSelected = selectedAvatar?.id === avatar.id;
               return (
                 <button
                   key={avatar.id}
                   type="button"
                   aria-pressed={isSelected}
-                  onClick={() => setSelectedAvatarId(avatar.id)}
+                  disabled={isBusy}
+                  onClick={() => {
+                    setSelectedAvatarId(avatar.id);
+                    invalidateQuoteOnInputChange();
+                  }}
                   className={`${isSelected ? FRAME : FRAME_OFF} min-w-[190px] shrink-0 cursor-pointer text-left ${avatars.length === 1 ? 'w-full' : ''} ${FOCUS}`}
                 >
                   <span className={`${isSelected ? INNER : INNER_OFF} flex min-h-[52px] items-center gap-3 px-2.5`}>
@@ -81,17 +560,19 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
               );
             })}
           </div>
+          <button
+            type="button"
+            disabled={isBusy || atProfileLimit}
+            onClick={onCreateNewAvatar}
+            className={`mt-1 min-h-11 cursor-pointer rounded-xl px-2 text-xs font-bold text-[#f5d77f] hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`}
+          >
+            {atProfileLimit ? '5 / 5 Profiles Saved' : '+ New Avatar'}
+          </button>
         </div>
-      ) : (
-        <button type="button" onClick={onCreateNewAvatar} className={`${FRAME} mb-3 block w-full cursor-pointer text-left ${FOCUS}`}>
-          <span className={`${INNER} flex min-h-[52px] items-center gap-3 px-3`}>
-            <span className="flex-1 text-base font-bold text-white">Create My Avatar first</span>
-            <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />
-          </span>
-        </button>
       )}
 
-      <div className="relative aspect-[227/130] overflow-hidden rounded-2xl bg-[#1a1326] ring-1 ring-fuchsia-400/50">
+      {/* Hero preview */}
+      <div className="relative aspect-[227/110] overflow-hidden rounded-2xl bg-[#1a1326] ring-1 ring-fuchsia-400/50">
         {!imgError && (
           <img
             src={speakScriptPreviewImg}
@@ -101,84 +582,456 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             className="absolute inset-0 h-full w-full object-cover object-[50%_30%]"
           />
         )}
-      </div>
-
-      <div role="status" className="mt-3 flex items-center gap-3 rounded-2xl border border-[#f5d77f]/40 bg-[#f5d77f]/10 p-3">
-        <IconTile tone="gold">
-          <Lock className="h-5 w-5" aria-hidden="true" />
-        </IconTile>
-        <div className="min-w-0 flex-1">
-          <p className="text-[15px] font-bold leading-tight text-white">Coming Soon</p>
-          <p className="mt-0.5 text-[12.5px] leading-snug text-stone-200">
-            Speak My Script is not available yet. You can use Sing / Lip-Sync with My Audio now.
-          </p>
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+        <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-white">AI Preset Voice or Your Voice (OmniVoice)</span>
+          <span className="rounded-full bg-emerald-950/80 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+            Hindi & English
+          </span>
         </div>
       </div>
-      {onTryLipSync && (
+
+      {/* Spoken Script Input */}
+      <div className="mt-4">
+        <div className="mb-1.5 flex items-baseline justify-between gap-2">
+          <label htmlFor="speak-script-input" className="text-lg font-extrabold text-white">
+            What should your avatar say?
+          </label>
+          <span className={`text-xs font-semibold ${spokenScript.length > 480 ? 'text-amber-300' : 'text-stone-400'}`}>
+            {spokenScript.length} / 500
+          </span>
+        </div>
+        <div className={FRAME}>
+          <div className={`${INNER} p-2.5`}>
+            <textarea
+              id="speak-script-input"
+              rows={4}
+              maxLength={500}
+              disabled={isBusy}
+              value={spokenScript}
+              onChange={(e) => {
+                setSpokenScript(e.target.value);
+                setJobSessionId(createJobSessionId());
+                invalidateQuoteOnInputChange();
+              }}
+              placeholder="नमस्ते! यहाँ हिंदी (देवनागरी) या English में लिखें — आपका Avatar यही शब्द बोलेगा..."
+              className="w-full resize-y bg-transparent text-[15px] leading-relaxed text-white placeholder-stone-500 focus:outline-none"
+            />
+          </div>
+        </div>
+        <p className="mt-1 text-[11.5px] text-stone-400">
+          Spoken verbatim by your Avatar. Only text typed here is converted into speech audio.
+        </p>
+      </div>
+
+      {/* Choose Voice Mode */}
+      <h2 className="mb-1.5 mt-4 text-base font-bold text-white">Choose Voice</h2>
+      <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
-          onClick={onTryLipSync}
-          className={`mt-2 flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-[15px] ${PURPLE_CTA} ${FOCUS}`}
+          disabled={isBusy}
+          aria-pressed={voiceMode === 'preset_ai'}
+          onClick={() => {
+            setVoiceMode('preset_ai');
+            setJobSessionId(createJobSessionId());
+            invalidateQuoteOnInputChange();
+          }}
+          className={`${voiceMode === 'preset_ai' ? FRAME : FRAME_OFF} cursor-pointer text-left ${FOCUS}`}
         >
-          Try Sing / Lip-Sync
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          <span className={`${voiceMode === 'preset_ai' ? INNER : INNER_OFF} flex min-h-[112px] flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 text-center`}>
+            <AudioLines className={`h-6 w-6 ${voiceMode === 'preset_ai' ? 'text-fuchsia-300' : 'text-white/60'}`} aria-hidden="true" />
+            <span className="text-[15px] font-bold text-white">AI Preset Voice</span>
+            <span className="text-[11.5px] leading-tight text-stone-300">Studio Hindi & English voices</span>
+          </span>
         </button>
-      )}
 
-      <h2 className="mb-1.5 mt-4 text-lg font-extrabold text-white/80">What should your avatar say?</h2>
-      <div aria-disabled="true" className={`${FRAME_OFF} cursor-not-allowed`}>
-        <div className={`${INNER_OFF} flex min-h-[88px] flex-col justify-between p-3`}>
-          <span className="text-[15px] text-stone-500">Type your script here...</span>
-          <span className="self-end text-xs text-stone-500">0 / 500</span>
-        </div>
+        <button
+          type="button"
+          disabled={isBusy}
+          aria-pressed={voiceMode === 'my_voice'}
+          onClick={() => {
+            setVoiceMode('my_voice');
+            setJobSessionId(createJobSessionId());
+            invalidateQuoteOnInputChange();
+          }}
+          className={`${voiceMode === 'my_voice' ? FRAME : FRAME_OFF} cursor-pointer text-left ${FOCUS}`}
+        >
+          <span className={`${voiceMode === 'my_voice' ? INNER : INNER_OFF} flex min-h-[112px] flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 text-center`}>
+            <Mic className={`h-6 w-6 ${voiceMode === 'my_voice' ? 'text-[#f5d77f]' : 'text-white/60'}`} aria-hidden="true" />
+            <span className="text-[15px] font-bold text-white">My Voice</span>
+            <span className="text-[11.5px] leading-tight text-stone-300">Use your saved voice sample</span>
+          </span>
+        </button>
       </div>
 
-      <h2 className="mb-1.5 mt-4 text-base font-bold text-white/80">Choose Voice</h2>
-      <div className="grid grid-cols-2 gap-2.5">
-        {[
-          { t: 'AI Voice', s: 'Use an AI-generated voice.', i: <AudioLines className="h-6 w-6" aria-hidden="true" /> },
-          { t: 'My Voice', s: 'Use a voice similar to your own.', i: <Mic className="h-6 w-6" aria-hidden="true" /> }
-        ].map((v) => (
-          <div key={v.t} aria-disabled="true" className={`${FRAME_OFF} cursor-not-allowed`}>
-            <div className={`${INNER_OFF} flex min-h-[116px] flex-col items-center justify-center gap-1 px-2 py-2.5 text-center`}>
-              <span className="text-white/40">{v.i}</span>
-              <span className="text-[15px] font-bold text-white/70">{v.t}</span>
-              <span className="text-[11.5px] leading-tight text-stone-400">{v.s}</span>
-              <SoonPill className="mt-0.5" />
+      {/* Voice Source Configuration */}
+      {voiceMode === 'preset_ai' ? (
+        <div className="mt-3 space-y-3 rounded-2xl border border-white/10 bg-[#110d1c] p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-stone-300">Language</span>
+            <div className="flex gap-1.5">
+              {[
+                { id: 'hi-IN' as AiAvatarVoiceLanguage, label: 'हिंदी (Hindi)' },
+                { id: 'en-IN' as AiAvatarVoiceLanguage, label: 'English' }
+              ].map((lang) => (
+                <button
+                  key={lang.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setVoiceLanguage(lang.id);
+                    invalidateQuoteOnInputChange();
+                  }}
+                  className={`min-h-9 cursor-pointer rounded-xl px-3 text-xs font-bold transition-colors ${
+                    voiceLanguage === lang.id
+                      ? 'bg-[#d4af37] text-black'
+                      : 'bg-white/5 text-stone-300 border border-white/10 hover:bg-white/10'
+                  } ${FOCUS}`}
+                >
+                  {lang.label}
+                </button>
+              ))}
             </div>
           </div>
-        ))}
-      </div>
 
-      <button type="button" disabled className={`mt-3 flex min-h-12 w-full cursor-not-allowed items-center justify-center gap-2 rounded-full text-[15px] ${PURPLE_OFF}`}>
-        <Play className="h-4 w-4" aria-hidden="true" />
-        Preview Voice
-      </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {PRESET_VOICES.map((voice) => {
+              const selected = voice.voiceId === presetVoiceId;
+              return (
+                <button
+                  key={voice.voiceId}
+                  type="button"
+                  disabled={isBusy}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setPresetVoiceId(voice.voiceId);
+                    invalidateQuoteOnInputChange();
+                  }}
+                  className={`cursor-pointer rounded-xl border p-2.5 text-left transition-colors ${
+                    selected
+                      ? 'border-fuchsia-400 bg-fuchsia-950/40 text-white'
+                      : 'border-white/10 bg-[#0b0814] text-stone-300 hover:border-white/25'
+                  } ${FOCUS}`}
+                >
+                  <p className="text-xs font-bold text-white truncate">{voice.customerLabel}</p>
+                  <p className="mt-0.5 text-[11px] text-stone-400">
+                    {voice.gender} · {voice.tone}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
 
-      <div aria-disabled="true" className={`${FRAME_OFF} mt-3 cursor-not-allowed`}>
-        <div className={`${INNER_OFF} flex min-h-[52px] items-center gap-3 px-3`}>
-          <SlidersHorizontal className="h-5 w-5 text-white/45" aria-hidden="true" />
-          <span className="flex-1 text-[15px] font-bold text-white/60">Visual Direction (Optional)</span>
-          <ChevronRight className="h-5 w-5 text-white/40" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={handlePreviewVoice}
+            className={`flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-sm ${PURPLE_CTA} ${FOCUS}`}
+          >
+            {isPreviewSpeaking ? <Square className="h-4 w-4" aria-hidden="true" /> : <Volume2 className="h-4 w-4" aria-hidden="true" />}
+            <span>{isPreviewSpeaking ? 'Stop Sample Preview' : 'Preview Sample Voice (0 Credits)'}</span>
+          </button>
+          {previewNotice && <p className="text-center text-[11px] text-cyan-300">{previewNotice}</p>}
+        </div>
+      ) : (
+        <div className="mt-3 space-y-2.5 rounded-2xl border border-white/10 bg-[#110d1c] p-3">
+          {selectedAvatar && hasSavedVoiceSample ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-emerald-300">Voice Sample Ready (OmniVoice)</p>
+                  <p className="truncate text-xs text-stone-300">{selectedAvatar.voiceSampleName || 'Saved Private Voice Reference'}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onEditAvatar(selectedAvatar)}
+                  className={`min-h-9 shrink-0 cursor-pointer rounded-xl bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15 ${FOCUS}`}
+                >
+                  Change Sample
+                </button>
+              </div>
+              {selectedAvatar.voiceSamplePreviewUrl && (
+                <AuthorizedAvatarAudio src={selectedAvatar.voiceSamplePreviewUrl} className="h-10 w-full" />
+              )}
+              <p className="text-[11px] text-stone-400">
+                Your private voice sample is sent on-demand for this script only — no permanent provider Voice ID is created.
+              </p>
+            </>
+          ) : (
+            <div className="space-y-2.5 text-center py-2">
+              <p className="text-xs font-bold text-amber-300">No Voice Sample Saved on Selected Avatar</p>
+              <p className="text-[11.5px] text-stone-300 leading-relaxed">
+                To speak your script in your own voice, add a short clear voice sample and accept Voice Cloning Consent in your Avatar Profile.
+              </p>
+              {selectedAvatar ? (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onEditAvatar(selectedAvatar)}
+                  className={`inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs ${PURPLE_CTA} ${FOCUS}`}
+                >
+                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add Voice Sample to "{selectedAvatar.name}"
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onCreateNewAvatar}
+                  className={`inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs ${PURPLE_CTA} ${FOCUS}`}
+                >
+                  Create Avatar with Voice Sample
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+            <span className="text-xs font-bold text-stone-300">Script Language</span>
+            <div className="flex gap-1.5">
+              {[
+                { id: 'hi-IN' as AiAvatarVoiceLanguage, label: 'हिंदी (Hindi)' },
+                { id: 'en-IN' as AiAvatarVoiceLanguage, label: 'English' }
+              ].map((lang) => (
+                <button
+                  key={lang.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setVoiceLanguage(lang.id);
+                    invalidateQuoteOnInputChange();
+                  }}
+                  className={`min-h-9 cursor-pointer rounded-xl px-3 text-xs font-bold ${
+                    voiceLanguage === lang.id
+                      ? 'bg-[#d4af37] text-black'
+                      : 'bg-white/5 text-stone-300 border border-white/10'
+                  } ${FOCUS}`}
+                >
+                  {lang.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Speaking Speed */}
+      <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#110d1c] p-3">
+        <span className="text-xs font-bold text-stone-300">Speaking Speed</span>
+        <div className="flex gap-1.5">
+          {SPEED_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setVoiceSpeed(opt.value);
+                invalidateQuoteOnInputChange();
+              }}
+              className={`min-h-9 cursor-pointer rounded-xl px-2.5 text-xs font-bold ${
+                voiceSpeed === opt.value
+                  ? 'bg-fuchsia-500 text-white'
+                  : 'bg-white/5 text-stone-300 border border-white/10 hover:bg-white/10'
+              } ${FOCUS}`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
+      {/* Optional Visual Direction (never spoken) */}
+      <button
+        type="button"
+        aria-expanded={directionOpen}
+        onClick={() => setDirectionOpen((o) => !o)}
+        className={`${FRAME} mt-3 block w-full cursor-pointer text-left ${FOCUS}`}
+      >
+        <span className={`${INNER} flex min-h-[52px] items-center gap-3 px-3`}>
+          <SlidersHorizontal className="h-5 w-5 text-white" aria-hidden="true" />
+          <span className="flex-1 text-[15px] font-bold text-white">Visual Direction (Optional)</span>
+          <ChevronRight className={`h-5 w-5 text-white transition-transform ${directionOpen ? 'rotate-90' : ''}`} aria-hidden="true" />
+        </span>
+      </button>
+      {directionOpen && (
+        <div className="mt-2 space-y-1">
+          <textarea
+            id="speak-visual-direction"
+            aria-label="Visual direction"
+            rows={2}
+            maxLength={400}
+            disabled={isBusy}
+            value={visualDirection}
+            onChange={(e) => {
+              setVisualDirection(e.target.value);
+              setPriceIncreasePrompt(null);
+            }}
+            placeholder="e.g., Warm confident smile, gentle natural head gestures, studio lighting"
+            className="w-full resize-y rounded-xl border border-white/15 bg-[#0c0b14] p-3 text-sm text-white placeholder-stone-500 focus:border-fuchsia-400 focus:outline-none"
+          />
+          <p className="text-[11px] text-stone-400">
+            Controls facial mood and framing only — this direction is never spoken aloud.
+          </p>
+        </div>
+      )}
+
+      {/* Mandatory Rights & Consent Confirmation */}
+      <PermissionRow
+        disabled={isBusy}
+        checked={audioRightsAccepted}
+        onChange={(v) => {
+          setAudioRightsAccepted(v);
+          setFormError(null);
+        }}
+      >
+        <span>
+          <strong className="block text-[13px] text-white">Script & Voice Rights Confirmation (Required)</strong>
+          I confirm this script, likeness, and selected voice are permitted for AI Avatar generation.
+        </span>
+      </PermissionRow>
+
+      {/* Transparent Estimated vs Max Upfront Reserve Chips */}
       <div className="mt-3 grid grid-cols-2 gap-2.5">
-        <InfoChip off icon={<Layers className="h-5 w-5" aria-hidden="true" />} label="Required Credits" sub="Not available yet" />
+        <InfoChip
+          icon={<Layers className="h-5 w-5" aria-hidden="true" />}
+          label={quote ? `Est. ~${quote.estimatedCredits ?? quote.creditsRequired} Credits` : 'Required Reserve'}
+          sub={
+            quote
+              ? isQuoteExpired
+                ? `Max ${quote.creditsRequired} Credits (expired)`
+                : `Reserve max ${quote.creditsRequired} Credits`
+              : '(Tap Preview Price)'
+          }
+        />
         <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
       </div>
 
-      <button type="button" disabled className={`mt-4 flex min-h-14 w-full cursor-not-allowed items-center justify-center gap-2 rounded-full text-lg ${PURPLE_OFF}`}>
-        Preview Price
-        <ArrowRight className="h-5 w-5" aria-hidden="true" />
-      </button>
-      <button type="button" disabled className={`mt-3 flex min-h-14 w-full cursor-not-allowed items-center justify-center gap-2.5 rounded-full text-lg ${GOLD_OFF}`}>
-        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]/70">
-          <Play className="h-3.5 w-3.5 fill-[#c9a23a] text-[#c9a23a]" aria-hidden="true" />
-        </span>
-        Generate Video
-      </button>
-      <p className="mt-2 text-center text-xs text-stone-400">Available when Speak My Script launches.</p>
+      {quote && (
+        <div className="mt-2 rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11.5px] text-emerald-200 leading-snug">
+          Estimated final cost: <strong>~{quote.estimatedCredits ?? quote.creditsRequired} Credits</strong> (Audio{' '}
+          {quote.speechCredits ?? 0} + Video ~{quote.estimatedVideoCredits ?? 0}). Upfront max reserve is{' '}
+          <strong>{quote.creditsRequired} Credits</strong> — any unused excess credits are auto-refunded when your video completes.
+        </div>
+      )}
+
+      {hasInsufficientCredits && (
+        <div role="alert" className="mt-3 flex flex-col gap-2 rounded-xl border border-rose-500/45 bg-rose-950/50 p-3 text-xs text-rose-200">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <span>
+              Not enough credits: upfront reserve needs <strong>{requiredCreditsForAction} Credits</strong> and you have{' '}
+              <strong>{walletBalance} Credits</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setInsufficientCreditsModal({
+                open: true,
+                requiredCredits: Number(requiredCreditsForAction || 0),
+                availableCredits: walletBalance
+              })
+            }
+            className={`min-h-11 cursor-pointer rounded-xl bg-amber-400 px-3 py-1.5 font-bold text-black hover:bg-amber-300 ${FOCUS}`}
+          >
+            Add Credits
+          </button>
+        </div>
+      )}
+
+      {priceIncreasePrompt ? (
+        <div role="alert" className="mt-3 space-y-2.5 rounded-xl border border-amber-400/50 bg-amber-950/50 p-3.5 text-xs">
+          <div className="flex items-start gap-2 text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              The max credit reserve changed from <strong>{priceIncreasePrompt.previousCredits} Credits</strong> to{' '}
+              <strong>{priceIncreasePrompt.newRequiredCredits} Credits</strong>. No credits were deducted.
+            </span>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={isSubmitting || hasInsufficientCredits || !audioRightsAccepted}
+              onClick={() => submitGeneration(priceIncreasePrompt.newRequiredCredits)}
+              className={`min-h-11 w-full cursor-pointer rounded-xl bg-amber-400 px-4 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50 ${FOCUS}`}
+            >
+              {isSubmitting ? 'Starting…' : `Confirm Updated Reserve (${priceIncreasePrompt.newRequiredCredits} Credits) & Generate`}
+            </button>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => setPriceIncreasePrompt(null)}
+              className={`min-h-11 w-full cursor-pointer rounded-xl bg-white/10 px-4 py-2 font-bold text-stone-200 hover:bg-white/15 disabled:opacity-50 ${FOCUS}`}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {quote?.audioRightsAuditRef && (
+            <p className="mt-2 truncate text-center font-mono text-[11px] text-stone-400">
+              Rights Audit Ref: {quote.audioRightsAuditRef}
+            </p>
+          )}
+
+          {!isDemoMode && (
+            <button
+              type="button"
+              disabled={!canPreviewLivePrice}
+              onClick={handlePreviewPrice}
+              className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-lg disabled:cursor-not-allowed ${
+                canPreviewLivePrice ? PURPLE_CTA : PURPLE_OFF
+              } ${FOCUS}`}
+            >
+              {isQuoting ? <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
+              <span>{quote ? 'Refresh Price' : 'Preview Price'}</span>
+              {!isQuoting && <ArrowRight className="h-5 w-5" aria-hidden="true" />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={generateDisabled}
+            onClick={() => submitGeneration()}
+            className={`mt-3 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-full px-4 text-lg leading-tight active:scale-[0.98] disabled:cursor-not-allowed ${
+              generateDisabled ? GOLD_OFF : GOLD_CTA
+            } ${FOCUS}`}
+          >
+            {isSubmitting ? (
+              <>
+                <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+                <span>Starting…</span>
+              </>
+            ) : isDemoMode ? (
+              <span>Preview Result</span>
+            ) : isGateOff || !isModeBReady || !isSelectedVoicePathReady ? (
+              <>
+                <Lock className="h-5 w-5" aria-hidden="true" />
+                <span>Not Available Right Now</span>
+              </>
+            ) : !quote ? (
+              <span>Preview Price Required First</span>
+            ) : isQuoteExpired ? (
+              <>
+                <RefreshCw className="h-5 w-5" aria-hidden="true" />
+                <span>Refresh Expired Quote Above</span>
+              </>
+            ) : hasInsufficientCredits ? (
+              <>
+                <Lock className="h-5 w-5" aria-hidden="true" />
+                <span>Not Enough Credits</span>
+              </>
+            ) : (
+              <>
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
+                  <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
+                </span>
+                <span>{`Generate Video (Reserve ${quote.creditsRequired} Credits)`}</span>
+              </>
+            )}
+          </button>
+        </>
+      )}
 
       <button
         type="button"

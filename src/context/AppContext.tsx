@@ -420,6 +420,58 @@ interface AppContextType {
     reason: string;
     details?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  getAiAvatarSpeakScriptQuote: (payload: {
+    profileId: string;
+    jobSessionId: string;
+    voiceMode: 'preset_ai' | 'my_voice';
+    voiceLanguage: 'hi-IN' | 'en-IN';
+    presetVoiceId?: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+    spokenScript: string;
+    voiceSpeed?: number;
+    visualDirection?: string;
+    audioRightsAcknowledged: boolean;
+  }) => Promise<{
+    ok: boolean;
+    quote?: AiAvatarQuoteResponse;
+    code?: string;
+    error?: string;
+    status?: number;
+  }>;
+  startAiAvatarSpeakScript: (payload: {
+    profileId: string;
+    jobSessionId: string;
+    quoteId?: string;
+    voiceMode: 'preset_ai' | 'my_voice';
+    voiceLanguage: 'hi-IN' | 'en-IN';
+    presetVoiceId?: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+    spokenScript: string;
+    voiceSpeed?: number;
+    visualDirection?: string;
+    audioRightsAcknowledged: boolean;
+    confirmedCreditCost?: number;
+    idempotencyKey?: string;
+  }) => Promise<{
+    ok: boolean;
+    generation?: Generation;
+    stage?: AiAvatarJobStage;
+    quote?: AiAvatarQuoteResponse;
+    remainingCredits?: number;
+    submissionUnknown?: boolean;
+    message?: string;
+    code?: string;
+    error?: string;
+    status?: number;
+    priceIncrease?: {
+      previousCredits: number;
+      newRequiredCredits: number;
+      deltaCredits?: number;
+      quote?: AiAvatarQuoteResponse;
+    };
+    requiredCredits?: number;
+    currentBalance?: number;
+    refunded?: boolean;
+    refundStatus?: Generation['refundStatus'];
+  }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -721,6 +773,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     providerReady: false,
     modeAReady: false,
     modeBReady: false,
+    modeBPresetReady: false,
+    modeBMyVoiceReady: false,
     source: 'env_default_off',
     reason: 'AI Avatar Studio is currently unavailable (AI_AVATAR_ENABLED=false).'
   });
@@ -753,6 +807,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           providerReady: Boolean(parsed.data.providerReady),
           modeAReady: Boolean(parsed.data.modeAReady),
           modeBReady: Boolean(parsed.data.modeBReady),
+          modeBPresetReady: Boolean(parsed.data.modeBPresetReady),
+          modeBMyVoiceReady: Boolean(parsed.data.modeBMyVoiceReady),
           source: parsed.data.source || 'env_default_off',
           reason: parsed.data.reason || ''
         });
@@ -2364,6 +2420,128 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const getAiAvatarSpeakScriptQuote: AppContextType['getAiAvatarSpeakScriptQuote'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to preview live pricing.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({ mode: 'speak_script', ...payload })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        quote?: AiAvatarQuoteResponse;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.quote) {
+        return { ok: true, quote: parsed.data.quote, status: res.status };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Unable to compute Speak My Script price quote.'
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error calculating quote.' };
+    }
+  };
+
+  const startAiAvatarSpeakScript: AppContextType['startAiAvatarSpeakScript'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to generate AI Avatar video.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({ mode: 'speak_script', ...payload })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        generation?: Generation;
+        stage?: AiAvatarJobStage;
+        quote?: AiAvatarQuoteResponse;
+        remainingCredits?: number;
+        refunded?: boolean;
+        refundStatus?: Generation['refundStatus'];
+        submissionUnknown?: boolean;
+        message?: string;
+        code?: string;
+        error?: string;
+        priceIncrease?: {
+          previousCredits: number;
+          newRequiredCredits: number;
+          deltaCredits?: number;
+          quote?: AiAvatarQuoteResponse;
+        };
+        requiredCredits?: number;
+        currentBalance?: number;
+      }>(res);
+      const data = parsed.data || {};
+      if (parsed.ok && data.generation) {
+        const gen = data.generation;
+        setGenerations((prev) => [gen, ...prev.filter((g) => g.id !== gen.id)]);
+        if (typeof data.remainingCredits === 'number' && wallet) {
+          setWallet({ ...wallet, balance: data.remainingCredits });
+        }
+        await refreshUserData();
+        await refreshGenerations();
+        return {
+          ok: true,
+          generation: gen,
+          stage: data.stage,
+          quote: data.quote,
+          remainingCredits: data.remainingCredits,
+          submissionUnknown: Boolean(data.submissionUnknown),
+          message: data.message,
+          status: res.status
+        };
+      }
+      if (res.status === 402 && data.code === 'INSUFFICIENT_CREDITS') {
+        setInsufficientCreditsModal({
+          open: true,
+          requiredCredits: Number(data.requiredCredits || 0),
+          availableCredits: Number(data.currentBalance ?? wallet?.balance ?? 0)
+        });
+      }
+      if (typeof data.remainingCredits === 'number' && wallet) {
+        setWallet({ ...wallet, balance: data.remainingCredits });
+      }
+      if (data.generation) {
+        setGenerations((prev) => [data.generation!, ...prev.filter((g) => g.id !== data.generation!.id)]);
+        await refreshUserData();
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: data.code,
+        error: data.error || parsed.error || 'Could not start Speak My Script generation.',
+        priceIncrease: data.priceIncrease,
+        requiredCredits: data.requiredCredits,
+        currentBalance: data.currentBalance,
+        generation: data.generation,
+        remainingCredits: data.remainingCredits,
+        refunded: Boolean(data.refunded),
+        refundStatus: data.refundStatus ?? data.generation?.refundStatus,
+        submissionUnknown: Boolean(data.submissionUnknown)
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error starting Speak My Script generation.' };
+    }
+  };
+
   const pollAiAvatarJob: AppContextType['pollAiAvatarJob'] = async (generationId) => {
     try {
       const res = await fetch(`/api/ai-avatar/jobs/${encodeURIComponent(generationId)}`, {
@@ -2544,6 +2722,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteAiAvatarProfile,
         getAiAvatarQuote,
         startAiAvatarLipSync,
+        getAiAvatarSpeakScriptQuote,
+        startAiAvatarSpeakScript,
         pollAiAvatarJob,
         reportAiAvatarGeneration
       }}

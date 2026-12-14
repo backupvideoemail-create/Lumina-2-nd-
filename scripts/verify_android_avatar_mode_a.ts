@@ -357,11 +357,11 @@ async function runAndroidAvatarVerification() {
 
     const gateLive = await (await fetch(`${baseUrl}/api/features/ai-avatar`)).json();
     assert(
-      gateLive.enabled === true && gateLive.modeAReady === true && gateLive.modeBReady === false,
-      'GET /api/features/ai-avatar reports modeAReady=true and modeBReady=false when gate + server key are set'
+      gateLive.enabled === true && gateLive.modeAReady === true && gateLive.modeBReady === true,
+      'GET /api/features/ai-avatar reports modeAReady=true and modeBReady=true when gate + server key are set'
     );
 
-    const modeBRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+    const modeBValidationRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: bearer },
       body: JSON.stringify({
@@ -372,7 +372,7 @@ async function runAndroidAvatarVerification() {
         idempotencyKey: 'idem_mode_b_1'
       })
     });
-    assert(modeBRes.status === 501, 'POST /api/ai-avatar/generate keeps Mode B (speak_script) disabled with HTTP 501');
+    assert(modeBValidationRes.status === 400, 'POST /api/ai-avatar/generate validates Mode B (speak_script) required script with HTTP 400');
 
     const quoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
       method: 'POST',

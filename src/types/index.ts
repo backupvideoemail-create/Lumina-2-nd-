@@ -442,6 +442,21 @@ export interface Generation {
   avatarProfileId?: string;
   avatarName?: string;
   audioFileId?: string;
+  voiceMode?: AiAvatarVoiceMode;
+  voiceLanguage?: AiAvatarVoiceLanguage;
+  presetVoiceId?: string;
+  presetVoiceLabel?: string;
+  spokenScript?: string;
+  visualDirection?: string;
+  voiceSpeed?: number;
+  speechModelId?: string;
+  speechStatus?: 'not_needed' | 'submitted' | 'completed' | 'failed';
+  speechProviderRequestId?: string;
+  speechProviderStatusUrl?: string;
+  speechProviderCostUsd?: number;
+  reservedCredits?: number;
+  excessRefundCredits?: number;
+  excessRefunded?: boolean;
   profileConsentSnapshot?: {
     profileId: string;
     photoMediaVersion: number;
@@ -777,6 +792,8 @@ export interface AiAvatarGateState {
   providerReady: boolean;
   modeAReady?: boolean;
   modeBReady?: boolean;
+  modeBPresetReady?: boolean;
+  modeBMyVoiceReady?: boolean;
   source: 'env_default_off' | 'runtime_config';
   reason: string;
 }
@@ -847,13 +864,25 @@ export interface AiAvatarProfile {
 
 export interface AiAvatarQuoteResponse {
   quoteId: string;
-  mode: 'lip_sync';
+  mode: 'lip_sync' | 'speak_script';
   modelId: string;
   profileId: string;
   jobSessionId: string;
-  audioFileId: string;
-  audioSha256: string;
-  audioRightsAuditRef: string;
+  audioFileId?: string;
+  audioSha256?: string;
+  audioRightsAuditRef?: string;
+  voiceMode?: AiAvatarVoiceMode;
+  voiceLanguage?: AiAvatarVoiceLanguage;
+  presetVoiceId?: string;
+  presetVoiceLabel?: string;
+  speechModelId?: string;
+  estimatedSeconds?: number;
+  maxEstimatedSeconds?: number;
+  speechCredits?: number;
+  estimatedVideoCredits?: number;
+  maxVideoCredits?: number;
+  estimatedCredits?: number;
+  voiceConsentAuditRef?: string;
   providerDiscountedPriceUsd: number;
   providerListPriceUsd: number;
   providerDiscountRate: number;

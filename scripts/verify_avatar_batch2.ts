@@ -119,6 +119,8 @@ async function runSuite() {
     | 'http_503'
     | 'malformed_200'
     | 'id_mismatch' = 'pending_then_completed';
+  let omniSubmitBehavior: 'ok' | 'timeout' | 'rejected' = 'ok';
+  let omniPollBehavior: 'completed' | 'failed' = 'completed';
   let pollCounterForGen = 0;
 
   const resetMockWaveSpeedCounters = () => {
@@ -134,6 +136,8 @@ async function runSuite() {
     priceBehavior = { price: 0.12, discounted_price: 0.1, discount_rate: 0.1667, currency: 'USD', priceDelayMs: 0 };
     submitBehavior = 'ok';
     pollBehavior = 'pending_then_completed';
+    omniSubmitBehavior = 'ok';
+    omniPollBehavior = 'completed';
     pollCounterForGen = 0;
   };
 
@@ -245,10 +249,56 @@ async function runSuite() {
       );
     }
 
+    if (url.endsWith('/api/v3/wavespeed-ai/omnivoice/voice-clone') && method === 'POST') {
+      wsCalls.submit++;
+      if (omniSubmitBehavior === 'timeout') {
+        throw new Error('ECONNRESET omnivoice timeout');
+      }
+      if (omniSubmitBehavior === 'rejected') {
+        return new Response(
+          JSON.stringify({ code: 400, message: 'OmniVoice rejected reference sample' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const predId = `pred_omni_${Date.now()}_${wsCalls.submit}`;
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            id: predId,
+            status: 'created',
+            urls: { get: `https://api.wavespeed.ai/api/v3/predictions/${predId}/result` }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
     if (url.includes('/api/v3/predictions/') && url.endsWith('/result') && method === 'GET') {
       wsCalls.poll++;
       pollCounterForGen++;
       const predId = url.split('/predictions/')[1].split('/result')[0];
+
+      if (predId.startsWith('pred_omni_')) {
+        if (omniPollBehavior === 'failed') {
+          return new Response(
+            JSON.stringify({ code: 200, data: { id: predId, status: 'failed', error: 'OmniVoice synthesis error' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              id: predId,
+              status: 'completed',
+              outputs: ['https://cdn.wavespeed.example/output/omnivoice_speech.wav'],
+              timings: { inference: 950 }
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
 
       const jsonResp = (status: number, body: any) =>
         new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -362,6 +412,14 @@ async function runSuite() {
       });
     }
 
+    if (url === 'https://cdn.wavespeed.example/output/omnivoice_speech.wav') {
+      const wavBuf = Buffer.from(WAV_AUDIO_1.split(',')[1], 'base64');
+      return new Response(wavBuf, {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav', 'Content-Length': String(wavBuf.length) }
+      });
+    }
+
     throw new Error(`Unexpected mock URL called: ${method} ${url}`);
   };
 
@@ -411,6 +469,8 @@ async function runSuite() {
 
   const prevAvatarEnabled = process.env.AI_AVATAR_ENABLED;
   const prevWsKey = process.env.WAVESPEED_API_KEY;
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
 
   try {
     setFreshFx(85);
@@ -466,12 +526,15 @@ async function runSuite() {
     });
     assert(quoteNoKey.status === 503 && wsCalls.uploadsTicket === 0, '2.2 /quote rejects 503 when WAVESPEED_API_KEY missing');
 
-    // Configure key for Mode A tests
+    // Configure key for Mode A + Mode B OmniVoice tests
     process.env.WAVESPEED_API_KEY = 'ws_test_secret_key_12345';
     const gateReadyRes = await fetch(`${baseUrl}/api/features/ai-avatar`).then((r) => r.json());
     assert(
-      gateReadyRes.enabled === true && gateReadyRes.modeAReady === true && gateReadyRes.modeBReady === false,
-      '2.3 Gate reports modeAReady=true and modeBReady=false when key present'
+      gateReadyRes.enabled === true &&
+        gateReadyRes.modeAReady === true &&
+        gateReadyRes.modeBReady === true &&
+        gateReadyRes.modeBMyVoiceReady === true,
+      '2.3 Gate reports modeAReady=true and modeBReady=true (modeBMyVoiceReady=true) when WaveSpeed key is present'
     );
 
     // -------------------------------------------------------------------------
@@ -609,27 +672,50 @@ async function runSuite() {
     );
 
     // -------------------------------------------------------------------------
-    // 6. Mode B Rejected Strictly
+    // 6. Mode B Fail-Closed Input Validation Guards (0 WaveSpeed calls, 0 debits)
     // -------------------------------------------------------------------------
-    console.log('\n=== TEST 6: Mode B Strictly Disabled (HTTP 501) ===');
+    console.log('\n=== TEST 6: Mode B Fail-Closed Input & Provider Guards ===');
     resetMockWaveSpeedCounters();
-    const modeBQuote = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+    const modeBMissingVoiceMode = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
       method: 'POST',
       headers: authA,
-      body: JSON.stringify({ mode: 'speak_script', profileId: p1.id, spokenScript: 'नमस्ते दुनिया' })
+      body: JSON.stringify({ mode: 'speak_script', profileId: p1.id, spokenScript: 'नमस्ते दुनिया', audioRightsAcknowledged: true })
     });
-    const modeBGen = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+    const modeBNoGeminiKey = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
       headers: authA,
-      body: JSON.stringify({ mode: 'speak_script', profileId: p1.id, spokenScript: 'Hello world' })
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId: p1.id,
+        voiceMode: 'preset_ai',
+        voiceLanguage: 'hi-IN',
+        presetVoiceId: 'Kore',
+        spokenScript: 'नमस्ते दुनिया',
+        audioRightsAcknowledged: true,
+        idempotencyKey: 'idem_modeb_no_gemini_key'
+      })
+    });
+    const modeBNoRights = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: authA,
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId: p1.id,
+        voiceMode: 'my_voice',
+        voiceLanguage: 'hi-IN',
+        spokenScript: 'Hello world',
+        audioRightsAcknowledged: false,
+        idempotencyKey: 'idem_modeb_no_rights'
+      })
     });
     assert(
-      modeBQuote.status === 501 &&
-        modeBGen.status === 501 &&
+      modeBMissingVoiceMode.status === 400 &&
+        modeBNoGeminiKey.status === 503 &&
+        modeBNoRights.status === 400 &&
         wsCalls.uploadsTicket === 0 &&
         wsCalls.price === 0 &&
         wsCalls.submit === 0,
-      '6.1 Mode B returns 501 MODE_B_NOT_READY on /quote & /generate with 0 WaveSpeed calls & 0 debits'
+      `6.1 Mode B fail-closed guards reject invalid/unconfigured requests (${modeBMissingVoiceMode.status}/${modeBNoGeminiKey.status}/${modeBNoRights.status}) with 0 WaveSpeed calls & 0 debits`
     );
 
     // -------------------------------------------------------------------------
@@ -3349,6 +3435,303 @@ async function runSuite() {
         modeCRouteRes.status === 404,
         `C6-4 Mode C has no active backend route (/api/ai-avatar/cinematic -> ${modeCRouteRes.status})`
       );
+
+      // -----------------------------------------------------------------------
+      // TEST 17: Mode B Speak My Script E2E (AI Preset Voice + OmniVoice My Voice)
+      // -----------------------------------------------------------------------
+      console.log('\n=== TEST 17: Mode B Speak My Script (AI Preset Voice + OmniVoice My Voice) ===');
+      const geminiTtsLog: Array<{ text: string; voiceId: string; languageCode: string }> = [];
+      __setServerTestDeps({
+        avatarGeminiTtsImpl: async (req) => {
+          geminiTtsLog.push({ text: req.spokenScript, voiceId: req.voiceId, languageCode: req.voiceLanguage });
+          return {
+            audioBuffer: Buffer.from(WAV_AUDIO_1.split(',')[1], 'base64'),
+            mimeType: 'audio/wav',
+            ext: 'wav',
+            modelUsed: 'gemini-3.8-flash-lite-tts'
+          };
+        },
+        avatarAudioDurationProbe: async () => 5,
+        resetRateLimits: true
+      });
+
+      const gateBFull = await fetch(`${baseUrl}/api/features/ai-avatar`).then((r) => r.json());
+      assert(
+        gateBFull.enabled === true &&
+          gateBFull.modeBReady === true &&
+          gateBFull.modeBPresetReady === true &&
+          gateBFull.modeBMyVoiceReady === true,
+        '17.1 Gate reports modeBPresetReady=true and modeBMyVoiceReady=true when WaveSpeed + Gemini TTS are ready'
+      );
+
+      await testDb.creditWallet(custB.user.id, 300, 'Mode B E2E test credits', 'ref_modeb_seed', 'topup');
+      const balModeBStart = (await testDb.getWalletAuthoritative(custB.user.id)).balance;
+
+      // Profile without voice sample vs profile with voice sample (on custB which has headroom)
+      const profNoVoice = (
+        await (
+          await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+            method: 'POST',
+            headers: authB,
+            body: JSON.stringify({
+              name: 'Preset Host Profile',
+              photoBase64: TINY_PNG_BASE64,
+              photoConsentAccepted: true
+            })
+          })
+        ).json()
+      ).profile;
+      const profWithVoice = (
+        await (
+          await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+            method: 'POST',
+            headers: authB,
+            body: JSON.stringify({
+              name: 'Omni Voice Profile',
+              photoBase64: TINY_PNG_BASE64,
+              photoConsentAccepted: true,
+              voiceSampleBase64: WAV_AUDIO_1,
+              voiceSampleName: 'modeb_voice.wav',
+              voiceConsentAccepted: true
+            })
+          })
+        ).json()
+      ).profile;
+
+      // 17.2 My Voice without saved voice sample rejected HTTP 400 with 0 debits/calls
+      resetMockWaveSpeedCounters();
+      const myVoiceMissingRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profNoVoice.id,
+          jobSessionId: 'job_b_no_voice',
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'नमस्ते दोस्तों',
+          audioRightsAcknowledged: true
+        })
+      });
+      const myVoiceMissingJson = await myVoiceMissingRes.json();
+      assert(
+        myVoiceMissingRes.status === 400 &&
+          myVoiceMissingJson.code === 'AVATAR_VOICE_SAMPLE_REQUIRED' &&
+          wsCalls.price === 0 &&
+          (await testDb.getWalletAuthoritative(custB.user.id)).balance === balModeBStart,
+        '17.2 my_voice without saved voice sample rejects 400 AVATAR_VOICE_SAMPLE_REQUIRED with 0 provider calls & 0 debit'
+      );
+
+      // 17.3 Preset AI Hindi Devanagari + visualDirection isolation + excess reserve refund
+      resetMockWaveSpeedCounters();
+      priceBehavior = { price: 0.25, discounted_price: 0.2, currency: 'USD' }; // 10s probe -> $0.02/sec
+      const hindiScript = 'नमस्ते, AI Prime Studio में आपका स्वागत है।';
+      const visualDir = 'Smile gently at camera, soft studio lighting';
+      const qPresetRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profNoVoice.id,
+          jobSessionId: 'job_b_preset_1',
+          voiceMode: 'preset_ai',
+          voiceLanguage: 'hi-IN',
+          presetVoiceId: 'Kore',
+          spokenScript: hindiScript,
+          voiceSpeed: 1.0,
+          visualDirection: visualDir,
+          audioRightsAcknowledged: true
+        })
+      });
+      const qPresetJson = await qPresetRes.json();
+      assert(
+        qPresetRes.status === 200 &&
+          qPresetJson.quote?.mode === 'speak_script' &&
+          qPresetJson.quote?.voiceMode === 'preset_ai' &&
+          qPresetJson.quote?.creditsRequired >= (qPresetJson.quote?.estimatedCredits || 0) &&
+          geminiTtsLog.length === 0,
+        '17.3 Preset AI /quote computes estimated vs max reserve without calling paid Gemini TTS prematurely'
+      );
+
+      const genPresetRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profNoVoice.id,
+          jobSessionId: 'job_b_preset_1',
+          quoteId: qPresetJson.quote.quoteId,
+          voiceMode: 'preset_ai',
+          voiceLanguage: 'hi-IN',
+          presetVoiceId: 'Kore',
+          spokenScript: hindiScript,
+          voiceSpeed: 1.0,
+          visualDirection: visualDir,
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: qPresetJson.quote.creditsRequired,
+          idempotencyKey: 'idem_modeb_preset_1'
+        })
+      });
+      const genPresetJson = await genPresetRes.json();
+      const presetGenId = genPresetJson.generation?.id;
+      const infiniteSubmitLog = wsCalls.callLog.find((c) => c.url.endsWith('/api/v3/wavespeed-ai/infinitetalk-fast'));
+      assert(
+        genPresetRes.status === 200 &&
+          Boolean(presetGenId) &&
+          geminiTtsLog.length === 1 &&
+          geminiTtsLog[0].text === hindiScript &&
+          !geminiTtsLog[0].text.includes(visualDir) &&
+          infiniteSubmitLog?.body?.prompt === visualDir &&
+          genPresetJson.generation?.workflow === 'AVATAR_SPEAK_SCRIPT',
+        '17.4 Preset AI synthesizes exact Hindi Devanagari text (visualDirection isolated to InfiniteTalk prompt only)'
+      );
+
+      // Poll Preset AI to completion -> excess reserve auto-refunded once
+      pollBehavior = 'completed_now';
+      await new Promise((r) => setTimeout(r, 1600));
+      const pollPresetDone = await fetch(`${baseUrl}/api/ai-avatar/jobs/${presetGenId}`, { headers: authB }).then((r) => r.json());
+      const balAfterPreset = (await testDb.getWalletAuthoritative(custB.user.id)).balance;
+      const presetNetSpent = balModeBStart - balAfterPreset;
+      assert(
+        pollPresetDone.status === 'completed' &&
+          typeof pollPresetDone.resultMediaUrl === 'string' &&
+          pollPresetDone.resultMediaUrl.startsWith('/api/media/avatar_result_') &&
+          presetNetSpent === pollPresetDone.generation?.creditCost &&
+          presetNetSpent <= qPresetJson.quote.creditsRequired,
+        `17.5 Preset AI completes with private R2 MP4 and deterministic net cost=${presetNetSpent} (reserved=${qPresetJson.quote.creditsRequired})`
+      );
+
+      // 17.6 My Voice (OmniVoice async Stage 1 -> poll -> probe -> InfiniteTalk Stage 2 -> excess refund)
+      resetMockWaveSpeedCounters();
+      pollBehavior = 'completed_now';
+      omniPollBehavior = 'completed';
+      priceBehavior = { price: 0.2, discounted_price: 0.18, currency: 'USD' };
+      const qOmniRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profWithVoice.id,
+          jobSessionId: 'job_b_omni_1',
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'मेरा नाम आरव है और यह मेरी अपनी आवाज़ है।',
+          voiceSpeed: 1.0,
+          visualDirection: 'Warm studio smile',
+          audioRightsAcknowledged: true
+        })
+      });
+      const qOmniJson = await qOmniRes.json();
+      assert(
+        qOmniRes.status === 200 &&
+          qOmniJson.quote?.voiceMode === 'my_voice' &&
+          Boolean(qOmniJson.quote?.voiceConsentAuditRef),
+        '17.6 my_voice /quote verifies voice consent audit and prices OmniVoice + InfiniteTalk ceiling'
+      );
+
+      const genOmniRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profWithVoice.id,
+          jobSessionId: 'job_b_omni_1',
+          quoteId: qOmniJson.quote.quoteId,
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'मेरा नाम आरव है और यह मेरी अपनी आवाज़ है।',
+          voiceSpeed: 1.0,
+          visualDirection: 'Warm studio smile',
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: qOmniJson.quote.creditsRequired,
+          idempotencyKey: 'idem_modeb_omni_1'
+        })
+      });
+      const genOmniJson = await genOmniRes.json();
+      const omniGenId = genOmniJson.generation?.id;
+      assert(
+        genOmniRes.status === 200 &&
+          genOmniJson.stage === 'preparing_audio' &&
+          genOmniJson.generation?.speechStatus === 'submitted' &&
+          Boolean(genOmniJson.generation?.speechProviderRequestId),
+        '17.7 my_voice /generate reserves upfront and submits Stage 1 OmniVoice (stage=preparing_audio)'
+      );
+
+      // Poll #1 -> completes Stage 1 OmniVoice and submits Stage 2 InfiniteTalk Fast
+      await new Promise((r) => setTimeout(r, 1600));
+      const pollOmniStage2 = await fetch(`${baseUrl}/api/ai-avatar/jobs/${omniGenId}`, { headers: authB }).then((r) => r.json());
+      assert(
+        pollOmniStage2.status === 'processing' &&
+          pollOmniStage2.stage === 'creating_video' &&
+          Boolean(pollOmniStage2.generation?.providerRequestId),
+        '17.8 First poll completes Stage 1 OmniVoice, probes speech audio, saves R2, and submits Stage 2 InfiniteTalk'
+      );
+
+      // Poll #2 -> completes Stage 2 InfiniteTalk & settles excess refund
+      await new Promise((r) => setTimeout(r, 1600));
+      const pollOmniDone = await fetch(`${baseUrl}/api/ai-avatar/jobs/${omniGenId}`, { headers: authB }).then((r) => r.json());
+      const balAfterOmni = (await testDb.getWalletAuthoritative(custB.user.id)).balance;
+      const omniNetSpent = balAfterPreset - balAfterOmni;
+      assert(
+        pollOmniDone.status === 'completed' &&
+          typeof pollOmniDone.resultMediaUrl === 'string' &&
+          pollOmniDone.resultMediaUrl.startsWith('/api/media/avatar_result_') &&
+          omniNetSpent === pollOmniDone.generation?.creditCost &&
+          omniNetSpent < qOmniJson.quote.creditsRequired &&
+          pollOmniDone.generation?.excessRefunded === true &&
+          (pollOmniDone.generation?.excessRefundCredits || 0) > 0,
+        `17.9 my_voice Stage 2 completes with private R2 MP4, excess auto-refunded (${pollOmniDone.generation?.excessRefundCredits}), net cost=${omniNetSpent} (reserved=${qOmniJson.quote.creditsRequired})`
+      );
+
+      // 17.10 Mode B Stage 1 OmniVoice SUBMISSION_UNKNOWN freeze + definitive rejection 100% refund
+      resetMockWaveSpeedCounters();
+      omniSubmitBehavior = 'timeout';
+      const balBeforeUnknownB = (await testDb.getWalletAuthoritative(custB.user.id)).balance;
+      const omniUnkRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profWithVoice.id,
+          jobSessionId: 'job_b_omni_unk',
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'टाइमआउट सुरक्षा जांच',
+          audioRightsAcknowledged: true,
+          idempotencyKey: 'idem_modeb_omni_unk'
+        })
+      });
+      const omniUnkJson = await omniUnkRes.json();
+      assert(
+        omniUnkRes.status === 202 &&
+          omniUnkJson.submissionUnknown === true &&
+          (await testDb.getWalletAuthoritative(custB.user.id)).balance < balBeforeUnknownB,
+        '17.10 Mode B Stage 1 OmniVoice timeout freezes SUBMISSION_UNKNOWN (HTTP 202, zero auto-refund, zero retry)'
+      );
+
+      omniSubmitBehavior = 'rejected';
+      const balBeforeRejectB = (await testDb.getWalletAuthoritative(custB.user.id)).balance;
+      const omniRejRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authB,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: profWithVoice.id,
+          jobSessionId: 'job_b_omni_rej',
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'अस्वीकृत रिफंड जांच',
+          audioRightsAcknowledged: true,
+          idempotencyKey: 'idem_modeb_omni_rej'
+        })
+      });
+      const omniRejJson = await omniRejRes.json();
+      assert(
+        omniRejRes.status === 502 &&
+          omniRejJson.refunded === true &&
+          (await testDb.getWalletAuthoritative(custB.user.id)).balance === balBeforeRejectB,
+        '17.11 Mode B Stage 1 OmniVoice definitive rejection issues 100% automatic refund'
+      );
     }
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files
@@ -3356,6 +3739,8 @@ async function runSuite() {
     else process.env.AI_AVATAR_ENABLED = prevAvatarEnabled;
     if (prevWsKey === undefined) delete process.env.WAVESPEED_API_KEY;
     else process.env.WAVESPEED_API_KEY = prevWsKey;
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
     __setServerTestDeps();
     for (const fid of createdMediaIdsToCleanup) {
       await mediaStorage.deleteMedia(fid).catch(() => {});

@@ -166,7 +166,8 @@ export const MODEL_ALIAS_MAP: Record<string, string> = {
   'monochrome-pro': 'gemini-3.1-flash-image',
   'higgsfield/genjutsu-light/motion-transfer/v1.0': 'hf_mult_motion_control_flash',
   'higgsfield/genjutsu/motion-transfer/v1.0': 'hf_genjutsu_motion_transfer_standard',
-  'higgsfield/genjutsu-light/object-swap/v1.0': 'hf_mult_replace_object_flash'
+  'higgsfield/genjutsu-light/object-swap/v1.0': 'hf_mult_replace_object_flash',
+  'gemini-2.5-flash-preview-tts': 'gemini-3.8-flash-lite-tts'
 };
 
 export const LEGACY_SMART_CANVAS_MODEL_IDS = new Set<string>([
@@ -729,7 +730,7 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
   },
   'wavespeed-ai/infinitetalk-fast': {
     modelId: 'wavespeed-ai/infinitetalk-fast',
-    modelLabel: 'WaveSpeed InfiniteTalk Fast (AI Avatar Mode A Lip-Sync)',
+    modelLabel: 'WaveSpeed InfiniteTalk Fast (AI Avatar Lip-Sync & Speak Script)',
     engine: 'AI_GENERATION',
     provider: 'wavespeed',
     providerLabel: 'WaveSpeedAI (AI Avatar Studio)',
@@ -741,6 +742,18 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
       {
         workflow: 'AVATAR_LIP_SYNC',
         workflowLabel: 'Avatar Sing / Lip-Sync with My Audio (Mode A)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'video_instruction',
+        requiredAssetRoles: [],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO']
+      },
+      {
+        workflow: 'AVATAR_SPEAK_SCRIPT',
+        workflowLabel: 'Avatar Speak My Script (Mode B Stage 2 Video)',
         templateTypes: ['video'],
         generationSupported: true,
         iterativeEditKind: 'none',
@@ -766,7 +779,7 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
   },
   'wavespeed-ai/omnivoice/voice-clone': {
     modelId: 'wavespeed-ai/omnivoice/voice-clone',
-    modelLabel: 'WaveSpeed OmniVoice Clone (Mode B Research — NOT READY)',
+    modelLabel: 'WaveSpeed OmniVoice Clone (Mode B My Voice + Script)',
     engine: 'AI_GENERATION',
     provider: 'wavespeed',
     providerLabel: 'WaveSpeedAI (AI Avatar Studio)',
@@ -777,9 +790,9 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     supportedWorkflows: [
       {
         workflow: 'AVATAR_SPEAK_SCRIPT',
-        workflowLabel: 'Avatar Speak My Script (Mode B — NOT READY)',
+        workflowLabel: 'Avatar Speak My Script — My Voice (Mode B Stage 1)',
         templateTypes: ['video'],
-        generationSupported: false,
+        generationSupported: true,
         iterativeEditKind: 'none',
         iterativeEditMode: 'unsupported',
         customizationMode: 'none',
@@ -791,16 +804,56 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     allowCustomStyleWorkflows: false,
     billingUnit: 'live_api_quote',
     resolutionTariffs: {
-      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
       '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
       '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
     },
     billsSourceVideo: false,
-    endpointVerificationStatus: 'PENDING_QUOTE',
+    endpointVerificationStatus: 'VERIFIED',
     generationTestStatus: 'NOT_TESTED',
     quoteVerificationMode: 'live_pricing_api',
-    isEvaluationOnly: true,
-    isModeBNotReady: true
+    isEvaluationOnly: false,
+    isModeBNotReady: false
+  },
+  'gemini-3.8-flash-lite-tts': {
+    modelId: 'gemini-3.8-flash-lite-tts',
+    modelLabel: 'Gemini 3.8 Flash Lite TTS (Mode B Preset Voice)',
+    engine: 'AI_GENERATION',
+    provider: 'gemini',
+    providerLabel: 'Google Gemini (Speech TTS)',
+    adapterId: 'geminiAdapter',
+    adapterLabel: 'Google Gemini TTS Speech Adapter',
+    workflow: 'AVATAR_SPEAK_SCRIPT',
+    templateTypes: ['video'],
+    supportedWorkflows: [
+      {
+        workflow: 'AVATAR_SPEAK_SCRIPT',
+        workflowLabel: 'Avatar Speak My Script — AI Preset Voice (Mode B Stage 1)',
+        templateTypes: ['video'],
+        generationSupported: true,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'none',
+        requiredAssetRoles: [],
+        defaultInputType: 'NONE',
+        supportedInputRoles: []
+      }
+    ],
+    allowCustomStyleWorkflows: false,
+    billingUnit: 'per_second',
+    publishedPerImageUsd: 0.005,
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.0012, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.0012, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.0012, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    appDefaultResolution: '480p',
+    billsSourceVideo: false,
+    endpointVerificationStatus: 'VERIFIED',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_image_published',
+    isEvaluationOnly: false,
+    isModeBNotReady: false
   }
 };
 
@@ -3100,6 +3153,224 @@ export function calculateWaveSpeedAvatarCustomerQuote(params: {
     markupPercent,
     estimatedInrCost,
     creditsRequired
+  };
+}
+
+export interface ModeBDurationEstimate {
+  estimatedSeconds: number;
+  maxEstimatedSeconds: number;
+  scriptChars: number;
+  speedFactor: number;
+}
+
+/**
+ * Estimates realistic speech duration AND a conservative upper-bound video duration
+ * for Mode B upfront credit reservation (excess unused reserve is refunded upon completion).
+ */
+export function estimateModeBSpeechAndMaxVideoSeconds(params: {
+  spokenScript: string;
+  speed?: number;
+}): ModeBDurationEstimate {
+  const trimmed = String(params.spokenScript || '').trim();
+  const scriptChars = Math.max(1, trimmed.length);
+  const speedFactor = Math.max(0.5, Math.min(2.0, Number.isFinite(Number(params.speed)) && Number(params.speed) > 0 ? Number(params.speed) : 1.0));
+  const estimatedSeconds = Math.max(3, Math.min(600, Math.ceil(scriptChars / 10 / speedFactor) + 1));
+  const maxEstimatedSeconds = Math.max(estimatedSeconds + 2, Math.min(600, Math.ceil(scriptChars / 4 / speedFactor) + 6));
+  return {
+    estimatedSeconds,
+    maxEstimatedSeconds,
+    scriptChars,
+    speedFactor
+  };
+}
+
+/**
+ * Conservative USD tariff estimate for Gemini TTS speech generation (`gemini-3.8-flash-lite-tts`).
+ * Never double-marks-up; returns raw USD cost for aggregation into Central Pricing.
+ */
+export function estimateGeminiTtsCostUsd(params: {
+  spokenScript: string;
+  modelId?: string;
+  estimatedSeconds?: number;
+}): number {
+  const modelId = resolveCanonicalModelId(params.modelId || 'gemini-3.8-flash-lite-tts') || 'gemini-3.8-flash-lite-tts';
+  const entry = getRegisteredModelEntry(modelId);
+  const perSecondUsd = entry?.resolutionTariffs?.['480p']?.publishedListPricePerSecondUsd ?? 0.0012;
+  const minRequestUsd = entry?.publishedPerImageUsd ?? 0.005;
+  const chars = Math.max(1, String(params.spokenScript || '').trim().length);
+  const seconds = Math.max(1, params.estimatedSeconds ?? estimateModeBSpeechAndMaxVideoSeconds({ spokenScript: params.spokenScript }).estimatedSeconds);
+  const computed = chars * 0.00004 + seconds * perSecondUsd;
+  return Number(Math.max(minRequestUsd, computed).toFixed(6));
+}
+
+export interface ModeBAggregateCustomerQuoteResult {
+  status: 'QUOTED' | 'FX_EXPIRED' | 'INVALID_QUOTE';
+  modelId: string;
+  speechCostUsd: number;
+  estimatedVideoCostUsd: number;
+  maxVideoCostUsd: number;
+  totalEstimatedUsd: number;
+  totalMaxUsd: number;
+  usdToInrRate: number | null;
+  fxSource: string | null;
+  fxFetchedAt: string | null;
+  markupPercent: number;
+  speechCredits: number;
+  estimatedVideoCredits: number;
+  maxVideoCredits: number;
+  estimatedCredits: number;
+  creditsRequired: number;
+  estimatedInrCost: number;
+  reason?: string;
+  errorCode?: string;
+}
+
+/**
+ * Authoritative Mode B Central Pricing quote combiner:
+ * Aggregates Stage 1 speech USD + Stage 2 video USD BEFORE applying +40% markup strictly ONCE.
+ * Produces both realistic `estimatedCredits` and conservative upfront `creditsRequired` ceiling.
+ */
+export function calculateModeBAggregateCustomerQuote(params: {
+  modelId?: string;
+  speechCostUsd: number;
+  estimatedVideoCostUsd: number;
+  maxVideoCostUsd: number;
+  fxRateOverride?: number;
+}): ModeBAggregateCustomerQuoteResult {
+  const modelId = resolveCanonicalModelId(params.modelId || 'wavespeed-ai/infinitetalk-fast') || 'wavespeed-ai/infinitetalk-fast';
+  const speechCostUsd = Number(params.speechCostUsd);
+  const estimatedVideoCostUsd = Number(params.estimatedVideoCostUsd);
+  const maxVideoCostUsd = Number(params.maxVideoCostUsd);
+
+  if (
+    !Number.isFinite(speechCostUsd) ||
+    speechCostUsd < 0 ||
+    !Number.isFinite(estimatedVideoCostUsd) ||
+    estimatedVideoCostUsd < 0 ||
+    !Number.isFinite(maxVideoCostUsd) ||
+    maxVideoCostUsd < estimatedVideoCostUsd
+  ) {
+    return {
+      status: 'INVALID_QUOTE',
+      modelId,
+      speechCostUsd: 0,
+      estimatedVideoCostUsd: 0,
+      maxVideoCostUsd: 0,
+      totalEstimatedUsd: 0,
+      totalMaxUsd: 0,
+      usdToInrRate: null,
+      fxSource: null,
+      fxFetchedAt: null,
+      markupPercent: CENTRAL_PRICING_CONFIG.markupPercent,
+      speechCredits: 0,
+      estimatedVideoCredits: 0,
+      maxVideoCredits: 0,
+      estimatedCredits: 0,
+      creditsRequired: 0,
+      estimatedInrCost: 0,
+      errorCode: 'MODE_B_INVALID_QUOTE_INPUT',
+      reason: 'Mode B pricing calculation received invalid non-finite or inverted provider costs.'
+    };
+  }
+
+  const fxCheck =
+    params.fxRateOverride !== undefined && Number.isFinite(params.fxRateOverride) && params.fxRateOverride > 0
+      ? {
+          available: true as const,
+          rate: params.fxRateOverride,
+          fxStatus: {
+            ...getLiveFxStatus(),
+            source: getLiveFxStatus().source || 'OVERRIDE',
+            fetchedAt: getLiveFxStatus().fetchedAt || new Date().toISOString()
+          }
+        }
+      : getAuthoritativeFxForCustomerPricing();
+
+  if (!fxCheck.available || !fxCheck.rate || fxCheck.rate <= 0) {
+    return {
+      status: 'FX_EXPIRED',
+      modelId,
+      speechCostUsd,
+      estimatedVideoCostUsd,
+      maxVideoCostUsd,
+      totalEstimatedUsd: Number((speechCostUsd + estimatedVideoCostUsd).toFixed(6)),
+      totalMaxUsd: Number((speechCostUsd + maxVideoCostUsd).toFixed(6)),
+      usdToInrRate: null,
+      fxSource: fxCheck.fxStatus?.source || null,
+      fxFetchedAt: fxCheck.fxStatus?.fetchedAt || null,
+      markupPercent: CENTRAL_PRICING_CONFIG.markupPercent,
+      speechCredits: 0,
+      estimatedVideoCredits: 0,
+      maxVideoCredits: 0,
+      estimatedCredits: 0,
+      creditsRequired: 0,
+      estimatedInrCost: 0,
+      errorCode: (fxCheck as any).errorCode || 'FX_RATE_EXPIRED',
+      reason: (fxCheck as any).reason || 'Live USD/INR FX rate is expired or unavailable.'
+    };
+  }
+
+  const rate = fxCheck.rate;
+  const markupPercent = CENTRAL_PRICING_CONFIG.markupPercent;
+  const creditsPerInr = CENTRAL_PRICING_CONFIG.creditsPerInr;
+  const totalEstimatedUsd = Number((speechCostUsd + estimatedVideoCostUsd).toFixed(6));
+  const totalMaxUsd = Number((speechCostUsd + maxVideoCostUsd).toFixed(6));
+
+  const speechCredits =
+    speechCostUsd === 0 ? 0 : calculateEstimatedCustomerCredits(speechCostUsd, rate, markupPercent, creditsPerInr);
+  const estimatedCredits =
+    totalEstimatedUsd === 0 ? 0 : calculateEstimatedCustomerCredits(totalEstimatedUsd, rate, markupPercent, creditsPerInr);
+  const creditsRequired =
+    totalMaxUsd === 0 ? 0 : calculateEstimatedCustomerCredits(totalMaxUsd, rate, markupPercent, creditsPerInr);
+
+  const estimatedVideoCredits = Math.max(0, estimatedCredits - speechCredits);
+  const maxVideoCredits = Math.max(0, creditsRequired - speechCredits);
+  const estimatedInrCost = Number((totalMaxUsd * rate * (1 + markupPercent / 100)).toFixed(2));
+
+  return {
+    status: 'QUOTED',
+    modelId,
+    speechCostUsd,
+    estimatedVideoCostUsd,
+    maxVideoCostUsd,
+    totalEstimatedUsd,
+    totalMaxUsd,
+    usdToInrRate: rate,
+    fxSource: fxCheck.fxStatus?.source || 'LIVE_FX',
+    fxFetchedAt: fxCheck.fxStatus?.fetchedAt || new Date().toISOString(),
+    markupPercent,
+    speechCredits,
+    estimatedVideoCredits,
+    maxVideoCredits,
+    estimatedCredits,
+    creditsRequired,
+    estimatedInrCost
+  };
+}
+
+export function calculateExactModeBTotalCredits(params: {
+  speechCostUsd: number;
+  videoCostUsd: number;
+  fxRateOverride?: number;
+}): {
+  status: 'QUOTED' | 'FX_EXPIRED';
+  totalUsd: number;
+  usdToInrRate: number | null;
+  fxSource: string | null;
+  credits: number;
+} {
+  const quote = calculateModeBAggregateCustomerQuote({
+    speechCostUsd: params.speechCostUsd,
+    estimatedVideoCostUsd: params.videoCostUsd,
+    maxVideoCostUsd: params.videoCostUsd,
+    fxRateOverride: params.fxRateOverride
+  });
+  return {
+    status: quote.status === 'FX_EXPIRED' ? 'FX_EXPIRED' : 'QUOTED',
+    totalUsd: quote.totalEstimatedUsd,
+    usdToInrRate: quote.usdToInrRate,
+    fxSource: quote.fxSource,
+    credits: quote.creditsRequired
   };
 }
 

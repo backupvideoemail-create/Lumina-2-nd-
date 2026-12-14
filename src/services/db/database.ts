@@ -1224,9 +1224,9 @@ export const DEFAULT_TUTORIAL_GUIDES: TutorialGuidesByPlacement = {
     titleHi: 'Sing / Lip-Sync with My Audio कैसे उपयोग करें',
     titleEn: 'How Sing / Lip-Sync with My Audio Works',
     guideTextHi:
-      '1) अपनी साफ फ्रंट पोर्ट्रेट फोटो चुनें या नया Avatar बनाएँ।\n2) अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक चुनें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।\n3) फोटो और आपका ऑडियो सीधे InfiniteTalk Fast पाइपलाइन पर लिप-सिंक के लिए उपयोग किए जाते हैं।\n4) लाइव मोड में लागत इनपुट Quote के आधार पर दिखेगी (अभी Avatar जनरेशन और क्रेडिट/रिफंड बैकएंड सक्रिय नहीं है — यह केवल UI प्रीव्यू है)।',
+      '1) अपनी साफ फ्रंट पोर्ट्रेट फोटो चुनें या नया Avatar बनाएँ।\n2) अपना गाना, डायलॉग या रिकॉर्ड किया हुआ ऑडियो ट्रैक चुनें — इसमें अलग से TTS या Voice Clone की जरूरत नहीं होती।\n3) फोटो और आपका ऑडियो सीधे InfiniteTalk Fast पाइपलाइन पर लिप-सिंक के लिए उपयोग किए जाते हैं।\n4) लाइव मोड में लागत आपके इनपुट के Quote के आधार पर दिखती है और विफल होने पर क्रेडिट सुरक्षित रूप से वापस हो जाते हैं।',
     guideTextEn:
-      '1) Select your clear portrait photo or create a new Avatar profile.\n2) Upload your song, speech recording, or audio track — no extra TTS or voice-cloning step is needed.\n3) Your portrait and audio are sent directly for lip-sync animation.\n4) When live generation is enabled, credits will come from live input quotes (live Avatar billing and refund handling are not connected in this preview shell).'
+      '1) Select your clear portrait photo or create a new Avatar profile.\n2) Upload your song, speech recording, or audio track — no extra TTS or voice-cloning step is needed.\n3) Your portrait and audio are sent directly for lip-sync animation.\n4) Credits are calculated from your live input quote before generation, with safe automatic refunds on confirmed failure.'
   },
   ai_avatar_speak_script: {
     placement: 'ai_avatar_speak_script',
@@ -3946,7 +3946,10 @@ export class ProductionDatabase {
           if (genData.status !== 'processing' || Boolean(genData.resultMediaUrl)) {
             return { acquired: false, reason: 'not_processing' as const, generation: genData };
           }
-          if (!genData.providerRequestId && !genData.providerStatusUrl) {
+          const hasStage1SpeechJob =
+            genData.speechStatus === 'submitted' &&
+            Boolean(genData.speechProviderRequestId || genData.speechProviderStatusUrl);
+          if (!genData.providerRequestId && !genData.providerStatusUrl && !hasStage1SpeechJob) {
             return { acquired: false, reason: 'no_provider_job' as const, generation: genData };
           }
 
@@ -3991,7 +3994,10 @@ export class ProductionDatabase {
     if (gen.status !== 'processing' || Boolean(gen.resultMediaUrl)) {
       return { acquired: false, reason: 'not_processing', generation: gen };
     }
-    if (!gen.providerRequestId && !gen.providerStatusUrl) {
+    const hasStage1SpeechJob =
+      gen.speechStatus === 'submitted' &&
+      Boolean(gen.speechProviderRequestId || gen.speechProviderStatusUrl);
+    if (!gen.providerRequestId && !gen.providerStatusUrl && !hasStage1SpeechJob) {
       return { acquired: false, reason: 'no_provider_job', generation: gen };
     }
     const existingLeaseUntilMs = gen.pollLeaseUntil ? new Date(gen.pollLeaseUntil).getTime() : 0;
@@ -9126,6 +9132,8 @@ export class ProductionDatabase {
         !gen ||
         gen.providerRequestId ||
         gen.providerStatusUrl ||
+        gen.speechProviderRequestId ||
+        gen.speechProviderStatusUrl ||
         nowMs < Date.parse(lock.dispatchAuthorizedAt || '') + p.minAgeMs
       ) {
         return { result: { marked: false } };
@@ -9134,6 +9142,46 @@ export class ProductionDatabase {
         result: { marked: true },
         lock: { ...lock, phase: 'SUBMISSION_UNKNOWN', updatedAt: new Date(nowMs).toISOString() },
         patchGen: {
+          status: 'submission_unknown',
+          submissionState: 'SUBMISSION_UNKNOWN',
+          providerStatus: 'submission_unknown',
+          error: p.errorMessage
+        }
+      };
+    });
+  }
+
+  /**
+   * Mode B Stage 2 ambiguity guard: when Stage 1 speech succeeded and Stage 2 InfiniteTalk Fast POST
+   * returns SUBMISSION_UNKNOWN, freeze the attempt lock in SUBMISSION_UNKNOWN without auto-refund or retry.
+   */
+  public async markAvatarStage2SubmissionUnknown(p: {
+    lockId: string;
+    errorMessage: string;
+    genPatch?: Partial<Generation>;
+  }): Promise<{ marked: boolean }> {
+    return await this.avatarAttemptTxn<any>(p.lockId, {}, ({ lock, gen, nowMs }) => {
+      if (
+        !lock ||
+        lock.phase !== 'SUBMITTED' ||
+        !gen ||
+        gen.speechStatus !== 'submitted' ||
+        gen.providerRequestId ||
+        gen.providerStatusUrl
+      ) {
+        return { result: { marked: false } };
+      }
+      const nowIso = new Date(nowMs).toISOString();
+      return {
+        result: { marked: true },
+        lock: {
+          ...lock,
+          phase: 'SUBMISSION_UNKNOWN',
+          dispatchAuthorizedAt: nowIso,
+          updatedAt: nowIso
+        },
+        patchGen: {
+          ...(p.genPatch || {}),
           status: 'submission_unknown',
           submissionState: 'SUBMISSION_UNKNOWN',
           providerStatus: 'submission_unknown',

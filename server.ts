@@ -44,8 +44,13 @@ import {
   getCompatibleModelsForOperation,
   recommendModelForOperation,
   calculateWaveSpeedAvatarCustomerQuote,
-  getAuthoritativeFxForCustomerPricing
+  getAuthoritativeFxForCustomerPricing,
+  estimateModeBSpeechAndMaxVideoSeconds,
+  estimateGeminiTtsCostUsd,
+  calculateModeBAggregateCustomerQuote,
+  calculateExactModeBTotalCredits
 } from './src/services/pricing/pricingService.ts';
+import { CURATED_HINDI_FIRST_PRESET_VOICES } from './src/config/avatarVoiceCatalog.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
 import {
   processRazorpayWebhookEvent,
@@ -63,7 +68,7 @@ import {
   detectMediaFormatFromBuffer
 } from './src/services/storage/mediaStorage.ts';
 import { Resvg } from '@resvg/resvg-js';
-import { videoTrimmer, safeFetchAllowedVideoBuffer } from './src/services/video/videoTrimmer.ts';
+import { videoTrimmer, safeFetchAllowedVideoBuffer, safeFetchAllowedAudioBuffer } from './src/services/video/videoTrimmer.ts';
 import { MAX_FACESWAP_VIDEO_BYTES } from './src/services/video/videoTrimmer.ts';
 import {
   prodDb as defaultProdDb,
@@ -99,9 +104,15 @@ import {
   INFINITETALK_FAST_MODEL_ID,
   OMNIVOICE_VOICE_CLONE_MODEL_ID,
   INFINITETALK_FAST_MAX_AUDIO_SECONDS,
+  OMNIVOICE_SPEED_RANGE,
   assessAvatarQuoteSanity
 } from './src/services/ai/waveSpeedAvatarAdapter.ts';
 import type { WaveSpeedDeps } from './src/services/ai/waveSpeedCommon.ts';
+
+const AVATAR_WORKFLOWS = new Set(['AVATAR_LIP_SYNC', 'AVATAR_SPEAK_SCRIPT']);
+function isAvatarWorkflow(workflow?: string | null): boolean {
+  return Boolean(workflow && AVATAR_WORKFLOWS.has(workflow));
+}
 import {
   runGoogleCloudMonitoringProbe,
   getLiveAlerts,
@@ -581,6 +592,15 @@ let testAvatarFaultHook: ((point: string) => void | Promise<void>) | null = null
 let testAvatarHeartbeatDisabled = false;
 /** Isolated tests only: replaces the ffprobe audio-duration probe (default in tests = "duration unknown"). */
 let testAvatarAudioDurationProbe: ((buf: Buffer) => Promise<number | null>) | null = null;
+/** Isolated tests only: replaces Gemini TTS synthesis (prevents paid external calls in tests). */
+let testAvatarGeminiTtsOverride:
+  | ((params: {
+      spokenScript: string;
+      voiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+      voiceLanguage: 'hi-IN' | 'en-IN';
+      modelId?: string;
+    }) => Promise<{ audioBuffer: Buffer; mimeType: string; ext: 'wav' | 'mp3'; modelUsed: string }>)
+  | null = null;
 /** 'full' (default) | 'ownership_only' (skip deadline check) | 'none' (simulate a guard bypass: late POST reaches provider). */
 let testAvatarGuardMode: 'full' | 'ownership_only' | 'none' = 'full';
 
@@ -668,6 +688,14 @@ export function __setServerTestDeps(overrides?: {
   avatarGuardMode?: 'full' | 'ownership_only' | 'none';
   avatarClockOffsetMs?: number;
   avatarAudioDurationProbe?: ((buf: Buffer) => Promise<number | null>) | null;
+  avatarGeminiTtsImpl?:
+    | ((params: {
+        spokenScript: string;
+        voiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+        voiceLanguage: 'hi-IN' | 'en-IN';
+        modelId?: string;
+      }) => Promise<{ audioBuffer: Buffer; mimeType: string; ext: 'wav' | 'mp3'; modelUsed: string }>)
+    | null;
   resetRateLimits?: boolean;
 }) {
   if (!isIsolatedTestEnv) {
@@ -683,6 +711,7 @@ export function __setServerTestDeps(overrides?: {
     testAvatarFaultHook = null;
     testAvatarHeartbeatDisabled = false;
     testAvatarAudioDurationProbe = null;
+    testAvatarGeminiTtsOverride = null;
     testAvatarGuardMode = 'full';
     __setAvatarTestClockOffsetMs(0);
     for (const k of Object.keys(rateLimitMap)) delete rateLimitMap[k];
@@ -713,6 +742,7 @@ export function __setServerTestDeps(overrides?: {
   if (overrides.avatarHeartbeatDisabled !== undefined) testAvatarHeartbeatDisabled = overrides.avatarHeartbeatDisabled;
   if (overrides.avatarGuardMode !== undefined) testAvatarGuardMode = overrides.avatarGuardMode;
   if (overrides.avatarAudioDurationProbe !== undefined) testAvatarAudioDurationProbe = overrides.avatarAudioDurationProbe;
+  if (overrides.avatarGeminiTtsImpl !== undefined) testAvatarGeminiTtsOverride = overrides.avatarGeminiTtsImpl;
   if (overrides.avatarClockOffsetMs !== undefined) __setAvatarTestClockOffsetMs(overrides.avatarClockOffsetMs);
 }
 
@@ -4123,6 +4153,7 @@ const AVATAR_QUOTE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 interface CachedAvatarQuoteEntry {
   quote: AiAvatarQuoteResponse;
+  mode: 'lip_sync' | 'speak_script';
   userId: string;
   profileId: string;
   photoFileId: string;
@@ -4131,6 +4162,16 @@ interface CachedAvatarQuoteEntry {
   audioSha256: string;
   waveSpeedImageUrl: string;
   waveSpeedAudioUrl: string;
+  waveSpeedVoiceRefUrl?: string;
+  voiceMode?: 'preset_ai' | 'my_voice';
+  voiceLanguage?: 'hi-IN' | 'en-IN';
+  presetVoiceId?: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+  spokenScript?: string;
+  voiceSpeed?: number;
+  voiceMediaVersion?: number;
+  speechModelId?: string;
+  speechCostUsd?: number;
+  perSecondVideoUsd?: number;
   visualDirection?: string;
   seed?: number;
   expiresAtMs: number;
@@ -4284,6 +4325,9 @@ function mapGenerationToAvatarStage(gen: Generation): AiAvatarJobStage {
   if (gen.status === 'completed') return 'completed';
   if (gen.status === 'failed') return 'failed';
   if (gen.status === 'submission_unknown') return 'saving_result';
+  if (gen.avatarMode === 'speak_script' && gen.speechStatus === 'submitted' && !gen.providerRequestId) {
+    return 'preparing_audio';
+  }
   if (gen.providerRequestId || gen.providerStatus === 'processing') return 'creating_video';
   return 'preparing_audio';
 }
@@ -4313,20 +4357,31 @@ function sanitizeAvatarProfileForClient(profile: AiAvatarProfile): AiAvatarProfi
 function getAiAvatarGateState(): AiAvatarGateState {
   const enabled = String(process.env.AI_AVATAR_ENABLED || 'false').trim().toLowerCase() === 'true';
   const hasWaveSpeedKey = Boolean((process.env.WAVESPEED_API_KEY || '').trim());
+  const hasGeminiKey =
+    Boolean((process.env.GEMINI_API_KEY || '').trim()) ||
+    Boolean(isIsolatedTestEnv && testAvatarGeminiTtsOverride);
   const modeARegistered = Boolean(getRegisteredModelEntry(INFINITETALK_FAST_MODEL_ID));
+  const omniVoiceRegistered = Boolean(getRegisteredModelEntry(OMNIVOICE_VOICE_CLONE_MODEL_ID));
+  const geminiTtsRegistered = Boolean(getRegisteredModelEntry('gemini-3.8-flash-lite-tts'));
   const modeAReady = hasWaveSpeedKey && modeARegistered;
-  const modeBReady = false;
+  const modeBMyVoiceReady = hasWaveSpeedKey && modeARegistered && omniVoiceRegistered;
+  const modeBPresetReady = modeAReady && hasGeminiKey && geminiTtsRegistered;
+  const modeBReady = modeBMyVoiceReady || modeBPresetReady;
   return {
     enabled,
     providerReady: modeAReady,
     modeAReady,
     modeBReady,
+    modeBPresetReady,
+    modeBMyVoiceReady,
     source: enabled ? 'runtime_config' : 'env_default_off',
     reason: !enabled
       ? 'AI Avatar Studio is currently unavailable (AI_AVATAR_ENABLED=false).'
       : !hasWaveSpeedKey
       ? 'AI Avatar Studio is enabled, but WAVESPEED_API_KEY is not configured on the server.'
-      : 'AI Avatar Mode A (Lip-Sync with My Audio) is active; Mode B (Speak My Script) is disabled pending future release.'
+      : modeBReady
+      ? 'AI Avatar Mode A (Lip-Sync with My Audio) and Mode B (Speak My Script) are active.'
+      : 'AI Avatar Mode A (Lip-Sync with My Audio) is active.'
   };
 }
 
@@ -4956,6 +5011,7 @@ async function executeModeAQuoteWithWaveSpeed(params: {
   pruneExpiredAvatarQuoteCache();
   avatarQuoteMemoryCache.set(quoteId, {
     quote: quoteResponse,
+    mode: 'lip_sync',
     userId: params.userId,
     profileId: params.profile.id,
     photoFileId: params.profile.photoFileId!,
@@ -4978,7 +5034,521 @@ async function executeModeAQuoteWithWaveSpeed(params: {
   };
 }
 
-// POST /api/ai-avatar/quote — Mode A Preview Price + Audio Rights Audit
+function createSilentWavBuffer(durationSeconds: number): Buffer {
+  const sampleRate = 8000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const clampedSeconds = Math.max(3, Math.min(600, Math.round(durationSeconds)));
+  const numSamples = sampleRate * clampedSeconds;
+  const dataSize = numSamples * numChannels * (bitsPerSample / 8);
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(numChannels, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28);
+  buf.writeUInt16LE(numChannels * (bitsPerSample / 8), 32);
+  buf.writeUInt16LE(bitsPerSample, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+interface ParsedModeBInput {
+  spokenScript: string;
+  voiceMode: 'preset_ai' | 'my_voice';
+  voiceLanguage: 'hi-IN' | 'en-IN';
+  presetVoiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+  presetVoiceLabel: string;
+  voiceSpeed: number;
+  visualDirection?: string;
+  seed?: number;
+}
+
+function validateModeBRequestInput(body: Record<string, any>):
+  | { ok: true; data: ParsedModeBInput }
+  | { ok: false; status: number; code: string; error: string } {
+  const rawScript = typeof body?.spokenScript === 'string' ? body.spokenScript.trim() : '';
+  if (!rawScript) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'SPOKEN_SCRIPT_REQUIRED',
+      error: 'Please enter the script your Avatar should speak (Hindi or English).'
+    };
+  }
+  if (rawScript.length > 500) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'SPOKEN_SCRIPT_TOO_LONG',
+      error: `Spoken script must be 500 characters or fewer (received ${rawScript.length}).`
+    };
+  }
+
+  const voiceMode = body?.voiceMode === 'my_voice' ? 'my_voice' : body?.voiceMode === 'preset_ai' ? 'preset_ai' : null;
+  if (!voiceMode) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_VOICE_MODE',
+      error: "voiceMode must be either 'preset_ai' or 'my_voice'."
+    };
+  }
+
+  const rawLang = body?.voiceLanguage === undefined ? 'hi-IN' : body.voiceLanguage;
+  if (rawLang !== 'hi-IN' && rawLang !== 'en-IN') {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_VOICE_LANGUAGE',
+      error: "voiceLanguage must be 'hi-IN' or 'en-IN'."
+    };
+  }
+
+  const requestedVoiceId =
+    body?.presetVoiceId === undefined || body?.presetVoiceId === null || body?.presetVoiceId === ''
+      ? 'Kore'
+      : String(body.presetVoiceId).trim();
+  const voiceItem = CURATED_HINDI_FIRST_PRESET_VOICES.find((v) => v.voiceId === requestedVoiceId);
+  if (voiceMode === 'preset_ai' && !voiceItem) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_PRESET_VOICE',
+      error: `Unsupported presetVoiceId '${requestedVoiceId}'. Supported voices: Kore, Aoede, Puck, Charon.`
+    };
+  }
+
+  let voiceSpeed = 1.0;
+  if (body?.voiceSpeed !== undefined && body?.voiceSpeed !== null && body?.voiceSpeed !== '') {
+    const parsedSpeed = Number(body.voiceSpeed);
+    if (!Number.isFinite(parsedSpeed) || parsedSpeed < OMNIVOICE_SPEED_RANGE.min || parsedSpeed > OMNIVOICE_SPEED_RANGE.max) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_VOICE_SPEED',
+        error: `voiceSpeed must be between ${OMNIVOICE_SPEED_RANGE.min} and ${OMNIVOICE_SPEED_RANGE.max}.`
+      };
+    }
+    voiceSpeed = Number(parsedSpeed.toFixed(2));
+  }
+
+  if (body?.audioRightsAcknowledged !== true) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'AUDIO_RIGHTS_CONFIRMATION_REQUIRED',
+      error: 'Please confirm your script, voice, and likeness permission before continuing.'
+    };
+  }
+
+  const visualDirection =
+    typeof body?.visualDirection === 'string' && body.visualDirection.trim()
+      ? body.visualDirection.trim().slice(0, 400)
+      : undefined;
+  const seed = typeof body?.seed === 'number' && Number.isInteger(body.seed) ? body.seed : undefined;
+
+  return {
+    ok: true,
+    data: {
+      spokenScript: rawScript,
+      voiceMode,
+      voiceLanguage: rawLang,
+      presetVoiceId: (voiceItem?.voiceId || 'Kore') as 'Kore' | 'Aoede' | 'Puck' | 'Charon',
+      presetVoiceLabel: voiceItem?.customerLabel || 'Priya · Clear Studio Host',
+      voiceSpeed,
+      visualDirection,
+      seed
+    }
+  };
+}
+
+function validateProfileVoiceForModeB(profile: AiAvatarProfile):
+  | { ok: true; voiceSampleFileId: string; voiceConsentAuditRef: string; voiceMediaVersion: number }
+  | { ok: false; status: number; code: string; error: string } {
+  if (!profile.voiceSampleFileId) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'AVATAR_VOICE_SAMPLE_REQUIRED',
+      error: 'Please add a private voice sample and accept Voice Cloning Consent on this Avatar Profile first.'
+    };
+  }
+  const expectedVersion = profile.voiceMediaVersion || 1;
+  const vc = profile.voiceConsent;
+  if (
+    !profile.voiceConsentAccepted ||
+    !vc ||
+    !vc.accepted ||
+    vc.status !== 'active' ||
+    vc.mediaVersion !== expectedVersion ||
+    vc.mediaFileId !== profile.voiceSampleFileId
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'AVATAR_VOICE_CONSENT_REQUIRED',
+      error: 'Valid Voice Cloning Consent is required for your saved voice sample before generating.'
+    };
+  }
+  return {
+    ok: true,
+    voiceSampleFileId: profile.voiceSampleFileId,
+    voiceConsentAuditRef: vc.auditRef,
+    voiceMediaVersion: expectedVersion
+  };
+}
+
+async function executeModeBQuoteWithProviders(params: {
+  userId: string;
+  profile: AiAvatarProfile;
+  jobSessionId: string;
+  input: ParsedModeBInput;
+}): Promise<
+  | {
+      ok: true;
+      quote: AiAvatarQuoteResponse;
+      waveSpeedImageUrl: string;
+      waveSpeedVoiceRefUrl?: string;
+      speechModelId: string;
+      speechCostUsd: number;
+      perSecondVideoUsd: number;
+      voiceConsentAuditRef?: string;
+      audioRightsRecord: NonNullable<Generation['audioRightsConsent']>;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      error: string;
+    }
+> {
+  let voiceConsentAuditRef: string | undefined;
+  let voiceRefBuffer: Buffer | null = null;
+  let voiceRefMimeType = 'audio/mpeg';
+  let voiceRefFilename = 'voice_ref.mp3';
+  let voiceSampleFileId = '';
+
+  if (params.input.voiceMode === 'my_voice') {
+    const vCheck = validateProfileVoiceForModeB(params.profile);
+    if (!vCheck.ok) {
+      return vCheck;
+    }
+    voiceConsentAuditRef = vCheck.voiceConsentAuditRef;
+    voiceSampleFileId = extractMediaFileIdFromRef(vCheck.voiceSampleFileId);
+    const loadedVoice = await mediaStorage.getAuthorizedMediaBuffer(voiceSampleFileId, params.userId);
+    if (!loadedVoice || !loadedVoice.buffer || loadedVoice.buffer.length === 0) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'AVATAR_VOICE_SAMPLE_NOT_FOUND',
+        error: 'Saved voice sample bytes could not be read from private storage.'
+      };
+    }
+    voiceRefBuffer = loadedVoice.buffer;
+    const norm = normalizeAudioMimeForWaveSpeed(voiceRefBuffer, loadedVoice.mimeType, voiceSampleFileId);
+    voiceRefMimeType = norm.contentType;
+    voiceRefFilename = norm.filename;
+  }
+
+  // Enforce fresh FX BEFORE provider quote calls
+  if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
+    try {
+      await refreshLiveUsdInrRate();
+    } catch {}
+  }
+  const fxPreCheck = getAuthoritativeFxForCustomerPricing();
+  if (!fxPreCheck.available || !fxPreCheck.rate) {
+    return {
+      ok: false,
+      status: 503,
+      code: (fxPreCheck as any).errorCode || 'FX_RATE_EXPIRED',
+      error: (fxPreCheck as any).reason || 'Live USD/INR exchange rate is unavailable or expired.'
+    };
+  }
+
+  // Load saved Avatar portrait photo
+  const photoLoaded = await mediaStorage.getAuthorizedMediaBuffer(params.profile.photoFileId!, params.userId);
+  if (!photoLoaded || !photoLoaded.buffer || photoLoaded.buffer.length === 0) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'AVATAR_PHOTO_NOT_FOUND',
+      error: 'Saved Avatar portrait photo could not be read from private storage.'
+    };
+  }
+  const photoFmt = detectMediaFormatFromBuffer(photoLoaded.buffer);
+  if (!photoFmt || (photoFmt.ext !== 'jpg' && photoFmt.ext !== 'png' && photoFmt.ext !== 'webp')) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_AVATAR_PHOTO_FORMAT',
+      error: 'Saved Avatar photo format is invalid.'
+    };
+  }
+
+  const wsDeps = getWaveSpeedRuntimeDeps();
+  const PROBE_AUDIO_SECONDS = 10;
+  const silentProbeWav = createSilentWavBuffer(PROBE_AUDIO_SECONDS);
+
+  const [photoUpload, probeAudioUpload, voiceRefUpload] = await Promise.all([
+    aiRouter.uploadWaveSpeedAvatarMedia(
+      {
+        bytes: photoLoaded.buffer,
+        kind: 'image',
+        contentType: photoFmt.mimeType,
+        originalFilename: `photo.${photoFmt.ext}`
+      },
+      wsDeps
+    ),
+    aiRouter.uploadWaveSpeedAvatarMedia(
+      {
+        bytes: silentProbeWav,
+        kind: 'audio',
+        contentType: 'audio/wav',
+        originalFilename: 'probe_10s.wav'
+      },
+      wsDeps
+    ),
+    voiceRefBuffer
+      ? aiRouter.uploadWaveSpeedAvatarMedia(
+          {
+            bytes: voiceRefBuffer,
+            kind: 'audio',
+            contentType: voiceRefMimeType,
+            originalFilename: voiceRefFilename
+          },
+          wsDeps
+        )
+      : Promise.resolve(null)
+  ]);
+
+  if (!photoUpload.ok) {
+    return {
+      ok: false,
+      status: photoUpload.httpStatus && photoUpload.httpStatus >= 400 && photoUpload.httpStatus < 500 ? 400 : 502,
+      code: `WAVESPEED_UPLOAD_${photoUpload.code}`,
+      error: photoUpload.message || 'Failed to upload Avatar portrait to WaveSpeed.'
+    };
+  }
+  if (!probeAudioUpload.ok) {
+    return {
+      ok: false,
+      status: probeAudioUpload.httpStatus && probeAudioUpload.httpStatus >= 400 && probeAudioUpload.httpStatus < 500 ? 400 : 502,
+      code: `WAVESPEED_UPLOAD_${probeAudioUpload.code}`,
+      error: probeAudioUpload.message || 'Failed to upload timing probe to WaveSpeed.'
+    };
+  }
+  if (voiceRefUpload && !voiceRefUpload.ok) {
+    return {
+      ok: false,
+      status: voiceRefUpload.httpStatus && voiceRefUpload.httpStatus >= 400 && voiceRefUpload.httpStatus < 500 ? 400 : 502,
+      code: `WAVESPEED_UPLOAD_${voiceRefUpload.code}`,
+      error: voiceRefUpload.message || 'Failed to upload voice sample to WaveSpeed.'
+    };
+  }
+
+  const wsVideoQuote = await aiRouter.quoteWaveSpeedAvatar(
+    {
+      modelId: INFINITETALK_FAST_MODEL_ID,
+      imageUrl: photoUpload.downloadUrl,
+      audioUrl: probeAudioUpload.downloadUrl,
+      prompt: params.input.visualDirection,
+      seed: params.input.seed
+    },
+    wsDeps
+  );
+  if (!wsVideoQuote.ok) {
+    const providerCode = 'providerCode' in wsVideoQuote ? wsVideoQuote.providerCode : undefined;
+    const isInputErr = providerCode === 4005 || providerCode === 4006 || providerCode === 4007;
+    return {
+      ok: false,
+      status: isInputErr ? 400 : 502,
+      code: providerCode ? `WAVESPEED_QUOTE_${providerCode}` : wsVideoQuote.code,
+      error: wsVideoQuote.message || 'Failed to quote InfiniteTalk Fast video rate.'
+    };
+  }
+  const videoSanity = assessAvatarQuoteSanity({
+    price: wsVideoQuote.price,
+    discountedPrice: wsVideoQuote.discountedPrice
+  });
+  if (!videoSanity.ok) {
+    return { ok: false, status: 502, code: videoSanity.code, error: videoSanity.message };
+  }
+
+  const durEstimate = estimateModeBSpeechAndMaxVideoSeconds({
+    spokenScript: params.input.spokenScript,
+    speed: params.input.voiceSpeed
+  });
+  const perSecondVideoUsd = wsVideoQuote.discountedPrice / PROBE_AUDIO_SECONDS;
+  const estimatedVideoCostUsd = Number((perSecondVideoUsd * Math.max(3, durEstimate.estimatedSeconds)).toFixed(6));
+  const maxVideoCostUsd = Number((perSecondVideoUsd * Math.max(3, durEstimate.maxEstimatedSeconds)).toFixed(6));
+
+  let speechModelId = 'gemini-3.8-flash-lite-tts';
+  let speechCostUsd = estimateGeminiTtsCostUsd({
+    spokenScript: params.input.spokenScript,
+    modelId: speechModelId,
+    estimatedSeconds: durEstimate.estimatedSeconds
+  });
+  let listTotalUsd = Number((speechCostUsd + (wsVideoQuote.price / PROBE_AUDIO_SECONDS) * durEstimate.maxEstimatedSeconds).toFixed(6));
+  let discountRate = wsVideoQuote.discountRate;
+
+  if (params.input.voiceMode === 'my_voice' && voiceRefUpload && voiceRefUpload.ok) {
+    speechModelId = OMNIVOICE_VOICE_CLONE_MODEL_ID;
+    const wsOmniQuote = await aiRouter.quoteWaveSpeedOmniVoice(
+      {
+        text: params.input.spokenScript,
+        referenceAudioUrl: voiceRefUpload.downloadUrl,
+        speed: params.input.voiceSpeed
+      },
+      wsDeps
+    );
+    if (!wsOmniQuote.ok) {
+      const providerCode = 'providerCode' in wsOmniQuote ? wsOmniQuote.providerCode : undefined;
+      const isInputErr = providerCode === 4005 || providerCode === 4006 || providerCode === 4007;
+      return {
+        ok: false,
+        status: isInputErr ? 400 : 502,
+        code: providerCode ? `WAVESPEED_QUOTE_${providerCode}` : wsOmniQuote.code,
+        error: wsOmniQuote.message || 'Failed to quote OmniVoice speech cloning cost.'
+      };
+    }
+    const omniSanity = assessAvatarQuoteSanity({
+      price: wsOmniQuote.price,
+      discountedPrice: wsOmniQuote.discountedPrice
+    });
+    if (!omniSanity.ok) {
+      return { ok: false, status: 502, code: omniSanity.code, error: omniSanity.message };
+    }
+    speechCostUsd = wsOmniQuote.discountedPrice;
+    listTotalUsd = Number((wsOmniQuote.price + (wsVideoQuote.price / PROBE_AUDIO_SECONDS) * durEstimate.maxEstimatedSeconds).toFixed(6));
+    discountRate = wsOmniQuote.discountRate;
+  }
+
+  const aggQuote = calculateModeBAggregateCustomerQuote({
+    modelId: INFINITETALK_FAST_MODEL_ID,
+    speechCostUsd,
+    estimatedVideoCostUsd,
+    maxVideoCostUsd
+  });
+  if (aggQuote.status === 'FX_EXPIRED') {
+    return {
+      ok: false,
+      status: 503,
+      code: aggQuote.errorCode || 'FX_RATE_EXPIRED',
+      error: aggQuote.reason || 'Live USD/INR FX rate expired or unavailable.'
+    };
+  }
+  if (aggQuote.status === 'INVALID_QUOTE') {
+    return {
+      ok: false,
+      status: 502,
+      code: aggQuote.errorCode || 'MODE_B_INVALID_QUOTE',
+      error: aggQuote.reason || 'Mode B pricing failed validation.'
+    };
+  }
+
+  const scriptSha256 = crypto
+    .createHash('sha256')
+    .update(`${params.input.voiceMode}:${params.input.voiceLanguage}:${params.input.presetVoiceId}:${params.input.spokenScript}`)
+    .digest('hex');
+  const consentRefFileId = voiceSampleFileId || `script_${scriptSha256.slice(0, 12)}`;
+  const consentResult = await prodDb.recordOrReuseAudioRightsConsent({
+    userId: params.userId,
+    jobSessionId: params.jobSessionId,
+    audioFileId: consentRefFileId,
+    audioSha256: scriptSha256,
+    policyVersion: AVATAR_AUDIO_RIGHTS_POLICY_VERSION,
+    disclosureText: AVATAR_AUDIO_RIGHTS_DISCLOSURE
+  });
+
+  const nowMs = Date.now();
+  const quoteId = `avqb_${nowMs}_${crypto.randomBytes(5).toString('hex')}`;
+  const quoteResponse: AiAvatarQuoteResponse = {
+    quoteId,
+    mode: 'speak_script',
+    modelId: INFINITETALK_FAST_MODEL_ID,
+    profileId: params.profile.id,
+    jobSessionId: params.jobSessionId,
+    audioFileId: consentRefFileId,
+    audioSha256: scriptSha256,
+    audioRightsAuditRef: consentResult.record.auditRef,
+    voiceMode: params.input.voiceMode,
+    voiceLanguage: params.input.voiceLanguage,
+    ...(params.input.voiceMode === 'preset_ai'
+      ? {
+          presetVoiceId: params.input.presetVoiceId,
+          presetVoiceLabel: params.input.presetVoiceLabel
+        }
+      : {}),
+    speechModelId,
+    estimatedSeconds: durEstimate.estimatedSeconds,
+    maxEstimatedSeconds: durEstimate.maxEstimatedSeconds,
+    speechCredits: aggQuote.speechCredits,
+    estimatedVideoCredits: aggQuote.estimatedVideoCredits,
+    maxVideoCredits: aggQuote.maxVideoCredits,
+    estimatedCredits: aggQuote.estimatedCredits,
+    ...(voiceConsentAuditRef ? { voiceConsentAuditRef } : {}),
+    providerDiscountedPriceUsd: aggQuote.totalMaxUsd,
+    providerListPriceUsd: listTotalUsd,
+    providerDiscountRate: discountRate,
+    currency: 'USD',
+    usdToInrRate: aggQuote.usdToInrRate!,
+    fxSource: aggQuote.fxSource || 'LIVE_FX',
+    fxFetchedAt: aggQuote.fxFetchedAt || new Date(nowMs).toISOString(),
+    markupPercent: aggQuote.markupPercent,
+    estimatedInrCost: aggQuote.estimatedInrCost,
+    creditsRequired: aggQuote.creditsRequired,
+    quotedAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
+  };
+
+  pruneExpiredAvatarQuoteCache();
+  avatarQuoteMemoryCache.set(quoteId, {
+    quote: quoteResponse,
+    mode: 'speak_script',
+    userId: params.userId,
+    profileId: params.profile.id,
+    photoFileId: params.profile.photoFileId!,
+    photoMediaVersion: params.profile.photoMediaVersion || 1,
+    audioFileId: consentRefFileId,
+    audioSha256: scriptSha256,
+    waveSpeedImageUrl: photoUpload.downloadUrl,
+    waveSpeedAudioUrl: '',
+    ...(voiceRefUpload && voiceRefUpload.ok ? { waveSpeedVoiceRefUrl: voiceRefUpload.downloadUrl } : {}),
+    voiceMode: params.input.voiceMode,
+    voiceLanguage: params.input.voiceLanguage,
+    presetVoiceId: params.input.presetVoiceId,
+    spokenScript: params.input.spokenScript,
+    voiceSpeed: params.input.voiceSpeed,
+    voiceMediaVersion: params.profile.voiceMediaVersion,
+    speechModelId,
+    speechCostUsd,
+    perSecondVideoUsd,
+    visualDirection: params.input.visualDirection,
+    seed: params.input.seed,
+    expiresAtMs: nowMs + AVATAR_QUOTE_CACHE_TTL_MS
+  });
+
+  return {
+    ok: true,
+    quote: quoteResponse,
+    waveSpeedImageUrl: photoUpload.downloadUrl,
+    ...(voiceRefUpload && voiceRefUpload.ok ? { waveSpeedVoiceRefUrl: voiceRefUpload.downloadUrl } : {}),
+    speechModelId,
+    speechCostUsd,
+    perSecondVideoUsd,
+    ...(voiceConsentAuditRef ? { voiceConsentAuditRef } : {}),
+    audioRightsRecord: consentResult.record
+  };
+}
+
+// POST /api/ai-avatar/quote — Mode A & Mode B Preview Price + Rights Audit
 app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const {
@@ -4994,14 +5564,7 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
     seed
   } = req.body || {};
 
-  if (mode === 'speak_script' || (typeof model === 'string' && model.includes('omnivoice'))) {
-    return res.status(501).json({
-      error: 'Speak My Script (Mode B) is not ready yet. Please use Lip-Sync with My Audio.',
-      code: 'MODE_B_NOT_READY',
-      zeroCreditsDeducted: true,
-      waveSpeedCallsMade: 0
-    });
-  }
+  const isModeB = mode === 'speak_script' || (typeof model === 'string' && model.includes('omnivoice'));
 
   const gate = getAiAvatarGateState();
   if (!gate.enabled) {
@@ -5018,6 +5581,70 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
       code: 'AI_AVATAR_NOT_CONFIGURED',
       zeroCreditsDeducted: true,
       waveSpeedCallsMade: 0
+    });
+  }
+
+  if (isModeB) {
+    const parsedB = validateModeBRequestInput(req.body || {});
+    if (!parsedB.ok) {
+      return res.status(parsedB.status).json({
+        error: parsedB.error,
+        code: parsedB.code,
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+    if (parsedB.data.voiceMode === 'preset_ai' && !gate.modeBPresetReady) {
+      return res.status(503).json({
+        error: 'AI Preset Voice (Gemini TTS) is not configured on the server yet.',
+        code: 'GEMINI_TTS_NOT_CONFIGURED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+    if (parsedB.data.voiceMode === 'my_voice' && !gate.modeBMyVoiceReady) {
+      return res.status(503).json({
+        error: 'My Voice (OmniVoice) is not ready on the server yet.',
+        code: 'AI_AVATAR_NOT_CONFIGURED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+
+    const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
+    if (!profileCheck.ok) {
+      return res.status(profileCheck.status).json({
+        error: profileCheck.error,
+        code: profileCheck.code,
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+
+    const resolvedJobSessionId =
+      typeof jobSessionId === 'string' && jobSessionId.trim()
+        ? jobSessionId.trim().slice(0, 80)
+        : `job_${crypto.randomBytes(8).toString('hex')}`;
+
+    const modeBOutcome = await executeModeBQuoteWithProviders({
+      userId: user.id,
+      profile: profileCheck.profile,
+      jobSessionId: resolvedJobSessionId,
+      input: parsedB.data
+    });
+
+    if (!modeBOutcome.ok) {
+      return res.status(modeBOutcome.status).json({
+        error: modeBOutcome.error,
+        code: modeBOutcome.code,
+        zeroCreditsDeducted: true
+      });
+    }
+
+    return res.json({
+      success: true,
+      quote: modeBOutcome.quote,
+      audioRightsConsent: modeBOutcome.audioRightsRecord
     });
   }
 
@@ -5063,7 +5690,7 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
   });
 });
 
-// POST /api/ai-avatar/generate — Mode A Lip-Sync Video Generation (Live Quote Revalidation + Atomic Credits + Creations Persistence)
+// POST /api/ai-avatar/generate — Mode A & Mode B Video Generation (Live Quote Revalidation + Atomic Credits + Creations Persistence)
 app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const {
@@ -5082,14 +5709,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     idempotencyKey: rawIdemKey
   } = req.body || {};
 
-  if (mode === 'speak_script' || (typeof model === 'string' && model.includes('omnivoice'))) {
-    return res.status(501).json({
-      error: 'Speak My Script (Mode B) is not ready yet. Please use Lip-Sync with My Audio.',
-      code: 'MODE_B_NOT_READY',
-      zeroCreditsDeducted: true,
-      waveSpeedCallsMade: 0
-    });
-  }
+  const isModeB = mode === 'speak_script' || (typeof model === 'string' && model.includes('omnivoice'));
 
   const gate = getAiAvatarGateState();
   if (!gate.enabled) {
@@ -5107,6 +5727,36 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       zeroCreditsDeducted: true,
       waveSpeedCallsMade: 0
     });
+  }
+
+  let parsedModeB: ParsedModeBInput | null = null;
+  if (isModeB) {
+    const parsedB = validateModeBRequestInput(req.body || {});
+    if (!parsedB.ok) {
+      return res.status(parsedB.status).json({
+        error: parsedB.error,
+        code: parsedB.code,
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+    if (parsedB.data.voiceMode === 'preset_ai' && !gate.modeBPresetReady) {
+      return res.status(503).json({
+        error: 'AI Preset Voice (Gemini TTS) is not configured on the server yet.',
+        code: 'GEMINI_TTS_NOT_CONFIGURED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+    if (parsedB.data.voiceMode === 'my_voice' && !gate.modeBMyVoiceReady) {
+      return res.status(503).json({
+        error: 'My Voice (OmniVoice) is not ready on the server yet.',
+        code: 'AI_AVATAR_NOT_CONFIGURED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
+    parsedModeB = parsedB.data;
   }
 
   const idempotencyKey = typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim().slice(0, 128) : undefined;
@@ -5392,147 +6042,284 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
 
     let authoritativeQuote: AiAvatarQuoteResponse;
     let waveSpeedImageUrl: string;
-    let waveSpeedAudioUrl: string;
+    let waveSpeedAudioUrl = '';
+    let waveSpeedVoiceRefUrl = '';
+    let modeBSpeechModelId = '';
+    let modeBSpeechCostUsd = 0;
+    let modeBVoiceConsentAuditRef: string | undefined;
     let audioRightsRecord: NonNullable<Generation['audioRightsConsent']>;
 
-    const canReuseCachedUploads =
-      Boolean(cachedQuote) &&
-      cachedQuote!.userId === user.id &&
-      cachedQuote!.profileId === profile.id &&
-      cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
-      cachedQuote!.photoFileId === profile.photoFileId &&
-      (!audioFileId || cachedQuote!.audioFileId === extractMediaFileIdFromRef(String(audioFileId))) &&
-      !audioBase64;
+    if (isModeB && parsedModeB) {
+      const canReuseModeBCache =
+        Boolean(cachedQuote) &&
+        cachedQuote!.mode === 'speak_script' &&
+        cachedQuote!.userId === user.id &&
+        cachedQuote!.profileId === profile.id &&
+        cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
+        cachedQuote!.photoFileId === profile.photoFileId &&
+        cachedQuote!.voiceMode === parsedModeB.voiceMode &&
+        cachedQuote!.voiceLanguage === parsedModeB.voiceLanguage &&
+        cachedQuote!.spokenScript === parsedModeB.spokenScript &&
+        cachedQuote!.voiceSpeed === parsedModeB.voiceSpeed &&
+        (parsedModeB.voiceMode === 'preset_ai'
+          ? cachedQuote!.presetVoiceId === parsedModeB.presetVoiceId
+          : cachedQuote!.voiceMediaVersion === profile.voiceMediaVersion && Boolean(cachedQuote!.waveSpeedVoiceRefUrl));
 
-    if (canReuseCachedUploads && cachedQuote) {
-      const existingAudioConsent = await prodDb.getAudioRightsConsentAuthoritative({
-        userId: user.id,
-        jobSessionId: cachedQuote.quote.jobSessionId,
-        audioFileId: cachedQuote.audioFileId
-      });
-      const resolvedConsent =
-        existingAudioConsent ||
-        (audioRightsAcknowledged === true
-          ? (
-              await prodDb.recordOrReuseAudioRightsConsent({
-                userId: user.id,
-                jobSessionId: cachedQuote.quote.jobSessionId,
-                audioFileId: cachedQuote.audioFileId,
-                audioSha256: cachedQuote.audioSha256,
-                policyVersion: AVATAR_AUDIO_RIGHTS_POLICY_VERSION,
-                disclosureText: AVATAR_AUDIO_RIGHTS_DISCLOSURE
-              })
-            ).record
-          : null);
-
-      if (!resolvedConsent || !resolvedConsent.accepted || resolvedConsent.audioSha256 !== cachedQuote.audioSha256) {
-        const errMsg = 'Audio rights confirmation is required before submitting this job.';
-        await releasePreSubmitLockIfNeeded(400, 'AUDIO_RIGHTS_CONFIRMATION_REQUIRED', errMsg);
-        return res.status(400).json({
-          error: errMsg,
-          code: 'AUDIO_RIGHTS_CONFIRMATION_REQUIRED',
-          zeroCreditsDeducted: true
+      if (canReuseModeBCache && cachedQuote) {
+        if (parsedModeB.voiceMode === 'my_voice') {
+          const vCheck = validateProfileVoiceForModeB(profile);
+          if (!vCheck.ok) {
+            await releasePreSubmitLockIfNeeded(vCheck.status, vCheck.code, vCheck.error);
+            return res.status(vCheck.status).json({ error: vCheck.error, code: vCheck.code, zeroCreditsDeducted: true });
+          }
+          modeBVoiceConsentAuditRef = vCheck.voiceConsentAuditRef;
+        }
+        if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
+          try {
+            await refreshLiveUsdInrRate();
+          } catch {}
+        }
+        const durEst = estimateModeBSpeechAndMaxVideoSeconds({
+          spokenScript: parsedModeB.spokenScript,
+          speed: parsedModeB.voiceSpeed
         });
-      }
-
-      if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
-        try {
-          await refreshLiveUsdInrRate();
-        } catch {}
-      }
-
-      const wsDeps = getWaveSpeedRuntimeDeps();
-      const reQuote = await aiRouter.quoteWaveSpeedAvatar(
-        {
+        const perSec = cachedQuote.perSecondVideoUsd || 0.015;
+        let speechUsd = cachedQuote.speechCostUsd ?? estimateGeminiTtsCostUsd({ spokenScript: parsedModeB.spokenScript, estimatedSeconds: durEst.estimatedSeconds });
+        if (parsedModeB.voiceMode === 'my_voice' && cachedQuote.waveSpeedVoiceRefUrl) {
+          const reOmni = await aiRouter.quoteWaveSpeedOmniVoice(
+            { text: parsedModeB.spokenScript, referenceAudioUrl: cachedQuote.waveSpeedVoiceRefUrl, speed: parsedModeB.voiceSpeed },
+            getWaveSpeedRuntimeDeps()
+          );
+          if (!reOmni.ok) {
+            const pCode = 'providerCode' in reOmni ? reOmni.providerCode : undefined;
+            const errStatus = pCode && pCode >= 4000 ? 400 : 502;
+            const errCode = pCode ? `WAVESPEED_QUOTE_${pCode}` : reOmni.code;
+            const errMsg = reOmni.message || 'OmniVoice pricing revalidation failed before submission.';
+            await releasePreSubmitLockIfNeeded(errStatus, errCode, errMsg);
+            return res.status(errStatus).json({ error: errMsg, code: errCode, zeroCreditsDeducted: true });
+          }
+          const sanity = assessAvatarQuoteSanity({ price: reOmni.price, discountedPrice: reOmni.discountedPrice });
+          if (!sanity.ok) {
+            await releasePreSubmitLockIfNeeded(502, sanity.code, sanity.message);
+            return res.status(502).json({ error: sanity.message, code: sanity.code, zeroCreditsDeducted: true });
+          }
+          speechUsd = reOmni.discountedPrice;
+        }
+        const reAgg = calculateModeBAggregateCustomerQuote({
           modelId: INFINITETALK_FAST_MODEL_ID,
-          imageUrl: cachedQuote.waveSpeedImageUrl,
-          audioUrl: cachedQuote.waveSpeedAudioUrl,
-          prompt: cleanVisualDirection ?? cachedQuote.visualDirection,
-          seed: parsedSeed ?? cachedQuote.seed
-        },
-        wsDeps
-      );
-      if (!reQuote.ok) {
-        const providerCode = 'providerCode' in reQuote ? reQuote.providerCode : undefined;
-        const errStatus = providerCode && providerCode >= 4000 ? 400 : 502;
-        const errCode = providerCode ? `WAVESPEED_QUOTE_${providerCode}` : reQuote.code;
-        const errMsg = reQuote.message || 'Live pricing revalidation failed before submission.';
-        await releasePreSubmitLockIfNeeded(errStatus, errCode, errMsg);
-        return res.status(errStatus).json({
-          error: errMsg,
-          code: errCode,
-          zeroCreditsDeducted: true
+          speechCostUsd: speechUsd,
+          estimatedVideoCostUsd: Number((perSec * Math.max(3, durEst.estimatedSeconds)).toFixed(6)),
+          maxVideoCostUsd: Number((perSec * Math.max(3, durEst.maxEstimatedSeconds)).toFixed(6))
         });
-      }
-      const reQuoteSanity = assessAvatarQuoteSanity({ price: reQuote.price, discountedPrice: reQuote.discountedPrice });
-      if (!reQuoteSanity.ok) {
-        await releasePreSubmitLockIfNeeded(502, reQuoteSanity.code, reQuoteSanity.message);
-        return res.status(502).json({
-          error: reQuoteSanity.message,
-          code: reQuoteSanity.code,
-          zeroCreditsDeducted: true
+        if (reAgg.status !== 'QUOTED') {
+          const errStatus = reAgg.status === 'FX_EXPIRED' ? 503 : 502;
+          const errCode = reAgg.errorCode || reAgg.status;
+          const errMsg = reAgg.reason || 'Live FX or quote validation failed.';
+          await releasePreSubmitLockIfNeeded(errStatus, errCode, errMsg);
+          return res.status(errStatus).json({ error: errMsg, code: errCode, zeroCreditsDeducted: true });
+        }
+        const existingConsent = await prodDb.getAudioRightsConsentAuthoritative({
+          userId: user.id,
+          jobSessionId: cachedQuote.quote.jobSessionId,
+          audioFileId: cachedQuote.audioFileId
         });
-      }
-      const custReQuote = calculateWaveSpeedAvatarCustomerQuote({
-        modelId: reQuote.modelId || INFINITETALK_FAST_MODEL_ID,
-        discountedPriceUsd: reQuote.discountedPrice,
-        listPriceUsd: reQuote.price,
-        currency: reQuote.currency
-      });
-      if (custReQuote.status !== 'QUOTED') {
-        const errStatus = custReQuote.status === 'FX_EXPIRED' ? 503 : 502;
-        const errCode = custReQuote.errorCode || custReQuote.status;
-        const errMsg = custReQuote.reason || 'Live pricing revalidation failed.';
-        await releasePreSubmitLockIfNeeded(errStatus, errCode, errMsg);
-        return res.status(errStatus).json({
-          error: errMsg,
-          code: errCode,
-          zeroCreditsDeducted: true
+        audioRightsRecord =
+          existingConsent ||
+          (
+            await prodDb.recordOrReuseAudioRightsConsent({
+              userId: user.id,
+              jobSessionId: cachedQuote.quote.jobSessionId,
+              audioFileId: cachedQuote.audioFileId,
+              audioSha256: cachedQuote.audioSha256,
+              policyVersion: AVATAR_AUDIO_RIGHTS_POLICY_VERSION,
+              disclosureText: AVATAR_AUDIO_RIGHTS_DISCLOSURE
+            })
+          ).record;
+        const nowMs = Date.now();
+        authoritativeQuote = {
+          ...cachedQuote.quote,
+          speechCredits: reAgg.speechCredits,
+          estimatedVideoCredits: reAgg.estimatedVideoCredits,
+          maxVideoCredits: reAgg.maxVideoCredits,
+          estimatedCredits: reAgg.estimatedCredits,
+          providerDiscountedPriceUsd: reAgg.totalMaxUsd,
+          usdToInrRate: reAgg.usdToInrRate!,
+          fxSource: reAgg.fxSource || 'LIVE_FX',
+          fxFetchedAt: reAgg.fxFetchedAt || new Date(nowMs).toISOString(),
+          markupPercent: reAgg.markupPercent,
+          estimatedInrCost: reAgg.estimatedInrCost,
+          creditsRequired: reAgg.creditsRequired,
+          quotedAt: new Date(nowMs).toISOString(),
+          expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
+        };
+        waveSpeedImageUrl = cachedQuote.waveSpeedImageUrl;
+        waveSpeedVoiceRefUrl = cachedQuote.waveSpeedVoiceRefUrl || '';
+        modeBSpeechModelId = cachedQuote.speechModelId || (parsedModeB.voiceMode === 'my_voice' ? OMNIVOICE_VOICE_CLONE_MODEL_ID : 'gemini-3.8-flash-lite-tts');
+        modeBSpeechCostUsd = speechUsd;
+      } else {
+        const freshB = await executeModeBQuoteWithProviders({
+          userId: user.id,
+          profile,
+          jobSessionId: resolvedJobSessionId,
+          input: parsedModeB
         });
+        if (!freshB.ok) {
+          await releasePreSubmitLockIfNeeded(freshB.status, freshB.code, freshB.error);
+          return res.status(freshB.status).json({
+            error: freshB.error,
+            code: freshB.code,
+            zeroCreditsDeducted: true
+          });
+        }
+        authoritativeQuote = freshB.quote;
+        waveSpeedImageUrl = freshB.waveSpeedImageUrl;
+        waveSpeedVoiceRefUrl = freshB.waveSpeedVoiceRefUrl || '';
+        modeBSpeechModelId = freshB.speechModelId;
+        modeBSpeechCostUsd = freshB.speechCostUsd;
+        modeBVoiceConsentAuditRef = freshB.voiceConsentAuditRef;
+        audioRightsRecord = freshB.audioRightsRecord;
       }
-
-      const nowMs = Date.now();
-      authoritativeQuote = {
-        ...cachedQuote.quote,
-        providerDiscountedPriceUsd: custReQuote.discountedPriceUsd!,
-        providerListPriceUsd: custReQuote.listPriceUsd ?? custReQuote.discountedPriceUsd!,
-        providerDiscountRate: reQuote.discountRate,
-        usdToInrRate: custReQuote.usdToInrRate!,
-        fxSource: custReQuote.fxSource || 'LIVE_FX',
-        fxFetchedAt: custReQuote.fxFetchedAt || new Date(nowMs).toISOString(),
-        markupPercent: custReQuote.markupPercent,
-        estimatedInrCost: custReQuote.estimatedInrCost,
-        creditsRequired: custReQuote.creditsRequired,
-        quotedAt: new Date(nowMs).toISOString(),
-        expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
-      };
-      waveSpeedImageUrl = cachedQuote.waveSpeedImageUrl;
-      waveSpeedAudioUrl = cachedQuote.waveSpeedAudioUrl;
-      audioRightsRecord = resolvedConsent;
     } else {
-      const freshOutcome = await executeModeAQuoteWithWaveSpeed({
-        userId: user.id,
-        profile,
-        jobSessionId: resolvedJobSessionId,
-        audioBase64,
-        audioFileName,
-        audioFileId,
-        audioRightsAcknowledged: audioRightsAcknowledged === true,
-        visualDirection: cleanVisualDirection,
-        seed: parsedSeed
-      });
-      if (!freshOutcome.ok) {
-        await releasePreSubmitLockIfNeeded(freshOutcome.status, freshOutcome.code, freshOutcome.error);
-        return res.status(freshOutcome.status).json({
-          error: freshOutcome.error,
-          code: freshOutcome.code,
-          zeroCreditsDeducted: true
+      const canReuseCachedUploads =
+        Boolean(cachedQuote) &&
+        cachedQuote!.mode === 'lip_sync' &&
+        cachedQuote!.userId === user.id &&
+        cachedQuote!.profileId === profile.id &&
+        cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
+        cachedQuote!.photoFileId === profile.photoFileId &&
+        (!audioFileId || cachedQuote!.audioFileId === extractMediaFileIdFromRef(String(audioFileId))) &&
+        !audioBase64;
+
+      if (canReuseCachedUploads && cachedQuote) {
+        const existingAudioConsent = await prodDb.getAudioRightsConsentAuthoritative({
+          userId: user.id,
+          jobSessionId: cachedQuote.quote.jobSessionId,
+          audioFileId: cachedQuote.audioFileId
         });
+        const resolvedConsent =
+          existingAudioConsent ||
+          (audioRightsAcknowledged === true
+            ? (
+                await prodDb.recordOrReuseAudioRightsConsent({
+                  userId: user.id,
+                  jobSessionId: cachedQuote.quote.jobSessionId,
+                  audioFileId: cachedQuote.audioFileId,
+                  audioSha256: cachedQuote.audioSha256,
+                  policyVersion: AVATAR_AUDIO_RIGHTS_POLICY_VERSION,
+                  disclosureText: AVATAR_AUDIO_RIGHTS_DISCLOSURE
+                })
+              ).record
+            : null);
+
+        if (!resolvedConsent || !resolvedConsent.accepted || resolvedConsent.audioSha256 !== cachedQuote.audioSha256) {
+          const errMsg = 'Audio rights confirmation is required before submitting this job.';
+          await releasePreSubmitLockIfNeeded(400, 'AUDIO_RIGHTS_CONFIRMATION_REQUIRED', errMsg);
+          return res.status(400).json({
+            error: errMsg,
+            code: 'AUDIO_RIGHTS_CONFIRMATION_REQUIRED',
+            zeroCreditsDeducted: true
+          });
+        }
+
+        if (!getLiveFxStatus().isFresh && !isIsolatedTestEnv) {
+          try {
+            await refreshLiveUsdInrRate();
+          } catch {}
+        }
+
+        const wsDeps = getWaveSpeedRuntimeDeps();
+        const reQuote = await aiRouter.quoteWaveSpeedAvatar(
+          {
+            modelId: INFINITETALK_FAST_MODEL_ID,
+            imageUrl: cachedQuote.waveSpeedImageUrl,
+            audioUrl: cachedQuote.waveSpeedAudioUrl,
+            prompt: cleanVisualDirection ?? cachedQuote.visualDirection,
+            seed: parsedSeed ?? cachedQuote.seed
+          },
+          wsDeps
+        );
+        if (!reQuote.ok) {
+          const providerCode = 'providerCode' in reQuote ? reQuote.providerCode : undefined;
+          const errStatus = providerCode && providerCode >= 4000 ? 400 : 502;
+          const errCode = providerCode ? `WAVESPEED_QUOTE_${providerCode}` : reQuote.code;
+          const errMsg = reQuote.message || 'Live pricing revalidation failed before submission.';
+          await releasePreSubmitLockIfNeeded(errStatus, errCode, errMsg);
+          return res.status(errStatus).json({
+            error: errMsg,
+            code: errCode,
+            zeroCreditsDeducted: true
+          });
+        }
+        const reQuoteSanity = assessAvatarQuoteSanity({ price: reQuote.price, discountedPrice: reQuote.discountedPrice });
+        if (!reQuoteSanity.ok) {
+          await releasePreSubmitLockIfNeeded(502, reQuoteSanity.code, reQuoteSanity.message);
+          return res.status(502).json({
+            error: reQuoteSanity.message,
+            code: reQuoteSanity.code,
+            zeroCreditsDeducted: true
+          });
+        }
+        const custReQuote = calculateWaveSpeedAvatarCustomerQuote({
+          modelId: reQuote.modelId || INFINITETALK_FAST_MODEL_ID,
+          discountedPriceUsd: reQuote.discountedPrice,
+          listPriceUsd: reQuote.price,
+          currency: reQuote.currency
+        });
+        if (custReQuote.status !== 'QUOTED') {
+          const errStatus = custReQuote.status === 'FX_EXPIRED' ? 503 : 502;
+          const errCode = custReQuote.errorCode || custReQuote.status;
+          const errMsg = custReQuote.reason || 'Live pricing revalidation failed.';
+          await releasePreSubmitLockIfNeeded(errStatus, errCode, errMsg);
+          return res.status(errStatus).json({
+            error: errMsg,
+            code: errCode,
+            zeroCreditsDeducted: true
+          });
+        }
+
+        const nowMs = Date.now();
+        authoritativeQuote = {
+          ...cachedQuote.quote,
+          providerDiscountedPriceUsd: custReQuote.discountedPriceUsd!,
+          providerListPriceUsd: custReQuote.listPriceUsd ?? custReQuote.discountedPriceUsd!,
+          providerDiscountRate: reQuote.discountRate,
+          usdToInrRate: custReQuote.usdToInrRate!,
+          fxSource: custReQuote.fxSource || 'LIVE_FX',
+          fxFetchedAt: custReQuote.fxFetchedAt || new Date(nowMs).toISOString(),
+          markupPercent: custReQuote.markupPercent,
+          estimatedInrCost: custReQuote.estimatedInrCost,
+          creditsRequired: custReQuote.creditsRequired,
+          quotedAt: new Date(nowMs).toISOString(),
+          expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
+        };
+        waveSpeedImageUrl = cachedQuote.waveSpeedImageUrl;
+        waveSpeedAudioUrl = cachedQuote.waveSpeedAudioUrl;
+        audioRightsRecord = resolvedConsent;
+      } else {
+        const freshOutcome = await executeModeAQuoteWithWaveSpeed({
+          userId: user.id,
+          profile,
+          jobSessionId: resolvedJobSessionId,
+          audioBase64,
+          audioFileName,
+          audioFileId,
+          audioRightsAcknowledged: audioRightsAcknowledged === true,
+          visualDirection: cleanVisualDirection,
+          seed: parsedSeed
+        });
+        if (!freshOutcome.ok) {
+          await releasePreSubmitLockIfNeeded(freshOutcome.status, freshOutcome.code, freshOutcome.error);
+          return res.status(freshOutcome.status).json({
+            error: freshOutcome.error,
+            code: freshOutcome.code,
+            zeroCreditsDeducted: true
+          });
+        }
+        authoritativeQuote = freshOutcome.quote;
+        waveSpeedImageUrl = freshOutcome.waveSpeedImageUrl;
+        waveSpeedAudioUrl = freshOutcome.waveSpeedAudioUrl;
+        audioRightsRecord = freshOutcome.audioRightsRecord;
       }
-      authoritativeQuote = freshOutcome.quote;
-      waveSpeedImageUrl = freshOutcome.waveSpeedImageUrl;
-      waveSpeedAudioUrl = freshOutcome.waveSpeedAudioUrl;
-      audioRightsRecord = freshOutcome.audioRightsRecord;
     }
 
     // Repricing protection: fail cleanly with HTTP 409 if credits increased beyond customer-confirmed cost
@@ -5686,7 +6473,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           reserved = await prodDb.reserveCredits(
             user.id,
             requiredCredits,
-            `AI Avatar Lip-Sync (${profile.name})`,
+            isModeB ? `AI Avatar Speak Script (${profile.name})` : `AI Avatar Lip-Sync (${profile.name})`,
             genId,
             { deterministicTxId: true }
           );
@@ -5754,24 +6541,46 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     const genRecord: Generation & { idempotencyKey?: string } = {
       id: genId,
       userId: user.id,
-      templateId: 'ai_avatar_lip_sync',
-      templateTitle: `${profile.name} · Lip-Sync`,
+      templateId: isModeB ? 'ai_avatar_speak_script' : 'ai_avatar_lip_sync',
+      templateTitle: isModeB ? `${profile.name} · Speak My Script` : `${profile.name} · Lip-Sync`,
       templateType: 'video',
       aspectRatio: '9:16',
       status: 'processing',
       refundStatus: 'none',
       submissionState: 'DISPATCHING',
       inputMediaUrl: `/api/media/${profile.photoFileId}`,
-      inputMediaFileIds: [profile.photoFileId!, authoritativeQuote.audioFileId],
+      inputMediaFileIds:
+        isModeB || !authoritativeQuote.audioFileId
+          ? [profile.photoFileId!]
+          : [profile.photoFileId!, authoritativeQuote.audioFileId],
       creditCost: requiredCredits,
+      reservedCredits: requiredCredits,
       chargeStatus: requiredCredits > 0 ? 'reserved' : 'admin_free',
       engine: 'AI_GENERATION',
       model: INFINITETALK_FAST_MODEL_ID,
-      workflow: 'AVATAR_LIP_SYNC',
-      avatarMode: 'lip_sync',
+      workflow: isModeB ? 'AVATAR_SPEAK_SCRIPT' : 'AVATAR_LIP_SYNC',
+      avatarMode: isModeB ? 'speak_script' : 'lip_sync',
       avatarProfileId: profile.id,
       avatarName: profile.name,
-      audioFileId: authoritativeQuote.audioFileId,
+      ...(authoritativeQuote.audioFileId ? { audioFileId: authoritativeQuote.audioFileId } : {}),
+      ...(isModeB && parsedModeB
+        ? {
+            voiceMode: parsedModeB.voiceMode,
+            voiceLanguage: parsedModeB.voiceLanguage,
+            ...(parsedModeB.voiceMode === 'preset_ai'
+              ? {
+                  presetVoiceId: parsedModeB.presetVoiceId,
+                  presetVoiceLabel: parsedModeB.presetVoiceLabel
+                }
+              : {}),
+            spokenScript: parsedModeB.spokenScript,
+            ...(parsedModeB.visualDirection ? { visualDirection: parsedModeB.visualDirection } : {}),
+            voiceSpeed: parsedModeB.voiceSpeed,
+            speechModelId: modeBSpeechModelId,
+            speechStatus: 'not_needed' as const,
+            speechProviderCostUsd: modeBSpeechCostUsd
+          }
+        : {}),
       likenessConsent: {
         accepted: true,
         acceptedAt: validatedProfileConsent.acceptedAt,
@@ -5788,7 +6597,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         ...(profile.voiceConsent?.status === 'active'
           ? {
               voiceMediaVersion: profile.voiceMediaVersion,
-              voiceConsentAuditRef: profile.voiceConsent.auditRef
+              voiceConsentAuditRef: modeBVoiceConsentAuditRef || profile.voiceConsent.auditRef
             }
           : {})
       },
@@ -5848,7 +6657,6 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     const auth = await prodDb.authorizeAvatarDispatch(fence, instanceId);
     stopHeartbeat();
     if (!auth.authorized || auth.dispatchEpoch === undefined || !auth.dispatchDeadlineAt) {
-      // Fenced out, lease expired, or the sweeper already won REFUND_INTENT. This process does NOT refund and does NOT send.
       return await respondFencedOut();
     }
     dispatchStarted = true;
@@ -5873,7 +6681,340 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       return own.ok;
     };
 
-    // Single Non-Retried WaveSpeed Submit POST
+    const supersededResponse = async () => {
+      const g = await prodDb.getGenerationAuthoritative(genId);
+      return res.status(409).json({
+        error: 'This request was superseded before the provider result was recorded.',
+        code: 'AVATAR_ATTEMPT_SUPERSEDED',
+        generation: g,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    };
+
+    // ---- Mode B Path B2: My Voice -> Stage 1 OmniVoice Clone (async; Stage 2 InfiniteTalk triggers on completion) ----
+    if (isModeB && parsedModeB && parsedModeB.voiceMode === 'my_voice') {
+      const omniRes = await aiRouter.submitWaveSpeedOmniVoice(
+        {
+          text: parsedModeB.spokenScript,
+          referenceAudioUrl: waveSpeedVoiceRefUrl,
+          speed: parsedModeB.voiceSpeed
+        },
+        getWaveSpeedRuntimeDeps({ preSendGuard })
+      );
+      await avatarFaultPoint('after_post_before_record');
+
+      if (omniRes.status === 'SUBMITTED') {
+        const rec = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'SUBMITTED',
+          genPatch: {
+            speechStatus: 'submitted',
+            speechProviderRequestId: omniRes.predictionId,
+            speechProviderStatusUrl: omniRes.resultUrl,
+            speechProviderCostUsd: modeBSpeechCostUsd,
+            providerStatus: 'speech_processing',
+            providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/omnivoice/voice-clone',
+            providerSubmittedAt: nowIso,
+            submissionState: 'SUBMITTED'
+          }
+        });
+        if (!rec.accepted) {
+          if (rec.orphan) {
+            await quarantineLateProviderResult({ genId, predictionId: omniRes.predictionId, source: 'late_omnivoice_dispatch' });
+          }
+          return await supersededResponse();
+        }
+        const updatedGen = (await prodDb.getGenerationAuthoritative(genId)) || boundGen || genRecord;
+        return res.json({
+          success: true,
+          generation: updatedGen,
+          stage: mapGenerationToAvatarStage(updatedGen),
+          quote: authoritativeQuote,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      if (omniRes.status === 'SUBMISSION_UNKNOWN') {
+        const rec = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'SUBMISSION_UNKNOWN',
+          genPatch: {
+            status: 'submission_unknown',
+            submissionState: 'SUBMISSION_UNKNOWN',
+            providerStatus: 'submission_unknown',
+            speechStatus: 'failed',
+            error: omniRes.message
+          }
+        });
+        if (!rec.accepted && rec.orphan) return await supersededResponse();
+        const unknownGen =
+          (await prodDb.getGenerationAuthoritative(genId)) ||
+          ({
+            ...genRecord,
+            status: 'submission_unknown' as const,
+            submissionState: 'SUBMISSION_UNKNOWN' as const,
+            error: omniRes.message
+          } as Generation);
+        return res.status(202).json({
+          success: true,
+          submissionUnknown: true,
+          generation: unknownGen,
+          stage: 'saving_result',
+          message: omniRes.message,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const rejectIntent = await prodDb.recordAvatarDispatchOutcome({
+        lockId: leader.lockId,
+        attempt: leader.attempt,
+        dispatchEpoch,
+        outcome: 'REFUND_INTENT'
+      });
+      if (!rejectIntent.accepted) return await supersededResponse();
+      const refundOutcome = await completeAvatarAttemptRefund({
+        lockId: leader.lockId,
+        reason: `Refund: WaveSpeed OmniVoice rejected (${omniRes.code})`,
+        errorMsg: omniRes.message,
+        providerStatus: 'rejected'
+      });
+      const rejectHttp = omniRes.code === 'INVALID_INPUT' ? 400 : 502;
+      return res.status(rejectHttp).json({
+        error: omniRes.message,
+        code: omniRes.code,
+        refunded: refundOutcome.refunded,
+        refundStatus: refundOutcome.refundStatus,
+        generation: refundOutcome.generation,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    }
+
+    // ---- Mode B Path B1: AI Preset Voice (Gemini TTS unary WAV -> Private R2 -> Live Video Quote -> InfiniteTalk Fast) ----
+    let presetTtsAudioFileId: string | undefined;
+    let presetReconciledCredits: number | undefined;
+    let presetExcessRefundCredits = 0;
+    let presetExactTotalUsd: number | undefined;
+
+    if (isModeB && parsedModeB && parsedModeB.voiceMode === 'preset_ai') {
+      if (!(await preSendGuard())) {
+        return await supersededResponse();
+      }
+      let ttsOut: { audioBuffer: Buffer; mimeType: string; ext: 'wav' | 'mp3'; modelUsed: string };
+      try {
+        ttsOut =
+          isIsolatedTestEnv && testAvatarGeminiTtsOverride
+            ? await testAvatarGeminiTtsOverride({
+                spokenScript: parsedModeB.spokenScript,
+                voiceId: parsedModeB.presetVoiceId,
+                voiceLanguage: parsedModeB.voiceLanguage,
+                modelId: 'gemini-3.8-flash-lite-tts'
+              })
+            : await aiRouter.generateGeminiPresetSpeech({
+                spokenScript: parsedModeB.spokenScript,
+                voiceId: parsedModeB.presetVoiceId,
+                voiceLanguage: parsedModeB.voiceLanguage,
+                modelId: 'gemini-3.8-flash-lite-tts'
+              });
+      } catch (ttsErr: any) {
+        if (isAvatarSimulatedCrash(ttsErr)) throw ttsErr;
+        const ttsMsg = String(ttsErr?.message || 'Gemini TTS audio synthesis failed.');
+        const ttsRefundIntent = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!ttsRefundIntent.accepted) return await supersededResponse();
+        const refundOutcome = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: `Refund: Gemini TTS synthesis failed`,
+          errorMsg: ttsMsg,
+          providerStatus: 'tts_failed'
+        });
+        return res.status(502).json({
+          error: ttsMsg,
+          code: 'GEMINI_TTS_FAILED',
+          refunded: refundOutcome.refunded,
+          refundStatus: refundOutcome.refundStatus,
+          generation: refundOutcome.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const measuredSpeechSeconds = await probeAvatarAudioDurationSeconds(ttsOut.audioBuffer);
+      if (measuredSpeechSeconds !== null && measuredSpeechSeconds > INFINITETALK_FAST_MAX_AUDIO_SECONDS) {
+        const longMsg = `Generated speech audio is ${Math.ceil(measuredSpeechSeconds)}s long (max ${INFINITETALK_FAST_MAX_AUDIO_SECONDS}s). Credits refunded.`;
+        const longIntent = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!longIntent.accepted) return await supersededResponse();
+        const refundOutcome = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: Generated speech exceeded maximum duration limit',
+          errorMsg: longMsg,
+          providerStatus: 'audio_too_long'
+        });
+        return res.status(400).json({
+          error: longMsg,
+          code: 'AVATAR_AUDIO_TOO_LONG',
+          refunded: refundOutcome.refunded,
+          refundStatus: refundOutcome.refundStatus,
+          generation: refundOutcome.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const storedTtsAudio = await mediaStorage.saveMedia(
+        ttsOut.audioBuffer,
+        'avatar_audio',
+        `avatar_tts_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ttsOut.ext}`,
+        user.id,
+        false,
+        { requireR2: shouldRequirePrivateR2ForAvatar() }
+      );
+      presetTtsAudioFileId = storedTtsAudio.fileId;
+
+      const wsDeps = getWaveSpeedRuntimeDeps();
+      const speechUpload = await aiRouter.uploadWaveSpeedAvatarMedia(
+        {
+          bytes: ttsOut.audioBuffer,
+          kind: 'audio',
+          contentType: ttsOut.mimeType,
+          originalFilename: `speech.${ttsOut.ext}`
+        },
+        wsDeps
+      );
+      if (!speechUpload.ok) {
+        const upMsg = speechUpload.message || 'Failed to upload generated speech audio to WaveSpeed.';
+        const upIntent = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!upIntent.accepted) return await supersededResponse();
+        const refundOutcome = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: `Refund: Failed to upload speech audio (${speechUpload.code})`,
+          errorMsg: upMsg,
+          providerStatus: 'upload_failed'
+        });
+        return res.status(502).json({
+          error: upMsg,
+          code: `WAVESPEED_UPLOAD_${speechUpload.code}`,
+          refunded: refundOutcome.refunded,
+          refundStatus: refundOutcome.refundStatus,
+          generation: refundOutcome.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const exactVideoQuote = await aiRouter.quoteWaveSpeedAvatar(
+        {
+          modelId: INFINITETALK_FAST_MODEL_ID,
+          imageUrl: waveSpeedImageUrl,
+          audioUrl: speechUpload.downloadUrl,
+          prompt: parsedModeB.visualDirection,
+          seed: parsedModeB.seed
+        },
+        wsDeps
+      );
+      if (!exactVideoQuote.ok) {
+        const qMsg = exactVideoQuote.message || 'Failed to quote InfiniteTalk Fast for generated speech.';
+        const qIntent = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!qIntent.accepted) return await supersededResponse();
+        const refundOutcome = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: Stage 2 video quote failed after speech generation',
+          errorMsg: qMsg,
+          providerStatus: 'quote_failed'
+        });
+        return res.status(502).json({
+          error: qMsg,
+          code: exactVideoQuote.code,
+          refunded: refundOutcome.refunded,
+          refundStatus: refundOutcome.refundStatus,
+          generation: refundOutcome.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+      const exactSanity = assessAvatarQuoteSanity({
+        price: exactVideoQuote.price,
+        discountedPrice: exactVideoQuote.discountedPrice
+      });
+      if (!exactSanity.ok) {
+        const sIntent = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!sIntent.accepted) return await supersededResponse();
+        const refundOutcome = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: `Refund: ${exactSanity.code}`,
+          errorMsg: exactSanity.message,
+          providerStatus: 'invalid_quote'
+        });
+        return res.status(502).json({
+          error: exactSanity.message,
+          code: exactSanity.code,
+          refunded: refundOutcome.refunded,
+          refundStatus: refundOutcome.refundStatus,
+          generation: refundOutcome.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const exactTotal = calculateExactModeBTotalCredits({
+        speechCostUsd: modeBSpeechCostUsd,
+        videoCostUsd: exactVideoQuote.discountedPrice,
+        fxRateOverride: authoritativeQuote.usdToInrRate
+      });
+      if (exactTotal.credits > requiredCredits) {
+        const overMsg = `Actual speech video cost (${exactTotal.credits} credits) exceeded upfront reserve (${requiredCredits} credits). Full reserve refunded — please regenerate.`;
+        const overIntent = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!overIntent.accepted) return await supersededResponse();
+        const refundOutcome = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: Actual Mode B speech duration exceeded upfront reserve ceiling',
+          errorMsg: overMsg,
+          providerStatus: 'quote_exceeded_reserve'
+        });
+        return res.status(409).json({
+          error: overMsg,
+          code: 'QUOTE_EXCEEDED_RESERVE',
+          refunded: refundOutcome.refunded,
+          refundStatus: refundOutcome.refundStatus,
+          generation: refundOutcome.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      presetReconciledCredits = exactTotal.credits;
+      presetExcessRefundCredits = Math.max(0, requiredCredits - exactTotal.credits);
+      presetExactTotalUsd = exactTotal.totalUsd;
+      waveSpeedAudioUrl = speechUpload.downloadUrl;
+    }
+
+    // Single Non-Retried WaveSpeed InfiniteTalk Fast Submit POST (Mode A + Mode B Preset Stage 2)
     const submitRes = await aiRouter.submitWaveSpeedLipSync(
       {
         modelId: INFINITETALK_FAST_MODEL_ID,
@@ -5886,16 +7027,6 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     );
     await avatarFaultPoint('after_post_before_record');
 
-    const supersededResponse = async () => {
-      const g = await prodDb.getGenerationAuthoritative(genId);
-      return res.status(409).json({
-        error: 'This request was superseded before the provider result was recorded.',
-        code: 'AVATAR_ATTEMPT_SUPERSEDED',
-        generation: g,
-        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
-      });
-    };
-
     if (submitRes.status === 'SUBMITTED') {
       const rec = await prodDb.recordAvatarDispatchOutcome({
         lockId: leader.lockId,
@@ -5903,6 +7034,16 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         dispatchEpoch,
         outcome: 'SUBMITTED',
         genPatch: {
+          ...(presetTtsAudioFileId
+            ? {
+                audioFileId: presetTtsAudioFileId,
+                inputMediaFileIds: [profile.photoFileId!, presetTtsAudioFileId],
+                speechStatus: 'completed' as const
+              }
+            : {}),
+          ...(presetReconciledCredits !== undefined ? { reconciledCostCredits: presetReconciledCredits } : {}),
+          ...(presetExcessRefundCredits > 0 ? { excessRefundCredits: presetExcessRefundCredits } : {}),
+          ...(presetExactTotalUsd !== undefined ? { actualProviderCostUsd: presetExactTotalUsd } : {}),
           providerRequestId: submitRes.predictionId,
           providerStatusUrl: submitRes.resultUrl,
           providerStatus: submitRes.providerStatus,
@@ -5915,7 +7056,6 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       });
       if (!rec.accepted) {
         if (rec.orphan) {
-          // Late provider task for a terminal attempt: quarantine, never deliver, never charge again.
           await quarantineLateProviderResult({ genId, predictionId: submitRes.predictionId, source: 'late_dispatch_response' });
         }
         return await supersededResponse();
@@ -5937,6 +7077,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         dispatchEpoch,
         outcome: 'SUBMISSION_UNKNOWN',
         genPatch: {
+          ...(presetTtsAudioFileId ? { audioFileId: presetTtsAudioFileId, speechStatus: 'completed' as const } : {}),
           status: 'submission_unknown',
           submissionState: 'SUBMISSION_UNKNOWN',
           providerStatus: 'submission_unknown',
@@ -5972,7 +7113,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     if (!rejectIntent.accepted) return await supersededResponse();
     const refundOutcome = await completeAvatarAttemptRefund({
       lockId: leader.lockId,
-      reason: `Refund: WaveSpeed rejected Lip-Sync (${submitRes.code})`,
+      reason: `Refund: WaveSpeed rejected Avatar video (${submitRes.code})`,
       errorMsg: submitRes.message,
       providerStatus: 'rejected'
     });
@@ -5988,10 +7129,9 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     });
   } catch (err: any) {
     if (isAvatarSimulatedCrash(err)) {
-      // Simulated process crash (isolated tests only): no cleanup, no release, no refund.
       return res.status(500).json({ error: 'SIMULATED_CRASH', code: 'SIMULATED_CRASH' });
     }
-    const errMsg = String(err?.message || 'Unexpected error during Lip-Sync generation.');
+    const errMsg = String(err?.message || 'Unexpected error during Avatar generation.');
     await releasePreSubmitLockIfNeeded(500, 'GENERATION_UNEXPECTED_ERROR', errMsg).catch(() => {});
     return res.status(500).json({ error: errMsg });
   } finally {
@@ -13546,11 +14686,49 @@ async function finalizeWaveSpeedAvatarGeneration(
     return refundOutcome.generation;
   }
 
+  const excessToRefund =
+    typeof currentGen.excessRefundCredits === 'number' &&
+    currentGen.excessRefundCredits > 0 &&
+    !currentGen.excessRefunded
+      ? currentGen.excessRefundCredits
+      : 0;
+  let finalCreditCost = currentGen.creditCost;
+  let excessRefundedNow = Boolean(currentGen.excessRefunded);
+
+  if (excessToRefund > 0) {
+    const excessRef = `${currentGen.id}_excess`;
+    const existingExcess = await prodDb.getReservationByReference(currentGen.userId, excessRef).catch(() => null);
+    if (!existingExcess || existingExcess.refunds.length === 0) {
+      try {
+        await prodDb.refundCredits(
+          currentGen.userId,
+          excessToRefund,
+          `Auto-refund unused Mode B estimate difference (${currentGen.templateTitle})`,
+          excessRef,
+          { deterministicTxId: true }
+        );
+        excessRefundedNow = true;
+      } catch (excessErr: any) {
+        console.warn(`[Mode B Excess Refund Note] (${currentGen.id}):`, excessErr?.message || excessErr);
+      }
+    } else {
+      excessRefundedNow = true;
+    }
+    if (excessRefundedNow) {
+      finalCreditCost = Math.max(
+        0,
+        (currentGen.reservedCredits ?? currentGen.creditCost) - excessToRefund
+      );
+    }
+  }
+
   const updates: Partial<Generation> = {
     status: 'completed',
-    chargeStatus: currentGen.creditCost > 0 ? 'finalized' : 'admin_free',
+    creditCost: finalCreditCost,
+    chargeStatus: finalCreditCost > 0 ? 'finalized' : 'admin_free',
     providerStatus: 'completed',
     submissionState: 'SUBMITTED',
+    ...(excessRefundedNow ? { excessRefunded: true } : {}),
     resultMediaUrl: stored.publicUrl,
     completedAt: new Date().toISOString()
   };
@@ -13607,12 +14785,15 @@ async function advanceGenerationIfNeeded(
   // Window 1: attempt-scoped avatar generations are managed ONLY by the fenced attempt state machine
   // (lazy O3 sweeper, pending-refund completion, ambiguous-dispatch freeze). They never use the legacy
   // 5-minute orphan refund below.
-  if (gen.workflow === 'AVATAR_LIP_SYNC' && ProductionDatabase.isAvatarAttemptGenerationId(gen.id)) {
+  if (isAvatarWorkflow(gen.workflow) && ProductionDatabase.isAvatarAttemptGenerationId(gen.id)) {
     await avatarAttemptMaintenance(gen);
     const fresh = await prodDb.getGenerationAuthoritative(genId);
     if (!fresh) return null;
     gen = fresh;
-    const hasHandle = Boolean(gen.providerRequestId || gen.providerStatusUrl);
+    const hasStage1SpeechHandle = Boolean(
+      gen.speechStatus === 'submitted' && (gen.speechProviderRequestId || gen.speechProviderStatusUrl)
+    );
+    const hasHandle = Boolean(gen.providerRequestId || gen.providerStatusUrl || hasStage1SpeechHandle);
     if (!(gen.status === 'processing' && !gen.resultMediaUrl && hasHandle)) return gen;
   }
 
@@ -13643,7 +14824,13 @@ async function advanceGenerationIfNeeded(
     return gen;
   }
 
-  const hasProviderJob = Boolean(gen.providerRequestId || gen.providerStatusUrl);
+  const hasStage1SpeechJob = Boolean(
+    gen.speechStatus === 'submitted' &&
+      !gen.providerRequestId &&
+      !gen.providerStatusUrl &&
+      (gen.speechProviderRequestId || gen.speechProviderStatusUrl)
+  );
+  const hasProviderJob = Boolean(gen.providerRequestId || gen.providerStatusUrl || hasStage1SpeechJob);
   if (hasProviderJob) {
     const leaseOwner = `cr_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
     const lease = await prodDb.claimGenerationPollLease(
@@ -13660,11 +14847,331 @@ async function advanceGenerationIfNeeded(
     const leasedGen = lease.generation || gen;
     const isWaveSpeedJob =
       leasedGen.model === INFINITETALK_FAST_MODEL_ID ||
-      leasedGen.workflow === 'AVATAR_LIP_SYNC' ||
-      leasedGen.templateId === 'ai_avatar_lip_sync';
+      leasedGen.model === OMNIVOICE_VOICE_CLONE_MODEL_ID ||
+      isAvatarWorkflow(leasedGen.workflow) ||
+      leasedGen.templateId === 'ai_avatar_lip_sync' ||
+      leasedGen.templateId === 'ai_avatar_speak_script';
 
     try {
       if (isWaveSpeedJob) {
+        // Mode B Stage 1 (OmniVoice async poll -> R2 private speech audio -> Live Video Quote -> Stage 2 InfiniteTalk Fast)
+        if (
+          leasedGen.speechStatus === 'submitted' &&
+          !leasedGen.providerRequestId &&
+          (leasedGen.speechProviderRequestId || leasedGen.speechProviderStatusUrl)
+        ) {
+          const wsDeps = getWaveSpeedRuntimeDeps();
+          const speechCheck = await aiRouter.pollWaveSpeedAvatarPrediction(
+            {
+              predictionId: leasedGen.speechProviderRequestId || '',
+              resultUrl: leasedGen.speechProviderStatusUrl
+            },
+            wsDeps
+          );
+
+          if (speechCheck.state === 'error') {
+            if (speechCheck.code === 'PREDICTION_NOT_FOUND' || speechCheck.code === 'PREDICTION_GONE') {
+              await prodDb.recordProviderUnreachable(genId, {
+                httpStatus: speechCheck.httpStatus || (speechCheck.code === 'PREDICTION_GONE' ? 410 : 404),
+                thresholdMs: getAvatarUnreachableReviewMs()
+              });
+            } else if (speechCheck.code === 'AUTH_INVALID' || speechCheck.code === 'AUTH_FORBIDDEN') {
+              emitAvatarProviderAuthAlert(speechCheck.code, speechCheck.httpStatus);
+            }
+            return await prodDb.releaseGenerationPollLease(genId, leaseOwner);
+          }
+
+          if (speechCheck.state === 'failed') {
+            const errText = speechCheck.providerError || `OmniVoice speech generation failed (${speechCheck.providerStatus})`;
+            await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+              status: 'failed',
+              speechStatus: 'failed',
+              providerStatus: speechCheck.providerStatus,
+              error: errText,
+              refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+            });
+            const refundOutcome = await attemptDurableGenerationRefund({
+              genId,
+              userId: leasedGen.userId,
+              creditCost: leasedGen.creditCost,
+              reason: `Refund: OmniVoice speech synthesis failed (${speechCheck.providerStatus})`,
+              errorMsg: errText,
+              providerStatus: speechCheck.providerStatus,
+              shouldRefund: leasedGen.creditCost > 0
+            });
+            await resumePendingAccountDeletionIfReady(leasedGen.userId);
+            return refundOutcome.generation || (await prodDb.getGenerationAuthoritative(genId));
+          }
+
+          if (speechCheck.state === 'pending' || speechCheck.state === 'unknown_status') {
+            return await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+              providerStatus: `speech_${speechCheck.providerStatus}`
+            });
+          }
+
+          if (speechCheck.state === 'completed' && speechCheck.primaryOutputUrl) {
+            const audioFetch = await safeFetchAllowedAudioBuffer(speechCheck.primaryOutputUrl, {
+              strictR2Only: false,
+              timeoutMs: 30000,
+              ...(isIsolatedTestEnv && testWaveSpeedFetchOverride
+                ? {
+                    fetchImpl: ((input: URL | RequestInfo, init?: RequestInit) => {
+                      const targetUrl =
+                        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+                      return testWaveSpeedFetchOverride!(targetUrl, init);
+                    }) as typeof fetch
+                  }
+                : {}),
+              ...(isIsolatedTestEnv && testWaveSpeedDnsOverride ? { dnsLookup: testWaveSpeedDnsOverride } : {})
+            });
+
+            const measuredSpeechSeconds = await probeAvatarAudioDurationSeconds(audioFetch.buffer);
+            if (measuredSpeechSeconds !== null && measuredSpeechSeconds > INFINITETALK_FAST_MAX_AUDIO_SECONDS) {
+              const longMsg = `Synthesized speech audio exceeded ${INFINITETALK_FAST_MAX_AUDIO_SECONDS}s (${Math.ceil(measuredSpeechSeconds)}s). Credits refunded.`;
+              await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+                status: 'failed',
+                speechStatus: 'failed',
+                error: longMsg,
+                refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+              });
+              const longRefund = await attemptDurableGenerationRefund({
+                genId,
+                userId: leasedGen.userId,
+                creditCost: leasedGen.creditCost,
+                reason: 'Refund: OmniVoice speech duration exceeded maximum limit',
+                errorMsg: longMsg,
+                providerStatus: 'audio_too_long',
+                shouldRefund: leasedGen.creditCost > 0
+              });
+              await resumePendingAccountDeletionIfReady(leasedGen.userId);
+              return longRefund.generation || (await prodDb.getGenerationAuthoritative(genId));
+            }
+
+            const detectedSpeechFmt = detectMediaFormatFromBuffer(audioFetch.buffer);
+            const speechExt =
+              detectedSpeechFmt && ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'webm'].includes(detectedSpeechFmt.ext)
+                ? detectedSpeechFmt.ext
+                : 'wav';
+            const speechNorm = normalizeAudioMimeForWaveSpeed(audioFetch.buffer, audioFetch.contentType || undefined, `speech.${speechExt}`);
+            const storedSpeech = await mediaStorage.saveMedia(
+              audioFetch.buffer,
+              'avatar_audio',
+              `avatar_omnivoice_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${speechExt}`,
+              leasedGen.userId,
+              false,
+              { requireR2: shouldRequirePrivateR2ForAvatar() }
+            );
+
+            const photoFileId = leasedGen.inputMediaFileIds?.[0] || extractMediaFileIdFromRef(leasedGen.inputMediaUrl);
+            const loadedPhoto = photoFileId ? await mediaStorage.getAuthorizedMediaBuffer(photoFileId, leasedGen.userId) : null;
+            const photoFmt = loadedPhoto?.buffer ? detectMediaFormatFromBuffer(loadedPhoto.buffer) : null;
+            if (!loadedPhoto?.buffer || !photoFmt) {
+              const photoErr = 'Saved Avatar photo unavailable for Stage 2 lip-sync video.';
+              await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+                status: 'failed',
+                speechStatus: 'completed',
+                audioFileId: storedSpeech.fileId,
+                error: photoErr,
+                refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+              });
+              const r = await attemptDurableGenerationRefund({
+                genId,
+                userId: leasedGen.userId,
+                creditCost: leasedGen.creditCost,
+                reason: 'Refund: Avatar photo missing before Stage 2',
+                errorMsg: photoErr,
+                providerStatus: 'photo_missing',
+                shouldRefund: leasedGen.creditCost > 0
+              });
+              return r.generation || (await prodDb.getGenerationAuthoritative(genId));
+            }
+
+            const [photoUp, speechUp] = await Promise.all([
+              aiRouter.uploadWaveSpeedAvatarMedia(
+                {
+                  bytes: loadedPhoto.buffer,
+                  kind: 'image',
+                  contentType: photoFmt.mimeType,
+                  originalFilename: `photo.${photoFmt.ext}`
+                },
+                wsDeps
+              ),
+              aiRouter.uploadWaveSpeedAvatarMedia(
+                {
+                  bytes: audioFetch.buffer,
+                  kind: 'audio',
+                  contentType: speechNorm.contentType,
+                  originalFilename: speechNorm.filename
+                },
+                wsDeps
+              )
+            ]);
+            if (!photoUp.ok || !speechUp.ok) {
+              const upMsg = (!photoUp.ok ? photoUp.message : !speechUp.ok ? speechUp.message : '') || 'Failed to upload Stage 2 media.';
+              await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+                status: 'failed',
+                speechStatus: 'completed',
+                audioFileId: storedSpeech.fileId,
+                error: upMsg,
+                refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+              });
+              const r = await attemptDurableGenerationRefund({
+                genId,
+                userId: leasedGen.userId,
+                creditCost: leasedGen.creditCost,
+                reason: 'Refund: Stage 2 media upload failed',
+                errorMsg: upMsg,
+                providerStatus: 'stage2_upload_failed',
+                shouldRefund: leasedGen.creditCost > 0
+              });
+              return r.generation || (await prodDb.getGenerationAuthoritative(genId));
+            }
+
+            const stage2Quote = await aiRouter.quoteWaveSpeedAvatar(
+              {
+                modelId: INFINITETALK_FAST_MODEL_ID,
+                imageUrl: photoUp.downloadUrl,
+                audioUrl: speechUp.downloadUrl,
+                prompt: leasedGen.visualDirection || leasedGen.customPrompt
+              },
+              wsDeps
+            );
+            const stage2Sanity = stage2Quote.ok
+              ? assessAvatarQuoteSanity({ price: stage2Quote.price, discountedPrice: stage2Quote.discountedPrice })
+              : null;
+            if (!stage2Quote.ok || !stage2Sanity || !stage2Sanity.ok) {
+              const qMsg =
+                (!stage2Quote.ok
+                  ? stage2Quote.message
+                  : stage2Sanity && !stage2Sanity.ok
+                  ? stage2Sanity.message
+                  : undefined) || 'Stage 2 video quote failed.';
+              await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+                status: 'failed',
+                speechStatus: 'completed',
+                audioFileId: storedSpeech.fileId,
+                error: qMsg,
+                refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+              });
+              const r = await attemptDurableGenerationRefund({
+                genId,
+                userId: leasedGen.userId,
+                creditCost: leasedGen.creditCost,
+                reason: 'Refund: Stage 2 video quote failed',
+                errorMsg: qMsg,
+                providerStatus: 'stage2_quote_failed',
+                shouldRefund: leasedGen.creditCost > 0
+              });
+              return r.generation || (await prodDb.getGenerationAuthoritative(genId));
+            }
+
+            const reserved = leasedGen.reservedCredits ?? leasedGen.creditCost;
+            const exactTotal = calculateExactModeBTotalCredits({
+              speechCostUsd: leasedGen.speechProviderCostUsd || 0,
+              videoCostUsd: stage2Quote.discountedPrice,
+              fxRateOverride: leasedGen.pricingSnapshot?.usdToInrRate
+            });
+            if (exactTotal.credits > reserved) {
+              const overMsg = `Actual Mode B video cost (${exactTotal.credits} credits) exceeded upfront reserve (${reserved} credits). Reserve refunded.`;
+              await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+                status: 'failed',
+                speechStatus: 'completed',
+                audioFileId: storedSpeech.fileId,
+                error: overMsg,
+                refundStatus: reserved > 0 ? 'refund_pending' : 'none'
+              });
+              const r = await attemptDurableGenerationRefund({
+                genId,
+                userId: leasedGen.userId,
+                creditCost: reserved,
+                reason: 'Refund: Stage 2 cost exceeded upfront reserve',
+                errorMsg: overMsg,
+                providerStatus: 'quote_exceeded_reserve',
+                shouldRefund: reserved > 0
+              });
+              return r.generation || (await prodDb.getGenerationAuthoritative(genId));
+            }
+
+            const excessRefundCredits = Math.max(0, reserved - exactTotal.credits);
+            const stage2Submit = await aiRouter.submitWaveSpeedLipSync(
+              {
+                modelId: INFINITETALK_FAST_MODEL_ID,
+                imageUrl: photoUp.downloadUrl,
+                audioUrl: speechUp.downloadUrl,
+                prompt: leasedGen.visualDirection || leasedGen.customPrompt
+              },
+              wsDeps
+            );
+
+            if (stage2Submit.status === 'SUBMITTED') {
+              return await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+                speechStatus: 'completed',
+                audioFileId: storedSpeech.fileId,
+                inputMediaFileIds: photoFileId ? [photoFileId, storedSpeech.fileId] : [storedSpeech.fileId],
+                providerRequestId: stage2Submit.predictionId,
+                providerStatusUrl: stage2Submit.resultUrl,
+                providerStatus: stage2Submit.providerStatus,
+                providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/infinitetalk-fast',
+                providerSubmittedAt: new Date().toISOString(),
+                reconciledCostCredits: exactTotal.credits,
+                ...(excessRefundCredits > 0 ? { excessRefundCredits } : {}),
+                actualProviderCostUsd: exactTotal.totalUsd
+              });
+            }
+
+            if (stage2Submit.status === 'SUBMISSION_UNKNOWN') {
+              await prodDb.releaseGenerationPollLease(genId, leaseOwner);
+              const lockKey = (leasedGen as any).idempotencyKey as string | undefined;
+              if (lockKey && ProductionDatabase.isAvatarAttemptGenerationId(leasedGen.id)) {
+                const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(leasedGen.userId, lockKey);
+                await prodDb.markAvatarStage2SubmissionUnknown({
+                  lockId,
+                  errorMessage: stage2Submit.message,
+                  genPatch: {
+                    speechStatus: 'completed',
+                    audioFileId: storedSpeech.fileId,
+                    inputMediaFileIds: photoFileId ? [photoFileId, storedSpeech.fileId] : [storedSpeech.fileId],
+                    reconciledCostCredits: exactTotal.credits,
+                    actualProviderCostUsd: exactTotal.totalUsd
+                  }
+                });
+              } else {
+                await prodDb.updateGenerationAsync(genId, {
+                  status: 'submission_unknown',
+                  submissionState: 'SUBMISSION_UNKNOWN',
+                  providerStatus: 'submission_unknown',
+                  speechStatus: 'completed',
+                  audioFileId: storedSpeech.fileId,
+                  error: stage2Submit.message
+                });
+              }
+              return await prodDb.getGenerationAuthoritative(genId);
+            }
+
+            // Stage 2 definitive REJECTED -> refund 100% of reserve cleanly
+            await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
+              status: 'failed',
+              speechStatus: 'completed',
+              audioFileId: storedSpeech.fileId,
+              error: stage2Submit.message,
+              refundStatus: reserved > 0 ? 'refund_pending' : 'none'
+            });
+            const r = await attemptDurableGenerationRefund({
+              genId,
+              userId: leasedGen.userId,
+              creditCost: reserved,
+              reason: `Refund: InfiniteTalk Fast Stage 2 rejected (${stage2Submit.code})`,
+              errorMsg: stage2Submit.message,
+              providerStatus: 'rejected',
+              shouldRefund: reserved > 0
+            });
+            await resumePendingAccountDeletionIfReady(leasedGen.userId);
+            return r.generation || (await prodDb.getGenerationAuthoritative(genId));
+          }
+
+          return await prodDb.releaseGenerationPollLease(genId, leaseOwner);
+        }
+
         const wsCheck = await aiRouter.pollWaveSpeedAvatarPrediction(
           {
             predictionId: leasedGen.providerRequestId || '',
@@ -13733,7 +15240,7 @@ async function advanceGenerationIfNeeded(
             genId,
             userId: leasedGen.userId,
             creditCost: leasedGen.creditCost,
-            reason: `Refund: Provider terminated Avatar Lip-Sync (${wsCheck.providerStatus})`,
+            reason: `Refund: Provider terminated Avatar job (${wsCheck.providerStatus})`,
             errorMsg: errText,
             providerStatus: wsCheck.providerStatus,
             shouldRefund: leasedGen.creditCost > 0
@@ -13829,12 +15336,7 @@ async function advanceGenerationIfNeeded(
       !freshGen.providerRequestId &&
       !freshGen.providerStatusUrl
     ) {
-      // HARDENING (AI Avatar only): a job still in DISPATCHING without a provider handle is AMBIGUOUS.
-      // The process may have crashed BEFORE the provider POST (nothing was sent) or AFTER it but before the
-      // prediction id was saved (a paid provider job may exist). We cannot tell the two apart, so we must
-      // NOT refund and NOT allow a same-key resubmit. Hold the credits and mark SUBMISSION_UNKNOWN so the
-      // existing Admin reconcile-unknown flow decides against WaveSpeed history.
-      if (freshGen.workflow === 'AVATAR_LIP_SYNC' && freshGen.submissionState === 'DISPATCHING') {
+      if (isAvatarWorkflow(freshGen.workflow) && freshGen.submissionState === 'DISPATCHING') {
         console.warn(`[Avatar Dispatch Ambiguity] ${genId} stuck in DISPATCHING > 5m without provider handle. Marking SUBMISSION_UNKNOWN (no auto-refund, no auto-resubmit).`);
         await prodDb.updateGenerationAsync(genId, {
           status: 'submission_unknown',
@@ -13960,7 +15462,7 @@ app.post('/api/admin/ai-avatar/generations/:id/risk-accepted-refund', requireAdm
     }
     const gen = await prodDb.getGenerationAuthoritative(id);
     const key = (gen as any)?.idempotencyKey as string | undefined;
-    if (!gen || !key || gen.workflow !== 'AVATAR_LIP_SYNC' || !ProductionDatabase.isAvatarAttemptGenerationId(gen.id)) {
+    if (!gen || !key || !isAvatarWorkflow(gen.workflow) || !ProductionDatabase.isAvatarAttemptGenerationId(gen.id)) {
       return res.status(404).json({ error: 'Avatar attempt generation not found.', code: 'NOT_FOUND' });
     }
     const lockId = ProductionDatabase.computeAvatarIdempotencyLockId(gen.userId, key);
@@ -14037,7 +15539,7 @@ app.post('/api/admin/generations/:id/reconcile-unknown', requireAdmin, async (re
     }
 
     const isAvatarAttemptGen =
-      gen.workflow === 'AVATAR_LIP_SYNC' && ProductionDatabase.isAvatarAttemptGenerationId(gen.id);
+      isAvatarWorkflow(gen.workflow) && ProductionDatabase.isAvatarAttemptGenerationId(gen.id);
     if (isAvatarAttemptGen && action === 'failed_uncharged') {
       return res.status(409).json({
         error:
@@ -14132,7 +15634,14 @@ app.get('/api/generations', requireAuth, async (req, res) => {
   await sweepUserAvatarPreDispatch(user.id);
   const userGens = await prodDb.getUserGenerationsAuthoritative(user.id);
   const activeProviderGens = userGens
-    .filter((g) => g.status === 'processing' && !g.resultMediaUrl && (g.providerRequestId || g.providerStatusUrl))
+    .filter(
+      (g) =>
+        g.status === 'processing' &&
+        !g.resultMediaUrl &&
+        (g.providerRequestId ||
+          g.providerStatusUrl ||
+          (g.speechStatus === 'submitted' && (g.speechProviderRequestId || g.speechProviderStatusUrl)))
+    )
     .slice(0, 5);
 
   if (activeProviderGens.length > 0) {

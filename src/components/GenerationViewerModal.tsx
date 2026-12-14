@@ -541,8 +541,14 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                   <h4 className="text-base font-bold text-white">{gen.templateTitle}</h4>
                   <p className="text-xs text-stone-400 mt-0.5">
                     Rendered via{' '}
-                    {gen.templateId === 'ai_avatar_lip_sync' || gen.model === 'wavespeed-ai/infinitetalk-fast'
-                      ? 'WaveSpeed InfiniteTalk Fast'
+                    {gen.templateId === 'ai_avatar_lip_sync' ||
+                    gen.templateId === 'ai_avatar_speak_script' ||
+                    gen.model === 'wavespeed-ai/infinitetalk-fast'
+                      ? gen.voiceMode === 'my_voice'
+                        ? 'WaveSpeed OmniVoice + InfiniteTalk Fast'
+                        : gen.voiceMode === 'preset_ai'
+                        ? 'Studio Voice TTS + WaveSpeed InfiniteTalk Fast'
+                        : 'WaveSpeed InfiniteTalk Fast'
                       : gen.engine === 'AI_GENERATION'
                       ? 'Gemini AI Studio'
                       : 'Smart Motion Engine'}

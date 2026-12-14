@@ -69,7 +69,8 @@ async function runSuite() {
 
   // 3. Mode A User Journey Wiring
   assert(
-    shellSrc.includes("setScreen(goToLipSync ? 'lip_sync' : 'home')") &&
+    shellSrc.includes("const next = goToLipSync ? 'lip_sync' : createReturnScreen;") &&
+      shellSrc.includes('setScreen(next);') &&
       shellSrc.includes("onPreviewResult={(res) =>") &&
       shellSrc.includes("setScreen('result')") &&
       shellSrc.includes("onOpenCreations={() => setActiveTab('creations')}"),
@@ -159,18 +160,21 @@ async function runSuite() {
     'Item 10: Authorized R2 delivery & My Creations navigation present with zero WaveSpeed URL leak'
   );
 
-  // 11. Mode B HTTP 501 / NOT READY Behavior
+  // 11. Mode B Live Speak My Script UI Behavior (AI Preset Voice + My Voice + 0-Credit Preview + Visual Direction Isolation)
   assert(
-    // UI restyle: customer copy is "Coming Soon"; internal strings must not be shown to customers.
-    speakSrc.includes('Generate Video') &&
-      speakSrc.includes('Coming Soon') &&
-      /<button type="button" disabled className=\{`[^`]*\$\{GOLD_OFF\}`\}>/.test(speakSrc) &&
+    speakSrc.includes('getAiAvatarSpeakScriptQuote') &&
+      speakSrc.includes('startAiAvatarSpeakScript') &&
+      speakSrc.includes("'preset_ai'") &&
+      speakSrc.includes("'my_voice'") &&
+      speakSrc.includes('AI Preset Voice') &&
+      speakSrc.includes('My Voice') &&
+      speakSrc.includes('Preview Sample Voice (0 Credits)') &&
+      speakSrc.includes('Visual Direction (Optional)') &&
+      speakSrc.includes('never spoken') &&
+      speakSrc.includes('Script & Voice Rights Confirmation (Required)') &&
       !speakSrc.includes('MODE_B_NOT_READY') &&
-      !speakSrc.includes('Batch 2') &&
-      !speakSrc.includes('useApp') &&
-      !speakSrc.includes('/api/ai-avatar/generate') &&
-      !speakSrc.includes('/api/ai-avatar/quote'),
-    'Item 11: Mode B remains strictly disabled with zero quote/generate API calls'
+      !speakSrc.includes('Coming Soon'),
+    'Item 11: Mode B SpeakScriptScreen wires live quote/generate, preset_ai & my_voice, Hindi/English, 0-credit preview, and visualDirection speech isolation'
   );
 
   // 12. Mode C Coming Soon Behavior
@@ -512,18 +516,18 @@ async function runSuite() {
       'Runtime check: GET /api/features/ai-avatar defaults fail-closed (enabled=false, modeBReady=false)'
     );
 
-    const modeBRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+    const modeBOffRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${authToken}`
       },
-      body: JSON.stringify({ mode: 'speak_script', script: 'Namaste' })
+      body: JSON.stringify({ mode: 'speak_script', spokenScript: 'Namaste' })
     });
-    const modeBBody = (await modeBRes.json()) as { code?: string };
+    const modeBOffBody = (await modeBOffRes.json()) as { code?: string };
     assert(
-      modeBRes.status === 501 && modeBBody.code === 'MODE_B_NOT_READY',
-      'Runtime check: Mode B POST /api/ai-avatar/generate returns HTTP 501 MODE_B_NOT_READY'
+      modeBOffRes.status === 503 && modeBOffBody.code === 'AI_AVATAR_DISABLED',
+      'Runtime check: Mode B POST /api/ai-avatar/generate fails closed with HTTP 503 AI_AVATAR_DISABLED when gate is OFF'
     );
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));

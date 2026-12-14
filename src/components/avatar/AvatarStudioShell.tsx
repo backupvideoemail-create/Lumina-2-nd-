@@ -45,6 +45,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
   } = useApp();
 
   const [screen, setScreen] = useState<'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'result'>('home');
+  const [createReturnScreen, setCreateReturnScreen] = useState<'home' | 'speak_script' | 'lip_sync'>('home');
   const [editingProfile, setEditingProfile] = useState<AiAvatarProfile | null>(null);
   const [demoAvatars, setDemoAvatars] = useState<AiAvatarProfile[]>(INITIAL_DEMO_AVATARS);
   const [activeResult, setActiveResult] = useState<AiAvatarDemoResult | null>(null);
@@ -56,7 +57,9 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
   const canPreviewWhenOff = Boolean((isAdmin && serverAdminVerified) || import.meta.env.DEV || avatarPreviewDemoMode);
   const isGateOff = !aiAvatarGate.enabled;
   const isModeAReady = Boolean(aiAvatarGate.enabled && (aiAvatarGate.modeAReady ?? aiAvatarGate.providerReady));
-  const isModeBReady = Boolean(aiAvatarGate.modeBReady === true);
+  const isModeBReady = Boolean(aiAvatarGate.enabled && aiAvatarGate.modeBReady === true);
+  const isModeBPresetReady = Boolean(aiAvatarGate.enabled && (aiAvatarGate.modeBPresetReady ?? aiAvatarGate.modeBReady));
+  const isModeBMyVoiceReady = Boolean(aiAvatarGate.enabled && (aiAvatarGate.modeBMyVoiceReady ?? aiAvatarGate.modeBReady));
 
   // Hard client-side gate when AI_AVATAR_ENABLED=false and visitor is not in authorized preview
   if (isGateOff && !canPreviewWhenOff) {
@@ -109,7 +112,8 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         isDemoMode={isDemoMode}
         onBack={() => {
           setEditingProfile(null);
-          setScreen('home');
+          setScreen(createReturnScreen);
+          setCreateReturnScreen('home');
         }}
         onCreateProfile={createAiAvatarProfile}
         onUpdateProfile={updateAiAvatarProfile}
@@ -119,11 +123,15 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
             return exists ? prev.map((p) => (p.id === profile.id ? profile : p)) : [profile, ...prev].slice(0, 5);
           });
           setEditingProfile(null);
-          setScreen(goToLipSync ? 'lip_sync' : 'home');
+          const next = goToLipSync ? 'lip_sync' : createReturnScreen;
+          setCreateReturnScreen('home');
+          setScreen(next);
         }}
         onSaved={(goToLipSync) => {
           setEditingProfile(null);
-          setScreen(goToLipSync ? 'lip_sync' : 'home');
+          const next = goToLipSync ? 'lip_sync' : createReturnScreen;
+          setCreateReturnScreen('home');
+          setScreen(next);
         }}
       />
     );
@@ -134,8 +142,13 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       <SpeakScriptScreen
         avatars={savedAvatars}
         walletBalance={wallet?.balance ?? 0}
+        isAuthenticated={isAuthenticated}
+        isDemoMode={isDemoMode}
         isGateOff={isGateOff}
         isModeBReady={isModeBReady}
+        isModeBPresetReady={isModeBPresetReady}
+        isModeBMyVoiceReady={isModeBMyVoiceReady}
+        onRequireAuth={() => setAuthModalOpen(true)}
         onBack={() => setScreen('home')}
         onTryLipSync={() => setScreen('lip_sync')}
         onCreateNewAvatar={() => {
@@ -144,6 +157,16 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
             return;
           }
           setEditingProfile(null);
+          setCreateReturnScreen('speak_script');
+          setScreen('create_avatar');
+        }}
+        onEditAvatar={(profile) => {
+          if (!isAuthenticated && !isDemoMode) {
+            setAuthModalOpen(true);
+            return;
+          }
+          setEditingProfile(profile);
+          setCreateReturnScreen('speak_script');
           setScreen('create_avatar');
         }}
         onPreviewResult={(res) => {

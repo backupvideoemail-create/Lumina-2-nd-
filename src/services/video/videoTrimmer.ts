@@ -308,6 +308,70 @@ export async function safeFetchAllowedVideoBuffer(
   return buf;
 }
 
+const MAX_REMOTE_AUDIO_BYTES = 50 * 1024 * 1024;
+
+function isAllowedAudioContentType(contentTypeHeader: string | null): boolean {
+  if (!contentTypeHeader) return true;
+  const mime = contentTypeHeader.split(';')[0].trim().toLowerCase();
+  if (!mime) return true;
+  if (mime.startsWith('audio/')) return true;
+  if (mime === 'application/octet-stream' || mime === 'binary/octet-stream') return true;
+  return false;
+}
+
+export async function safeFetchAllowedAudioBuffer(
+  rawUrl: string,
+  options?: {
+    strictR2Only?: boolean;
+    maxBytes?: number;
+    timeoutMs?: number;
+    fetchImpl?: typeof fetch;
+    dnsLookup?: (hostname: string) => Promise<Array<{ address: string }>>;
+  }
+): Promise<{ buffer: Buffer; contentType: string | null }> {
+  const validation = await validateRemoteVideoUrl(rawUrl, {
+    strictR2Only: options?.strictR2Only ?? false,
+    dnsLookup: options?.dnsLookup
+  });
+  if (!validation.allowed) {
+    throw new Error(validation.reason || 'Remote audio URL rejected by security policy.');
+  }
+
+  const maxBytes = options?.maxBytes ?? MAX_REMOTE_AUDIO_BYTES;
+  const fetchFn = options?.fetchImpl || fetch;
+
+  const res = await fetchFn(rawUrl.trim(), {
+    redirect: 'error',
+    signal: AbortSignal.timeout(options?.timeoutMs ?? 30000)
+  });
+
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`SECURITY_BLOCKED_REDIRECT: HTTP redirects are not permitted for remote audio URLs (HTTP ${res.status}).`);
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to fetch remote synthesized audio (HTTP ${res.status}).`);
+  }
+
+  const contentType = res.headers.get('content-type');
+  if (!isAllowedAudioContentType(contentType)) {
+    throw new Error(`SECURITY_INVALID_MIME: Unsupported remote audio Content-Type '${contentType}'.`);
+  }
+
+  const contentLen = Number(res.headers.get('content-length') || '0');
+  if (contentLen > maxBytes) {
+    throw new Error(`Remote synthesized audio exceeds maximum supported size (${Math.round(maxBytes / (1024 * 1024))}MB).`);
+  }
+
+  const buf = await readStreamToBuffer(res.body, maxBytes);
+  if (buf.length === 0) {
+    throw new Error('Remote synthesized audio returned empty payload.');
+  }
+  if (buf.length > maxBytes) {
+    throw new Error(`Remote synthesized audio exceeds maximum supported size (${Math.round(maxBytes / (1024 * 1024))}MB).`);
+  }
+  return { buffer: buf, contentType };
+}
+
 async function readStreamToBuffer(body: any, maxBytes = MAX_REMOTE_VIDEO_BYTES): Promise<Buffer> {
   if (!body) throw new Error('Empty media stream body.');
   if (Buffer.isBuffer(body)) {
