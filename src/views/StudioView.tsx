@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Clapperboard, Image as ImageIcon, Lock, Play } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { Logo } from '../components/Logo';
 import { AvatarStudioShell } from '../components/avatar/AvatarStudioShell';
 import { TutorialPlayerModal } from '../components/FaceSwapHelpModal';
 import faceSwapArtImg from '../assets/images/studio_hub_faceswap_art.webp';
@@ -24,6 +23,12 @@ import avatarArtImg from '../assets/images/studio_hub_avatar_art.webp';
  * (no layout / no paint per frame) and is switched off by the global `prefers-reduced-motion` rule.
  * It only exists while this screen is mounted, so no other screen is affected.
  * The three bottom buttons use a static glowing outline (no animation).
+ *
+ * Size pass (visual only): the top logo strip was removed (the page title stays as a screen-reader h1),
+ * the side padding is slightly smaller so both hero cards are a little wider, and the three bottom buttons
+ * are taller. The content block is vertically centred in the space above the bottom navigation, so the whole
+ * hub fits on one phone screen with no empty band at the bottom. Artwork aspect ratios and every overlay
+ * position are unchanged, so the baked-in buttons in the artwork still line up with the HTML pills.
  */
 
 // Comet-style travelling lights. Gold for the Face Swap card, magenta/violet + cyan for the Avatar card.
@@ -67,15 +72,15 @@ const FACESWAP_PILL_POS: React.CSSProperties = { left: '17.4%', top: '78.8%', wi
 const AVATAR_PILL_POS: React.CSSProperties = { left: '14.6%', top: '81.4%', width: '70.8%', height: '17.2%' };
 
 const TEMPLATE_FRAME =
-  'group relative block rounded-2xl p-[1.5px] text-center ' +
+  'group relative block h-full rounded-2xl p-[1.5px] text-center ' +
   'bg-gradient-to-br from-fuchsia-400 via-violet-500 to-fuchsia-500 ' +
   'shadow-[0_0_20px_-3px_rgba(217,70,239,0.6),0_0_44px_-18px_rgba(106,0,255,0.9)] transition ' +
   'hover:brightness-110 active:scale-[0.98] ' +
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
 
 const TEMPLATE_INNER =
-  'flex min-h-[74px] flex-col items-center justify-center gap-1.5 rounded-[14.5px] ' +
-  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-2';
+  'flex h-full min-h-[104px] flex-col items-center justify-center gap-2.5 rounded-[14.5px] ' +
+  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-3';
 
 const TEMPLATE_LABEL =
   'whitespace-nowrap text-[length:max(10.5px,3.2cqw)] font-bold leading-tight text-white';
@@ -124,18 +129,16 @@ export const StudioView: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[#07080C] pb-28 text-stone-100">
+    <div className="relative min-h-screen overflow-x-hidden bg-[#07080C] text-stone-100">
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[460px] bg-[radial-gradient(ellipse_at_top,rgba(106,0,255,0.26),transparent_68%)]"
       />
 
-      <header className="sticky top-0 z-30 flex items-center justify-center bg-[#07080C]/70 px-4 py-2.5 backdrop-blur-xl">
-        <Logo size="md" />
-        <h1 className="sr-only">Creator Studio</h1>
-      </header>
+      <h1 className="sr-only">Creator Studio</h1>
 
-      <main className="relative mx-auto max-w-xl space-y-4 px-4 pt-2">
+      {/* The bottom padding keeps the content clear of the floating bottom navigation, so the block is centred in the visible area above it. */}
+      <main className="relative mx-auto flex min-h-[100svh] max-w-xl flex-col justify-center gap-5 px-2.5 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3">
         {/* 1. Create Own / Face Swap */}
         <button
           type="button"
@@ -253,25 +256,25 @@ export const StudioView: React.FC = () => {
         )}
 
         {/* 3. Bottom row: three equally sized buttons */}
-        <div className="@container grid grid-cols-3 gap-2.5 sm:gap-3">
+        <div className="@container grid min-h-[107px] max-h-[150px] grow grid-cols-3 gap-2.5 sm:gap-3">
           <button type="button" onClick={() => openTemplates('video')} className={TEMPLATE_FRAME}>
             <span className={TEMPLATE_INNER}>
-              <Clapperboard className="h-7 w-7 text-fuchsia-300 drop-shadow-[0_0_8px_rgba(217,70,239,0.85)]" aria-hidden="true" />
+              <Clapperboard className="h-9 w-9 text-fuchsia-300 drop-shadow-[0_0_8px_rgba(217,70,239,0.85)]" aria-hidden="true" />
               <span className={TEMPLATE_LABEL}>Video Templates</span>
             </span>
           </button>
 
           <button type="button" onClick={() => openTemplates('photo')} className={TEMPLATE_FRAME}>
             <span className={TEMPLATE_INNER}>
-              <ImageIcon className="h-7 w-7 text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]" aria-hidden="true" />
+              <ImageIcon className="h-9 w-9 text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]" aria-hidden="true" />
               <span className={TEMPLATE_LABEL}>Photo Templates</span>
             </span>
           </button>
 
           <button type="button" onClick={() => setTutorialOpen(true)} className={TEMPLATE_FRAME}>
             <span className={TEMPLATE_INNER}>
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border-2 border-[#f5d77f] text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]">
-                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg border-2 border-[#f5d77f] text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]">
+                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
               </span>
               <span className={TEMPLATE_LABEL}>Tutorial Video</span>
             </span>
