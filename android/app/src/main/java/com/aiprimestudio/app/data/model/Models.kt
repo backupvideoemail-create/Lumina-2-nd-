@@ -263,13 +263,23 @@ data class GenerationItem(
     @SerializedName("avatarMode") val avatarMode: String? = null,
     @SerializedName("avatarProfileId") val avatarProfileId: String? = null,
     @SerializedName("avatarName") val avatarName: String? = null,
+    @SerializedName("voiceMode") val voiceMode: String? = null,
+    @SerializedName("voiceLanguage") val voiceLanguage: String? = null,
+    @SerializedName("presetVoiceId") val presetVoiceId: String? = null,
+    @SerializedName("spokenScript") val spokenScript: String? = null,
     @SerializedName("creditCost") val creditCost: Int? = null,
+    @SerializedName("excessRefundCredits") val excessRefundCredits: Int? = null,
+    @SerializedName("excessRefunded") val excessRefunded: Boolean? = null,
     @SerializedName("refundStatus") val refundStatus: String? = null,
     @SerializedName("submissionState") val submissionState: String? = null,
     @SerializedName("error") val error: String? = null
 ) {
     val isAvatarGeneration: Boolean
-        get() = workflow == "AVATAR_LIP_SYNC" || templateId == "ai_avatar_lip_sync" || !avatarMode.isNullOrBlank()
+        get() = workflow == "AVATAR_LIP_SYNC" ||
+            workflow == "AVATAR_SPEAK_SCRIPT" ||
+            templateId == "ai_avatar_lip_sync" ||
+            templateId == "ai_avatar_speak_script" ||
+            !avatarMode.isNullOrBlank()
 
     val effectiveResultUrl: String?
         get() {
@@ -304,14 +314,22 @@ data class AiAvatarGateStateResponse(
     @SerializedName("providerReady") val providerReady: Boolean = false,
     @SerializedName("modeAReady") val modeAReady: Boolean? = null,
     @SerializedName("modeBReady") val modeBReady: Boolean? = null,
+    @SerializedName("modeBPresetReady") val modeBPresetReady: Boolean? = null,
+    @SerializedName("modeBMyVoiceReady") val modeBMyVoiceReady: Boolean? = null,
     @SerializedName("source") val source: String = "env_default_off",
     @SerializedName("reason") val reason: String = "AI Avatar Studio status unavailable."
 ) {
     val effectiveModeAReady: Boolean
         get() = enabled && (modeAReady ?: providerReady)
 
+    val effectiveModeBPresetReady: Boolean
+        get() = enabled && (modeBPresetReady == true)
+
+    val effectiveModeBMyVoiceReady: Boolean
+        get() = enabled && (modeBMyVoiceReady == true)
+
     val effectiveModeBReady: Boolean
-        get() = modeBReady == true
+        get() = enabled && (modeBReady == true || effectiveModeBPresetReady || effectiveModeBMyVoiceReady)
 }
 
 data class AiAvatarConsentRecordDto(
@@ -411,6 +429,11 @@ data class AiAvatarQuoteRequest(
     @SerializedName("audioBase64") val audioBase64: String? = null,
     @SerializedName("audioFileName") val audioFileName: String? = null,
     @SerializedName("audioFileId") val audioFileId: String? = null,
+    @SerializedName("voiceMode") val voiceMode: String? = null,
+    @SerializedName("voiceLanguage") val voiceLanguage: String? = null,
+    @SerializedName("presetVoiceId") val presetVoiceId: String? = null,
+    @SerializedName("spokenScript") val spokenScript: String? = null,
+    @SerializedName("voiceSpeed") val voiceSpeed: Double? = null,
     @SerializedName("audioRightsAcknowledged") val audioRightsAcknowledged: Boolean,
     @SerializedName("visualDirection") val visualDirection: String? = null
 )
@@ -424,6 +447,18 @@ data class AiAvatarQuoteDto(
     @SerializedName("audioFileId") val audioFileId: String = "",
     @SerializedName("audioSha256") val audioSha256: String = "",
     @SerializedName("audioRightsAuditRef") val audioRightsAuditRef: String = "",
+    @SerializedName("voiceMode") val voiceMode: String? = null,
+    @SerializedName("voiceLanguage") val voiceLanguage: String? = null,
+    @SerializedName("presetVoiceId") val presetVoiceId: String? = null,
+    @SerializedName("presetVoiceLabel") val presetVoiceLabel: String? = null,
+    @SerializedName("speechModelId") val speechModelId: String? = null,
+    @SerializedName("estimatedSeconds") val estimatedSeconds: Int? = null,
+    @SerializedName("maxEstimatedSeconds") val maxEstimatedSeconds: Int? = null,
+    @SerializedName("speechCredits") val speechCredits: Int? = null,
+    @SerializedName("estimatedVideoCredits") val estimatedVideoCredits: Int? = null,
+    @SerializedName("maxVideoCredits") val maxVideoCredits: Int? = null,
+    @SerializedName("estimatedCredits") val estimatedCredits: Int? = null,
+    @SerializedName("voiceConsentAuditRef") val voiceConsentAuditRef: String? = null,
     @SerializedName("providerDiscountedPriceUsd") val providerDiscountedPriceUsd: Double = 0.0,
     @SerializedName("providerListPriceUsd") val providerListPriceUsd: Double = 0.0,
     @SerializedName("providerDiscountRate") val providerDiscountRate: Double = 0.0,
@@ -460,6 +495,11 @@ data class AiAvatarGenerateRequest(
     @SerializedName("audioBase64") val audioBase64: String? = null,
     @SerializedName("audioFileName") val audioFileName: String? = null,
     @SerializedName("audioFileId") val audioFileId: String? = null,
+    @SerializedName("voiceMode") val voiceMode: String? = null,
+    @SerializedName("voiceLanguage") val voiceLanguage: String? = null,
+    @SerializedName("presetVoiceId") val presetVoiceId: String? = null,
+    @SerializedName("spokenScript") val spokenScript: String? = null,
+    @SerializedName("voiceSpeed") val voiceSpeed: Double? = null,
     @SerializedName("audioRightsAcknowledged") val audioRightsAcknowledged: Boolean,
     @SerializedName("visualDirection") val visualDirection: String? = null,
     @SerializedName("confirmedCreditCost") val confirmedCreditCost: Int? = null,
@@ -472,14 +512,23 @@ data class AiAvatarGenerationDto(
     @SerializedName("templateId") val templateId: String? = null,
     @SerializedName("templateTitle") val templateTitle: String? = null,
     @SerializedName("templateType") val templateType: String? = null,
+    @SerializedName("workflow") val workflow: String? = null,
     @SerializedName("status") val status: String = "processing",
     @SerializedName("refundStatus") val refundStatus: String? = null,
     @SerializedName("submissionState") val submissionState: String? = null,
     @SerializedName("resultMediaUrl") val resultMediaUrl: String? = null,
     @SerializedName("creditCost") val creditCost: Int? = null,
+    @SerializedName("reconciledCostCredits") val reconciledCostCredits: Int? = null,
+    @SerializedName("excessRefundCredits") val excessRefundCredits: Int? = null,
+    @SerializedName("excessRefunded") val excessRefunded: Boolean? = null,
     @SerializedName("avatarMode") val avatarMode: String? = null,
     @SerializedName("avatarProfileId") val avatarProfileId: String? = null,
     @SerializedName("avatarName") val avatarName: String? = null,
+    @SerializedName("voiceMode") val voiceMode: String? = null,
+    @SerializedName("voiceLanguage") val voiceLanguage: String? = null,
+    @SerializedName("presetVoiceId") val presetVoiceId: String? = null,
+    @SerializedName("spokenScript") val spokenScript: String? = null,
+    @SerializedName("speechStatus") val speechStatus: String? = null,
     @SerializedName("audioFileId") val audioFileId: String? = null,
     @SerializedName("providerStatus") val providerStatus: String? = null,
     @SerializedName("createdAt") val createdAt: String? = null,

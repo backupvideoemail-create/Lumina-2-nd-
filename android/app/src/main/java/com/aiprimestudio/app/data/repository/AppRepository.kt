@@ -543,7 +543,13 @@ class AppRepository(
         }
     }
 
-    suspend fun quoteAiAvatarModeA(request: AiAvatarQuoteRequest): Result<AiAvatarQuoteDto> {
+    suspend fun quoteAiAvatarModeA(request: AiAvatarQuoteRequest): Result<AiAvatarQuoteDto> =
+        quoteAiAvatar(request.copy(mode = "lip_sync"))
+
+    suspend fun quoteAiAvatarModeB(request: AiAvatarQuoteRequest): Result<AiAvatarQuoteDto> =
+        quoteAiAvatar(request.copy(mode = "speak_script"))
+
+    suspend fun quoteAiAvatar(request: AiAvatarQuoteRequest): Result<AiAvatarQuoteDto> {
         val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to preview live pricing"))
         return try {
             val response = apiService.quoteAiAvatar("Bearer $currentToken", request)
@@ -568,7 +574,13 @@ class AppRepository(
         }
     }
 
-    suspend fun generateAiAvatarModeA(request: AiAvatarGenerateRequest): Result<AiAvatarGenerateResponse> {
+    suspend fun generateAiAvatarModeA(request: AiAvatarGenerateRequest): Result<AiAvatarGenerateResponse> =
+        generateAiAvatar(request.copy(mode = "lip_sync"))
+
+    suspend fun generateAiAvatarModeB(request: AiAvatarGenerateRequest): Result<AiAvatarGenerateResponse> =
+        generateAiAvatar(request.copy(mode = "speak_script"))
+
+    suspend fun generateAiAvatar(request: AiAvatarGenerateRequest): Result<AiAvatarGenerateResponse> {
         val currentToken = _token.value ?: return Result.failure(Exception("Sign in with Google to generate Avatar video"))
         return try {
             val response = apiService.generateAiAvatar("Bearer $currentToken", request)

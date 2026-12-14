@@ -93,13 +93,21 @@ async function runAndroidAvatarVerification() {
 
   assert(
     modelsSrc.includes('AiAvatarGateStateResponse') &&
+      modelsSrc.includes('modeBPresetReady') &&
+      modelsSrc.includes('modeBMyVoiceReady') &&
+      modelsSrc.includes('AVATAR_SPEAK_SCRIPT') &&
       modelsSrc.includes('AiAvatarProfileDto') &&
       modelsSrc.includes('AiAvatarQuoteRequest') &&
       modelsSrc.includes('AiAvatarGenerateRequest') &&
+      modelsSrc.includes('voiceMode') &&
+      modelsSrc.includes('voiceLanguage') &&
+      modelsSrc.includes('presetVoiceId') &&
+      modelsSrc.includes('spokenScript') &&
+      modelsSrc.includes('voiceSpeed') &&
       modelsSrc.includes('confirmedCreditCost') &&
       modelsSrc.includes('idempotencyKey') &&
       modelsSrc.includes('SignedMediaUrlResponse'),
-    'Models.kt defines complete Mode A Avatar DTOs matching server.ts payloads'
+    'Models.kt defines complete Mode A & Mode B Avatar DTOs matching server.ts payloads'
   );
 
   assert(
@@ -110,10 +118,12 @@ async function runAndroidAvatarVerification() {
       repoSrc.includes('deleteAvatarProfile') &&
       repoSrc.includes('quoteAiAvatarModeA') &&
       repoSrc.includes('generateAiAvatarModeA') &&
+      repoSrc.includes('quoteAiAvatarModeB') &&
+      repoSrc.includes('generateAiAvatarModeB') &&
       repoSrc.includes('pollAiAvatarJob') &&
       repoSrc.includes('resolveAuthorizedMediaUrl') &&
       repoSrc.includes('_avatarProfiles.value = emptyList()'),
-    'AppRepository.kt implements Avatar CRUD, quote/generate/poll, R2 signed delivery resolution, and logout state clear'
+    'AppRepository.kt implements Avatar CRUD, Mode A & B quote/generate/poll, R2 signed delivery resolution, and logout state clear'
   );
 
   assert(
@@ -121,6 +131,7 @@ async function runAndroidAvatarVerification() {
       avatarScreenSrc.includes('MAX_AVATAR_PHOTO_BYTES = 10L * 1024L * 1024L') &&
       avatarScreenSrc.includes('MAX_AVATAR_AUDIO_BYTES = 20L * 1024L * 1024L') &&
       avatarScreenSrc.includes('MAX_AVATAR_AUDIO_SECONDS = 600') &&
+      avatarScreenSrc.includes('MAX_AVATAR_SCRIPT_CHARS = 500') &&
       avatarScreenSrc.includes('MediaMetadataRetriever') &&
       avatarScreenSrc.includes('needsPhotoConsent') &&
       avatarScreenSrc.includes('needsVoiceConsent') &&
@@ -130,11 +141,17 @@ async function runAndroidAvatarVerification() {
       avatarScreenSrc.includes('shouldPreserveIdempotencyKey') &&
       avatarScreenSrc.includes('delay(2500L)') &&
       avatarScreenSrc.includes('VideoView') &&
-      avatarScreenSrc.includes('MODE B · NOT READY') &&
+      avatarScreenSrc.includes('AvatarSubScreen.SPEAK_SCRIPT') &&
+      avatarScreenSrc.includes('SpeakScriptModeBView') &&
+      avatarScreenSrc.includes('preset_ai') &&
+      avatarScreenSrc.includes('my_voice') &&
+      avatarScreenSrc.includes('AVATAR_PRESET_VOICES') &&
+      avatarScreenSrc.includes('AVATAR_VOICE_SPEEDS') &&
       avatarScreenSrc.includes('COMING SOON') &&
       avatarScreenSrc.includes('authorizedImageRequest') &&
-      !avatarScreenSrc.includes('WAVESPEED_API_KEY'),
-    'AvatarScreen.kt enforces 5-profile cap, media limits, separate conditional consents, live quote & reprice, idempotency, polling, R2 playback, and gated Mode B/C without WaveSpeed keys'
+      !avatarScreenSrc.includes('WAVESPEED_API_KEY') &&
+      !avatarScreenSrc.includes('GEMINI_API_KEY'),
+    'AvatarScreen.kt enforces 5-profile cap, media limits, separate conditional consents, Mode A & Mode B (Preset AI + My Voice) flows, live quote & reprice, idempotency, polling, R2 playback, and Mode C Coming Soon without exposing API keys'
   );
 
   assert(
@@ -187,6 +204,9 @@ async function runAndroidAvatarVerification() {
   let waveSpeedPriceUsd = 0.25;
   let mockWaveSpeedJobState = 'processing';
   let ticketCounter = 0;
+  let wsSubmitCounter = 0;
+  const geminiTtsRequests: Array<{ spokenScript: string; voiceId: string; voiceLanguage: string }> = [];
+  const infiniteTalkPrompts: string[] = [];
 
   setFxTestState({
     rate: 84.0,
@@ -233,26 +253,61 @@ async function runAndroidAvatarVerification() {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
-    if (url.endsWith('/api/v3/wavespeed-ai/infinitetalk-fast') && method === 'POST') {
+    if (url.endsWith('/api/v3/wavespeed-ai/omnivoice/voice-clone') && method === 'POST') {
+      wsSubmitCounter++;
+      const predId = `ws_pred_android_omni_${wsSubmitCounter}`;
       return new Response(
         JSON.stringify({
           code: 200,
           data: {
-            id: 'ws_pred_android_1',
+            id: predId,
             status: 'created',
-            urls: { get: 'https://api.wavespeed.ai/api/v3/predictions/ws_pred_android_1/result' }
+            urls: { get: `https://api.wavespeed.ai/api/v3/predictions/${predId}/result` }
           }
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
-    if (url.includes('/api/v3/predictions/ws_pred_android_1/result') && method === 'GET') {
+    if (url.endsWith('/api/v3/wavespeed-ai/infinitetalk-fast') && method === 'POST') {
+      wsSubmitCounter++;
+      try {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : null;
+        if (parsed?.prompt) infiniteTalkPrompts.push(String(parsed.prompt));
+      } catch {}
+      const predId = `ws_pred_android_video_${wsSubmitCounter}`;
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            id: predId,
+            status: 'created',
+            urls: { get: `https://api.wavespeed.ai/api/v3/predictions/${predId}/result` }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/v3/predictions/') && url.endsWith('/result') && method === 'GET') {
+      const predId = url.split('/predictions/')[1].split('/result')[0];
+      if (predId.startsWith('ws_pred_android_omni_')) {
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              id: predId,
+              status: 'completed',
+              outputs: ['https://cdn.wavespeed.example/output/android_omni_speech.wav']
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (mockWaveSpeedJobState === 'completed') {
         return new Response(
           JSON.stringify({
             code: 200,
             data: {
-              id: 'ws_pred_android_1',
+              id: predId,
               status: 'completed',
               outputs: ['https://cdn.wavespeed.example/output/final_avatar.mp4']
             }
@@ -261,9 +316,15 @@ async function runAndroidAvatarVerification() {
         );
       }
       return new Response(
-        JSON.stringify({ code: 200, data: { id: 'ws_pred_android_1', status: 'processing', outputs: [] } }),
+        JSON.stringify({ code: 200, data: { id: predId, status: 'processing', outputs: [] } }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
+    }
+    if (url === 'https://cdn.wavespeed.example/output/android_omni_speech.wav') {
+      return new Response(Buffer.from(WAV_AUDIO_DATA_URL.split(',')[1], 'base64'), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav' }
+      });
     }
     if (url === 'https://cdn.wavespeed.example/output/final_avatar.mp4') {
       return new Response(TINY_MP4_BUFFER, {
@@ -283,7 +344,20 @@ async function runAndroidAvatarVerification() {
         : null,
     waveSpeedFetchImpl: waveSpeedMockFetch,
     waveSpeedDnsLookup: async () => [{ address: '93.184.216.34' }],
-    avatarAudioDurationProbe: async () => 12,
+    avatarGeminiTtsImpl: async (req) => {
+      geminiTtsRequests.push({
+        spokenScript: req.spokenScript,
+        voiceId: req.voiceId,
+        voiceLanguage: req.voiceLanguage
+      });
+      return {
+        audioBuffer: Buffer.from(WAV_AUDIO_DATA_URL.split(',')[1], 'base64'),
+        mimeType: 'audio/wav',
+        ext: 'wav',
+        modelUsed: 'gemini-3.8-flash-lite-tts'
+      };
+    },
+    avatarAudioDurationProbe: async () => 5,
     resetRateLimits: true
   });
 
@@ -470,6 +544,189 @@ async function runAndroidAvatarVerification() {
     assert(
       signedUrlRes.status === 200 && signedUrlBody.success === true && Boolean(signedUrlBody.url),
       'GET /api/media/:fileId/signed-url authorizes private Avatar video playback/download for owner'
+    );
+
+    console.log('\n=== SUITE 4: Isolated Express API Contract for Android Mode B (Preset AI + My Voice OmniVoice) ===');
+    await db.creditWallet(loginJson.user.id, 300, 'Android Mode B seed credits', 'seed_android_avatar_modeb');
+
+    const gateB = await (await fetch(`${baseUrl}/api/features/ai-avatar`)).json();
+    assert(
+      gateB.enabled === true && gateB.modeBPresetReady === true && gateB.modeBMyVoiceReady === true,
+      'GET /api/features/ai-avatar reports modeBPresetReady=true and modeBMyVoiceReady=true for Android client'
+    );
+
+    // 4.1 My Voice without saved voice sample rejects cleanly before any WaveSpeed quote call
+    const noVoiceRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId,
+        jobSessionId: 'job_android_b_missing_voice',
+        voiceMode: 'my_voice',
+        voiceLanguage: 'hi-IN',
+        spokenScript: 'नमस्ते, मेरी आवाज़ जाँचें।',
+        voiceSpeed: 1.0,
+        audioRightsAcknowledged: true
+      })
+    });
+    const noVoiceBody = await noVoiceRes.json();
+    assert(
+      noVoiceRes.status === 400 && noVoiceBody.code === 'AVATAR_VOICE_SAMPLE_REQUIRED',
+      'Mode B my_voice blocks quote with 400 AVATAR_VOICE_SAMPLE_REQUIRED when profile lacks saved voice sample'
+    );
+
+    // 4.2 AI Preset Voice Hindi Devanagari quote -> generate -> poll -> My Creations & private R2 signed URL
+    waveSpeedPriceUsd = 0.2;
+    const hindiScript = 'नमस्ते दोस्तों! यह AI Prime Studio का Android Mode B डेमो है।';
+    const visualDir = 'Warm studio smile, gentle head motion';
+    const bPresetQuoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId,
+        jobSessionId: 'job_android_b_preset',
+        voiceMode: 'preset_ai',
+        voiceLanguage: 'hi-IN',
+        presetVoiceId: 'Kore',
+        spokenScript: hindiScript,
+        voiceSpeed: 1.0,
+        visualDirection: visualDir,
+        audioRightsAcknowledged: true
+      })
+    });
+    const bPresetQuoteBody = await bPresetQuoteRes.json();
+    const bPresetQuote = bPresetQuoteBody?.quote;
+    assert(
+      bPresetQuoteRes.status === 200 &&
+        bPresetQuote?.mode === 'speak_script' &&
+        bPresetQuote?.voiceMode === 'preset_ai' &&
+        bPresetQuote?.markupPercent === 40 &&
+        bPresetQuote?.creditsRequired > 0 &&
+        (bPresetQuote?.estimatedCredits || 0) <= bPresetQuote?.creditsRequired &&
+        geminiTtsRequests.length === 0,
+      `Mode B preset_ai quote returns est=${bPresetQuote?.estimatedCredits} vs reserve=${bPresetQuote?.creditsRequired} with 40% markup and 0 premature TTS calls`
+    );
+
+    mockWaveSpeedJobState = 'completed';
+    const bPresetGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId,
+        jobSessionId: 'job_android_b_preset',
+        quoteId: bPresetQuote.quoteId,
+        voiceMode: 'preset_ai',
+        voiceLanguage: 'hi-IN',
+        presetVoiceId: 'Kore',
+        spokenScript: hindiScript,
+        voiceSpeed: 1.0,
+        visualDirection: visualDir,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: bPresetQuote.creditsRequired,
+        idempotencyKey: 'idem_android_b_preset_1'
+      })
+    });
+    const bPresetGenBody = await bPresetGenRes.json();
+    const bPresetGenId = bPresetGenBody?.generation?.id;
+    assert(
+      bPresetGenRes.status === 200 &&
+        Boolean(bPresetGenId) &&
+        bPresetGenBody?.generation?.workflow === 'AVATAR_SPEAK_SCRIPT' &&
+        geminiTtsRequests.length === 1 &&
+        geminiTtsRequests[0].spokenScript === hindiScript &&
+        !geminiTtsRequests[0].spokenScript.includes(visualDir) &&
+        infiniteTalkPrompts.includes(visualDir),
+      'Mode B preset_ai synthesizes exact Hindi Devanagari script isolated from visualDirection and submits InfiniteTalk Fast'
+    );
+
+    await new Promise((r) => setTimeout(r, 1700));
+    const bPresetJobBody = await (
+      await fetch(`${baseUrl}/api/ai-avatar/jobs/${bPresetGenId}`, { headers: { Authorization: bearer } })
+    ).json();
+    const bPresetCreations = await (await fetch(`${baseUrl}/api/generations`, { headers: { Authorization: bearer } })).json();
+    const bPresetCreationMatch = (bPresetCreations?.generations || []).find((g: any) => g.id === bPresetGenId);
+    const bPresetSigned = await (
+      await fetch(`${baseUrl}${bPresetJobBody.resultMediaUrl}/signed-url`, { headers: { Authorization: bearer } })
+    ).json();
+    assert(
+      bPresetJobBody?.status === 'completed' &&
+        String(bPresetJobBody?.resultMediaUrl || '').startsWith('/api/media/') &&
+        Boolean(bPresetCreationMatch) &&
+        bPresetCreationMatch.workflow === 'AVATAR_SPEAK_SCRIPT' &&
+        bPresetSigned?.success === true &&
+        Boolean(bPresetSigned?.url),
+      'Mode B preset_ai completes with private R2 /api/media/ output, signed playback URL, and My Creations persistence'
+    );
+
+    // 4.3 Attach voice sample with consent -> My Voice (OmniVoice Stage 1 -> InfiniteTalk Fast Stage 2 -> completed)
+    const addVoiceRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${profileId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        voiceSampleBase64: WAV_AUDIO_DATA_URL,
+        voiceSampleName: 'my_voice_sample.wav',
+        voiceConsentAccepted: true
+      })
+    });
+    assert(addVoiceRes.status === 200 && (await addVoiceRes.json())?.profile?.voiceConsentAccepted === true, 'Profile updated with consented voice sample for Mode B My Voice');
+
+    const bOmniQuoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId,
+        jobSessionId: 'job_android_b_omni',
+        voiceMode: 'my_voice',
+        voiceLanguage: 'hi-IN',
+        spokenScript: 'यह मेरी अपनी आवाज़ का Android टेस्ट है।',
+        voiceSpeed: 1.15,
+        audioRightsAcknowledged: true
+      })
+    });
+    const bOmniQuote = (await bOmniQuoteRes.json())?.quote;
+    assert(
+      bOmniQuoteRes.status === 200 && bOmniQuote?.voiceMode === 'my_voice' && bOmniQuote?.creditsRequired > 0,
+      `Mode B my_voice live quote succeeded (${bOmniQuote?.creditsRequired} credits reserve)`
+    );
+
+    const bOmniGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId,
+        jobSessionId: 'job_android_b_omni',
+        quoteId: bOmniQuote.quoteId,
+        voiceMode: 'my_voice',
+        voiceLanguage: 'hi-IN',
+        spokenScript: 'यह मेरी अपनी आवाज़ का Android टेस्ट है।',
+        voiceSpeed: 1.15,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: bOmniQuote.creditsRequired,
+        idempotencyKey: 'idem_android_b_omni_1'
+      })
+    });
+    const bOmniGenId = (await bOmniGenRes.json())?.generation?.id;
+    await new Promise((r) => setTimeout(r, 1700));
+    const bOmniJob1 = await (await fetch(`${baseUrl}/api/ai-avatar/jobs/${bOmniGenId}`, { headers: { Authorization: bearer } })).json();
+    await new Promise((r) => setTimeout(r, 1700));
+    const bOmniJob2 = await (await fetch(`${baseUrl}/api/ai-avatar/jobs/${bOmniGenId}`, { headers: { Authorization: bearer } })).json();
+    const bOmniSigned = await (
+      await fetch(`${baseUrl}${bOmniJob2.resultMediaUrl}/signed-url`, { headers: { Authorization: bearer } })
+    ).json();
+    assert(
+      bOmniGenRes.status === 200 &&
+        Boolean(bOmniGenId) &&
+        bOmniJob1?.generation?.speechStatus === 'completed' &&
+        bOmniJob2?.status === 'completed' &&
+        String(bOmniJob2?.resultMediaUrl || '').startsWith('/api/media/') &&
+        bOmniSigned?.success === true &&
+        Boolean(bOmniSigned?.url),
+      'Mode B my_voice transitions Stage 1 OmniVoice -> Stage 2 InfiniteTalk Fast -> completed private R2 MP4 & signed URL'
     );
   } finally {
     (mediaStorage as any).saveMedia = origSaveMedia;
