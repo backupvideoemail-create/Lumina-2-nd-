@@ -80,7 +80,7 @@ const TEMPLATE_FRAME =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
 
 const TEMPLATE_INNER =
-  'flex min-h-[98px] flex-col items-center justify-center gap-2 rounded-[14.5px] ' +
+  'flex min-h-[114px] flex-col items-center justify-center gap-2 rounded-[14.5px] ' +
   'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-3';
 
 const TEMPLATE_LABEL =
