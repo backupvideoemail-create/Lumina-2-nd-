@@ -79,8 +79,8 @@ const TEMPLATE_FRAME =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
 
 const TEMPLATE_INNER =
-  'flex h-full min-h-[104px] flex-col items-center justify-center gap-2.5 rounded-[14.5px] ' +
-  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-3';
+  'flex min-h-[74px] flex-col items-center justify-center gap-1.5 rounded-[14.5px] ' +
+  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-2';
 
 const TEMPLATE_LABEL =
   'whitespace-nowrap text-[length:max(10.5px,3.2cqw)] font-bold leading-tight text-white';
@@ -138,7 +138,7 @@ export const StudioView: React.FC = () => {
       <h1 className="sr-only">Creator Studio</h1>
 
       {/* The bottom padding keeps the content clear of the floating bottom navigation, so the block is centred in the visible area above it. */}
-      <main className="relative mx-auto flex min-h-[100svh] max-w-xl flex-col justify-center gap-5 px-2.5 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3">
+      <main className="relative mx-auto flex min-h-[100svh] max-w-2xl flex-col justify-center gap-4 px-1.5 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3">
         {/* 1. Create Own / Face Swap */}
         <button
           type="button"
@@ -256,24 +256,24 @@ export const StudioView: React.FC = () => {
         )}
 
         {/* 3. Bottom row: three equally sized buttons */}
-        <div className="@container grid min-h-[107px] max-h-[150px] grow grid-cols-3 gap-2.5 sm:gap-3">
+        <div className="@container grid grid-cols-3 gap-2.5 sm:gap-3">
           <button type="button" onClick={() => openTemplates('video')} className={TEMPLATE_FRAME}>
             <span className={TEMPLATE_INNER}>
-              <Clapperboard className="h-9 w-9 text-fuchsia-300 drop-shadow-[0_0_8px_rgba(217,70,239,0.85)]" aria-hidden="true" />
+              <Clapperboard className="h-7 w-7 text-fuchsia-300 drop-shadow-[0_0_8px_rgba(217,70,239,0.85)]" aria-hidden="true" />
               <span className={TEMPLATE_LABEL}>Video Templates</span>
             </span>
           </button>
 
           <button type="button" onClick={() => openTemplates('photo')} className={TEMPLATE_FRAME}>
             <span className={TEMPLATE_INNER}>
-              <ImageIcon className="h-9 w-9 text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]" aria-hidden="true" />
+              <ImageIcon className="h-7 w-7 text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]" aria-hidden="true" />
               <span className={TEMPLATE_LABEL}>Photo Templates</span>
             </span>
           </button>
 
           <button type="button" onClick={() => setTutorialOpen(true)} className={TEMPLATE_FRAME}>
             <span className={TEMPLATE_INNER}>
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg border-2 border-[#f5d77f] text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]">
+              <span className="flex h-7 w-7 items-center justify-center rounded-md border-2 border-[#f5d77f] text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]">
                 <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
               </span>
               <span className={TEMPLATE_LABEL}>Tutorial Video</span>
