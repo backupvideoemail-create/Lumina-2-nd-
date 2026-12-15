@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowRight, Clapperboard, Image as ImageIcon, Lock, Menu, Play, Sparkles } from 'lucide-react';
+import { ArrowRight, Lock, Menu, Play, Sparkles } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Logo } from '../components/Logo';
 import { AvatarStudioShell } from '../components/avatar/AvatarStudioShell';
 import { TutorialPlayerModal } from '../components/FaceSwapHelpModal';
 import faceSwapArtImg from '../assets/images/studio_hub_faceswap_art.webp';
 import avatarArtImg from '../assets/images/studio_hub_avatar_art.webp';
+import videoTplBtnImg from '../assets/images/studio_btn_video.webp';
+import photoTplBtnImg from '../assets/images/studio_btn_photo.webp';
+import tutorialBtnImg from '../assets/images/studio_btn_tutorial.webp';
 
 /**
  * Creator Studio Hub — Owner-approved final layout (Image 2).
@@ -71,20 +74,6 @@ const CTA_PILL_OFF =
 
 const FACESWAP_PILL_POS: React.CSSProperties = { left: '17.4%', top: '78.8%', width: '65.2%', height: '19.6%' };
 const AVATAR_PILL_POS: React.CSSProperties = { left: '14.6%', top: '81.4%', width: '70.8%', height: '17.2%' };
-
-const TEMPLATE_FRAME =
-  'group relative block h-full rounded-2xl p-[1.5px] text-center ' +
-  'bg-gradient-to-br from-fuchsia-400 via-violet-500 to-fuchsia-500 ' +
-  'shadow-[0_0_20px_-3px_rgba(217,70,239,0.6),0_0_44px_-18px_rgba(106,0,255,0.9)] transition ' +
-  'hover:brightness-110 active:scale-[0.98] ' +
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
-
-const TEMPLATE_INNER =
-  'flex min-h-[114px] flex-col items-center justify-center gap-2 rounded-[14.5px] ' +
-  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-3';
-
-const TEMPLATE_LABEL =
-  'whitespace-nowrap text-[length:max(10.5px,3.2cqw)] font-bold leading-tight text-white';
 
 const RunningLight: React.FC<{ seconds: number; light: string }> = ({ seconds, light }) => (
   <span
@@ -286,30 +275,23 @@ export const StudioView: React.FC = () => {
           </div>
         )}
 
-        {/* 3. Bottom row: three equally sized buttons */}
-        <div className="@container grid grid-cols-3 gap-2.5 sm:gap-3">
-          <button type="button" onClick={() => openTemplates('video')} className={TEMPLATE_FRAME}>
-            <span className={TEMPLATE_INNER}>
-              <Clapperboard className="h-7 w-7 text-fuchsia-300 drop-shadow-[0_0_8px_rgba(217,70,239,0.85)]" aria-hidden="true" />
-              <span className={TEMPLATE_LABEL}>Video Templates</span>
-            </span>
-          </button>
-
-          <button type="button" onClick={() => openTemplates('photo')} className={TEMPLATE_FRAME}>
-            <span className={TEMPLATE_INNER}>
-              <ImageIcon className="h-7 w-7 text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]" aria-hidden="true" />
-              <span className={TEMPLATE_LABEL}>Photo Templates</span>
-            </span>
-          </button>
-
-          <button type="button" onClick={() => setTutorialOpen(true)} className={TEMPLATE_FRAME}>
-            <span className={TEMPLATE_INNER}>
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border-2 border-[#f5d77f] text-[#f5d77f] drop-shadow-[0_0_8px_rgba(245,215,127,0.7)]">
-                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              </span>
-              <span className={TEMPLATE_LABEL}>Tutorial Video</span>
-            </span>
-          </button>
+        {/* 3. Bottom row: three cinematic artwork buttons (labels are part of the artwork; aria-labels keep them accessible) */}
+        <div className="grid grid-cols-3 gap-1 sm:gap-2">
+          {[
+            { label: 'Video Templates', src: videoTplBtnImg, onClick: () => openTemplates('video') },
+            { label: 'Photo Templates', src: photoTplBtnImg, onClick: () => openTemplates('photo') },
+            { label: 'Tutorial Video', src: tutorialBtnImg, onClick: () => setTutorialOpen(true) }
+          ].map((b) => (
+            <button
+              key={b.label}
+              type="button"
+              onClick={b.onClick}
+              aria-label={b.label}
+              className="block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]"
+            >
+              <img src={b.src} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
+            </button>
+          ))}
         </div>
       </main>
 
