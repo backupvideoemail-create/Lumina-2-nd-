@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Clapperboard, Image as ImageIcon, Lock, Play } from 'lucide-react';
+import { ArrowRight, Clapperboard, Image as ImageIcon, Lock, Menu, Play, Sparkles } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { Logo } from '../components/Logo';
 import { AvatarStudioShell } from '../components/avatar/AvatarStudioShell';
 import { TutorialPlayerModal } from '../components/FaceSwapHelpModal';
 import faceSwapArtImg from '../assets/images/studio_hub_faceswap_art.webp';
@@ -24,9 +25,9 @@ import avatarArtImg from '../assets/images/studio_hub_avatar_art.webp';
  * It only exists while this screen is mounted, so no other screen is affected.
  * The three bottom buttons use a static glowing outline (no animation).
  *
- * Size pass (visual only): the top logo strip was removed (the page title stays as a screen-reader h1),
+ * Size pass (visual only): the top bar is the same as Home's (menu, logo, Get Pro / Credits),
  * the side padding is slightly smaller so both hero cards are a little wider, and the three bottom buttons
- * are taller. The content block is vertically centred in the space above the bottom navigation, so the whole
+ * keep their compact size. The content block is vertically centred in the space above the bottom navigation, so the whole
  * hub fits on one phone screen with no empty band at the bottom. Artwork aspect ratios and every overlay
  * position are unchanged, so the baked-in buttons in the artwork still line up with the HTML pills.
  */
@@ -105,7 +106,10 @@ export const StudioView: React.FC = () => {
     setActiveTab,
     aiAvatarGate,
     isAdmin,
-    serverAdminVerified
+    serverAdminVerified,
+    wallet,
+    setDrawerOpen,
+    setPlansModalOpen
   } = useApp();
 
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -129,16 +133,43 @@ export const StudioView: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[#07080C] text-stone-100">
+    <div className="relative flex min-h-screen flex-col overflow-x-hidden bg-[#07080C] text-stone-100">
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[460px] bg-[radial-gradient(ellipse_at_top,rgba(106,0,255,0.26),transparent_68%)]"
       />
 
+      {/* Same top app bar as Home (menu, logo, Get Pro / Credits), using the same shared drawer and plans actions. */}
+      <header className="sticky top-0 z-40 flex items-center justify-between border-b border-white/5 bg-[#070609]/90 px-4 py-3 backdrop-blur-2xl">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="cursor-pointer rounded-xl bg-white/5 p-2 text-stone-300 transition-colors hover:bg-white/10 hover:text-white"
+            aria-label="Open menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <Logo size="sm" />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPlansModalOpen(true)}
+          className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#ff9f00]/50 bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] px-3 py-1.5 shadow-[0_0_15px_rgba(255,159,0,0.25)] transition-all hover:border-[#ff9f00]"
+        >
+          <Sparkles className="h-3.5 w-3.5 fill-[#ffb703] text-[#ffb703]" />
+          <span className="text-xs font-black text-[#ffb703]">
+            {wallet && wallet.balance > 0 ? `${wallet.balance} Credits` : 'Get Pro'}
+          </span>
+          <span className="border-l border-white/10 pl-1 text-[10px] font-bold uppercase text-amber-300/80">✦</span>
+        </button>
+      </header>
+
       <h1 className="sr-only">Creator Studio</h1>
 
       {/* The bottom padding keeps the content clear of the floating bottom navigation, so the block is centred in the visible area above it. */}
-      <main className="relative mx-auto flex min-h-[100svh] max-w-2xl flex-col justify-center gap-4 px-1.5 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3">
+      <main className="relative mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-4 px-1 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3">
         {/* 1. Create Own / Face Swap */}
         <button
           type="button"
