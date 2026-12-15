@@ -1,13 +1,10 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
-  BookOpen,
-  Clapperboard,
   Edit3,
   Trash2,
   CheckCircle2,
   Mic,
-  Play,
   UserRound
 } from 'lucide-react';
 import { AiAvatarProfile, TutorialPlacementId } from '../../types';
@@ -22,12 +19,15 @@ import {
   GOLD_CTA,
   GOLD_OFF,
   GOLD_TEXT,
-  IconTile,
   INNER,
   SoonPill
 } from './avatarUi';
 import lipSyncPreviewImg from '../../assets/images/avatar_mode_lipsync_1796661329858.jpg';
 import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
+import reelsSoonImg from '../../assets/images/avatar_reels_soon.webp';
+import profilesBtnImg from '../../assets/images/avatar_btn_profiles.webp';
+import creationsBtnImg from '../../assets/images/avatar_btn_creations.webp';
+import howItWorksBtnImg from '../../assets/images/avatar_btn_how.webp';
 
 interface AvatarHomeScreenProps {
   previewImageUrl: string;
@@ -190,46 +190,36 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           </span>
         </button>
 
-        <div aria-disabled="true" className={`${FRAME} cursor-not-allowed`}>
-          <div className={`${INNER} flex min-h-14 items-center gap-3 px-3`}>
-            <IconTile>
-              <Clapperboard className="h-5 w-5" aria-hidden="true" />
-            </IconTile>
-            <span className="min-w-0 flex-1 text-[15px] font-bold leading-tight text-white">Cinematic Avatar Reels</span>
-            <SoonPill />
-          </div>
+        <div aria-disabled="true" role="img" aria-label="Cinematic Avatar Reels, coming soon" className="cursor-not-allowed">
+          <img src={reelsSoonImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </div>
       </div>
 
       {/* Shortcuts */}
-      <nav aria-label="Avatar shortcuts" className="mt-4 grid grid-cols-3 gap-2.5">
+      <nav aria-label="Avatar shortcuts" className="mt-3 grid grid-cols-3 gap-1">
         <button
           type="button"
           onClick={() => document.getElementById('avatar-profiles')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-          className={`${FRAME} block cursor-pointer ${FOCUS}`}
+          aria-label="My Avatar Profiles"
+          className={`block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] ${FOCUS}`}
         >
-          <span className={`${INNER} flex min-h-[92px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
-            <IconTile tone="pink">
-              <UserRound className="h-6 w-6" aria-hidden="true" />
-            </IconTile>
-            <span className="text-[12.5px] font-bold leading-tight text-white">My Avatar Profiles</span>
-          </span>
+          <img src={profilesBtnImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </button>
-        <button type="button" onClick={() => setActiveTab('creations')} className={`${FRAME} block cursor-pointer ${FOCUS}`}>
-          <span className={`${INNER} flex min-h-[92px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
-            <IconTile tone="gold">
-              <Play className="h-6 w-6" aria-hidden="true" />
-            </IconTile>
-            <span className="text-[12.5px] font-bold leading-tight text-white">My Creations</span>
-          </span>
+        <button
+          type="button"
+          onClick={() => setActiveTab('creations')}
+          aria-label="My Creations"
+          className={`block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] ${FOCUS}`}
+        >
+          <img src={creationsBtnImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </button>
-        <button type="button" onClick={() => setTutorialPlacement('ai_avatar_studio')} className={`${FRAME} block cursor-pointer ${FOCUS}`}>
-          <span className={`${INNER} flex min-h-[92px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
-            <IconTile tone="gold">
-              <BookOpen className="h-6 w-6" aria-hidden="true" />
-            </IconTile>
-            <span className="text-[12.5px] font-bold leading-tight text-white">How It Works</span>
-          </span>
+        <button
+          type="button"
+          onClick={() => setTutorialPlacement('ai_avatar_studio')}
+          aria-label="How It Works"
+          className={`block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] ${FOCUS}`}
+        >
+          <img src={howItWorksBtnImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </button>
       </nav>
 
