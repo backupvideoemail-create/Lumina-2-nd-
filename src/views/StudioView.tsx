@@ -80,8 +80,8 @@ const TEMPLATE_FRAME =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
 
 const TEMPLATE_INNER =
-  'flex min-h-[74px] flex-col items-center justify-center gap-1.5 rounded-[14.5px] ' +
-  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-2';
+  'flex min-h-[98px] flex-col items-center justify-center gap-2 rounded-[14.5px] ' +
+  'bg-gradient-to-br from-[#2b1552] via-[#1a0d34] to-[#120a24] px-1 py-3';
 
 const TEMPLATE_LABEL =
   'whitespace-nowrap text-[length:max(10.5px,3.2cqw)] font-bold leading-tight text-white';
