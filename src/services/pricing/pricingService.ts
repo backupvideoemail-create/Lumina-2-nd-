@@ -130,7 +130,7 @@ export interface ModelRegistryEntry {
   minDurationSeconds?: number;
   maxDurationSeconds?: number;
   appDefaultDurationSeconds?: number;
-  billsSourceVideo: boolean | 'UNKNOWN';
+  billsSourceVideo: boolean | 'source_only' | 'UNKNOWN';
   endpointVerificationStatus: VerificationStatus;
   generationTestStatus: VerificationStatus;
   quoteVerificationMode: QuoteVerificationMode;
@@ -374,7 +374,7 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     minDurationSeconds: 4,
     maxDurationSeconds: 15,
     appDefaultDurationSeconds: 7,
-    billsSourceVideo: true,
+    billsSourceVideo: false,
     endpointVerificationStatus: 'PENDING_QUOTE',
     generationTestStatus: 'NOT_TESTED',
     quoteVerificationMode: 'per_second_pending_account_quote',
@@ -418,15 +418,15 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     ],
     billingUnit: 'per_second',
     resolutionTariffs: {
-      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.318, openApiDocPricePerSecondUsd: 0.318, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
-      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.681, openApiDocPricePerSecondUsd: 0.681, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
-      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0, openApiDocPricePerSecondUsd: 0, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.154, openApiDocPricePerSecondUsd: 0.154, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.3446, openApiDocPricePerSecondUsd: 0.3446, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.8346, openApiDocPricePerSecondUsd: 0.8346, supportStatus: 'UNSUPPORTED', renderingTestStatus: 'NOT_TESTED' }
     },
     appDefaultResolution: '480p',
     minDurationSeconds: 4,
     maxDurationSeconds: 30,
     appDefaultDurationSeconds: 7,
-    billsSourceVideo: false,
+    billsSourceVideo: 'source_only',
     endpointVerificationStatus: 'PENDING_QUOTE',
     generationTestStatus: 'NOT_TESTED',
     quoteVerificationMode: 'per_second_pending_account_quote',
@@ -466,7 +466,7 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     minDurationSeconds: 4,
     maxDurationSeconds: 15,
     appDefaultDurationSeconds: 7,
-    billsSourceVideo: true,
+    billsSourceVideo: false,
     endpointVerificationStatus: 'PENDING_QUOTE',
     generationTestStatus: 'NOT_TESTED',
     quoteVerificationMode: 'per_second_pending_account_quote',
@@ -1503,6 +1503,11 @@ export function resolveAuthoritativeTemplatePricing(params: {
     sourceVideoDurationSeconds:
       entry.billsSourceVideo === true
         ? Math.min(15, Number(params.sourceVideoDurationSeconds) > 0 ? Number(params.sourceVideoDurationSeconds) : 15)
+        : entry.billsSourceVideo === 'source_only'
+        ? Math.min(
+            entry.maxDurationSeconds ?? 30,
+            Number(params.sourceVideoDurationSeconds) > 0 ? Number(params.sourceVideoDurationSeconds) : effectiveDur
+          )
         : undefined,
     requestedOutputDurationSeconds: effectiveDur,
     allowPublishedListPriceFallback: true
@@ -1641,6 +1646,25 @@ export function calculateEstimatedProviderCostUsd(params: {
 
   if (rate === undefined || rate <= 0) {
     return { status: 'PENDING_QUOTE', billingUnit: 'per_second', reason: 'Provider rate quote is unverified.' };
+  }
+
+  if (entry.billsSourceVideo === 'source_only') {
+    if ((!params.sourceVideoDurationSeconds || params.sourceVideoDurationSeconds <= 0) && !params.allowPublishedListPriceFallback) {
+      return { status: 'PENDING_QUOTE', billingUnit: 'per_second', reason: 'Source video duration is required for Standard Genjutsu quote.' };
+    }
+    const rawSource =
+      params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
+        ? params.sourceVideoDurationSeconds
+        : params.requestedOutputDurationSeconds;
+    const minDur = entry.minDurationSeconds ?? 4;
+    const maxDur = entry.maxDurationSeconds ?? 30;
+    const clampedSourceSeconds = Math.max(minDur, Math.min(maxDur, Math.ceil(rawSource)));
+    return {
+      status: 'QUOTED',
+      estimatedProviderCostUsd: Number((clampedSourceSeconds * rate).toFixed(4)),
+      quoteBasis,
+      billingUnit: 'per_second'
+    };
   }
 
   if (entry.billsSourceVideo === true) {
@@ -1803,8 +1827,8 @@ export function calculateCustomerTemplateQuote(params: {
 
 /**
  * Authoritative FaceSwap quote calculator:
- * Defaults to 7s (within 4-15s Genjutsu Light / 4-30s Standard Genjutsu) unless explicit duration requested.
- * Dual-duration billing applies when entry.billsSourceVideo === true: Math.min(sourceDuration, 15) + Math.ceil(outputDuration).
+ * - Genjutsu Light (Motion Transfer & Object Swap): Output duration only (Math.ceil(outputDuration), 4-15s, default 7s).
+ * - Standard Genjutsu (Motion Transfer): Source video duration (Math.ceil(sourceDuration), 4-30s).
  */
 export function calculateAuthoritativeFaceSwapQuote(params: {
   modelId?: string;
@@ -1839,6 +1863,10 @@ export function calculateAuthoritativeFaceSwapQuote(params: {
       ? (params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
           ? Math.min(15, params.sourceVideoDurationSeconds)
           : Math.min(15, clampedDuration))
+      : entry?.billsSourceVideo === 'source_only'
+      ? (params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
+          ? Math.max(minDur, Math.min(maxDur, Math.ceil(params.sourceVideoDurationSeconds)))
+          : clampedDuration)
       : (params.sourceVideoDurationSeconds && params.sourceVideoDurationSeconds > 0
           ? params.sourceVideoDurationSeconds
           : clampedDuration);
@@ -1848,7 +1876,10 @@ export function calculateAuthoritativeFaceSwapQuote(params: {
     type: 'video',
     resolution: resolvedRes,
     durationSeconds: clampedDuration,
-    sourceVideoDurationSeconds: entry?.billsSourceVideo === true ? clampedSourceDuration : undefined,
+    sourceVideoDurationSeconds:
+      entry?.billsSourceVideo === true || entry?.billsSourceVideo === 'source_only'
+        ? clampedSourceDuration
+        : undefined,
     fxRateOverride: params.fxRateOverride
   });
 
@@ -1866,6 +1897,8 @@ export function calculateAuthoritativeFaceSwapQuote(params: {
     billableDurationSeconds:
       entry?.billsSourceVideo === true
         ? Number((clampedSourceDuration + clampedDuration).toFixed(3))
+        : entry?.billsSourceVideo === 'source_only'
+        ? clampedSourceDuration
         : clampedDuration,
     modelId: resolvedModel,
     resolution: resolvedRes,
@@ -2252,9 +2285,12 @@ export function calculateMultiPartFaceSwapQuote(params: {
 
   const partQuotes: MultiPartFaceSwapSegmentQuote[] = rawSegments.map((seg) => {
     const reqOut = Math.max(4, Math.ceil(seg.durationSeconds));
-    const billSec = entry.billsSourceVideo === true
-      ? Number((Math.min(15, seg.durationSeconds) + reqOut).toFixed(3))
-      : reqOut;
+    const billSec =
+      entry.billsSourceVideo === true
+        ? Number((Math.min(15, seg.durationSeconds) + reqOut).toFixed(3))
+        : entry.billsSourceVideo === 'source_only'
+        ? Math.max(entry.minDurationSeconds ?? 4, Math.min(entry.maxDurationSeconds ?? 30, Math.ceil(seg.durationSeconds)))
+        : reqOut;
     const partUsd = Number((billSec * rate).toFixed(4));
     aggregateUsd += partUsd;
     totalBillableSec += billSec;
@@ -2398,7 +2434,12 @@ export function getCompatibleModelsForOperation(params: {
     const est = calculateEstimatedProviderCostUsd({
       modelId: entry.modelId,
       resolution: defRes,
-      sourceVideoDurationSeconds: entry.billsSourceVideo === true ? Math.min(15, dur) : undefined,
+      sourceVideoDurationSeconds:
+        entry.billsSourceVideo === true
+          ? Math.min(15, dur)
+          : entry.billsSourceVideo === 'source_only'
+          ? Math.min(entry.maxDurationSeconds ?? 30, dur)
+          : undefined,
       requestedOutputDurationSeconds: dur,
       allowPublishedListPriceFallback: true
     });
@@ -2444,7 +2485,12 @@ export function getCompatibleModelsForOperation(params: {
         type: inferredType,
         resolution: defRes,
         durationSeconds: defDur,
-        sourceVideoDurationSeconds: entry.billsSourceVideo === true ? Math.min(15, defDur) : undefined,
+        sourceVideoDurationSeconds:
+          entry.billsSourceVideo === true
+            ? Math.min(15, defDur)
+            : entry.billsSourceVideo === 'source_only'
+            ? Math.min(entry.maxDurationSeconds ?? 30, defDur)
+            : undefined,
         fxRateOverride: params.fxRateOverride
       });
       qStatus = q.status;
@@ -2529,11 +2575,11 @@ export function recommendModelForOperation(params: {
   const fx = params.fxRateOverride ?? getLiveFxStatus().rate;
   let reason = `Cheapest verified compatible model in MODEL_REGISTRY for ${op}`;
   if (picked.modelId === 'hf_mult_motion_control_flash') {
-    reason = 'Genjutsu Light recommended: lowest conservative tariff ($0.0739/s @ 480p), 4–15s native & Auto Multi-Part >15s.';
+    reason = 'Genjutsu Light recommended: lowest conservative tariff ($0.0739/s @ 480p, output duration only), 4–15s native & Auto Multi-Part >15s.';
   } else if (picked.modelId === 'hf_genjutsu_motion_transfer_standard') {
-    reason = 'Standard Genjutsu selected for single continuous long-video output (4–30s @ $0.318/s 480p).';
+    reason = 'Standard Genjutsu selected for single continuous long-video output (4–30s @ $0.1540/s 480p, billed on source duration).';
   } else if (picked.modelId === 'hf_mult_replace_object_flash') {
-    reason = 'Object Swap Flash recommended for character/object replacement at 720p ($0.1471/s).';
+    reason = 'Object Swap Flash recommended for character/object replacement at 720p ($0.1471/s, output duration only).';
   } else if (picked.modelId === 'gemini-2.5-flash-image') {
     reason = 'Gemini 2.5 Flash Image recommended: lowest per-image cost ($0.039/image) for reference-faithful photo workflows.';
   } else if (picked.engine === 'SMART_TEMPLATE') {
@@ -2574,7 +2620,7 @@ export const HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION = {
     objectSwapEndpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0',
     maxOutputDurationSeconds: 15,
     appDefaultDurationSeconds: 7,
-    billingFormula: 'Math.min(sourceVideoDurationSeconds, 15) + Math.ceil(outputDurationSeconds)',
+    billingFormula: 'Math.ceil(outputDurationSeconds)',
     playgroundRatesUsd: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
     openApiDocRatesUsd: { '480p': 0.0739, '720p': 0.1471, '1080p': 0.2936 }
   },
@@ -2583,18 +2629,18 @@ export const HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION = {
     endpoint: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0',
     customerEnabled: true,
     maxDurationSeconds: 30,
-    ratesUsd: { '480p': 0.318, '720p': 0.681 },
-    billingFormula: 'Math.ceil(outputDurationSeconds)',
-    note: '480p ($0.318/s) and 720p ($0.681/s) reconciled against endpoint API pricing; 1080p excluded.'
+    ratesUsd: { '480p': 0.154, '720p': 0.3446, '1080p': 0.8346 },
+    billingFormula: 'Math.ceil(sourceVideoDurationSeconds)',
+    note: '480p ($0.1540/s), 720p ($0.3446/s), and published 1080p ($0.8346/s); billed on source video duration. 1080p remains unsupported in FaceSwap until verified.'
   }
 } as const;
 
 export interface HiggsfieldTestPreflightResult {
   allowed: boolean;
-  code: 'OK' | 'UNPROBED_SOURCE_DURATION' | 'UNSUPPORTED_DURATION' | 'UNSUPPORTED_RESOLUTION' | 'UNVERIFIED_RATE' | 'TEST_COST_CAP_EXCEEDED';
+  code: 'OK' | 'UNPROBED_SOURCE_DURATION' | 'UNSUPPORTED_DURATION' | 'UNSUPPORTED_RESOLUTION' | 'UNVERIFIED_RATE';
   modelId: string;
   endpoint: string;
-  modelFamily: 'Genjutsu Light';
+  modelFamily: 'Genjutsu Light' | 'Standard Genjutsu';
   resolution: '480p' | '720p' | '1080p';
   probedSourceSeconds: number | null;
   clampedSourceSeconds: number | null;
@@ -2605,30 +2651,35 @@ export interface HiggsfieldTestPreflightResult {
   playgroundRateUsd: number | null;
   openApiDocRateUsd: number | null;
   estimatedCostUsd: number | null;
-  maxCapUsd: number;
-  maxSourceSecondsWithinCap: number | null;
+  maxCapUsd: null;
+  maxSourceSecondsWithinCap: null;
   reason?: string;
 }
 
 /**
- * Strict fail-closed preflight cost guard for single Admin 480p 4s video test.
- * Defaults to conservative OpenAPI Docs tariff ($0.0739/s at 480p) whenever HIGGSFIELD_BILLING_VERIFIED !== 'true'.
- * Blocks execution if source duration cannot be probed, rate cannot be verified, or cost exceeds maxCapUsd ($0.50).
+ * Informational preflight & input-bounds validator for Admin Higgsfield tests.
+ * Zero arbitrary USD cost cap is enforced — Admin may run any valid 480p/720p test
+ * while recording exact provider estimates, request IDs, and actual costs.
+ * Still enforces valid resolution, model duration bounds, rate availability, and FFprobe duration.
  */
 export function evaluateHiggsfieldTestCostPreflight(params: {
   modelId?: string;
   resolution?: '480p' | '720p' | '1080p';
   probedSourceSeconds?: number | null;
   outputSeconds?: number;
-  maxCapUsd?: number;
 }): HiggsfieldTestPreflightResult {
-  const maxCapUsd = Number.isFinite(Number(params.maxCapUsd)) && Number(params.maxCapUsd) > 0 ? Number(params.maxCapUsd) : 0.50;
   const resolvedModel = resolveCanonicalModelId(params.modelId || 'hf_mult_motion_control_flash') || 'hf_mult_motion_control_flash';
   const entry = getRegisteredModelEntry(resolvedModel);
-  const res = params.resolution || '480p';
+  const res = params.resolution || entry?.appDefaultResolution || '480p';
   const isObjectSwap = resolvedModel === 'hf_mult_replace_object_flash';
+  const isStandardGenjutsu = resolvedModel === 'hf_genjutsu_motion_transfer_standard';
+  const modelFamily: HiggsfieldTestPreflightResult['modelFamily'] = isStandardGenjutsu
+    ? 'Standard Genjutsu'
+    : 'Genjutsu Light';
   const endpoint = isObjectSwap
     ? HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.genjutsuLight.objectSwapEndpoint
+    : isStandardGenjutsu
+    ? HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.standardGenjutsu.endpoint
     : HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.genjutsuLight.motionTransferEndpoint;
 
   const tariff = entry?.resolutionTariffs?.[res];
@@ -2638,7 +2689,7 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       code: 'UNSUPPORTED_RESOLUTION',
       modelId: resolvedModel,
       endpoint,
-      modelFamily: 'Genjutsu Light',
+      modelFamily,
       resolution: res,
       probedSourceSeconds: params.probedSourceSeconds ?? null,
       clampedSourceSeconds: null,
@@ -2649,7 +2700,7 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       playgroundRateUsd: tariff?.publishedListPricePerSecondUsd ?? null,
       openApiDocRateUsd: tariff?.openApiDocPricePerSecondUsd ?? null,
       estimatedCostUsd: null,
-      maxCapUsd,
+      maxCapUsd: null,
       maxSourceSecondsWithinCap: null,
       reason: `Resolution '${res}' is unsupported or unconfigured for model '${resolvedModel}'.`
     };
@@ -2657,14 +2708,14 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
 
   const outputSeconds = Math.ceil(Math.max(1, Number(params.outputSeconds) || entry.appDefaultDurationSeconds || 4));
   const minDur = entry.minDurationSeconds ?? 4;
-  const maxDur = entry.maxDurationSeconds ?? 4;
+  const maxDur = entry.maxDurationSeconds ?? (isStandardGenjutsu ? 30 : 15);
   if (outputSeconds < minDur || outputSeconds > maxDur) {
     return {
       allowed: false,
       code: 'UNSUPPORTED_DURATION',
       modelId: resolvedModel,
       endpoint,
-      modelFamily: 'Genjutsu Light',
+      modelFamily,
       resolution: res,
       probedSourceSeconds: params.probedSourceSeconds ?? null,
       clampedSourceSeconds: null,
@@ -2675,13 +2726,13 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       playgroundRateUsd: tariff.publishedListPricePerSecondUsd ?? null,
       openApiDocRateUsd: tariff.openApiDocPricePerSecondUsd ?? null,
       estimatedCostUsd: null,
-      maxCapUsd,
+      maxCapUsd: null,
       maxSourceSecondsWithinCap: null,
-      reason: `Output duration ${outputSeconds}s is outside verified Genjutsu Light bounds [${minDur}s - ${maxDur}s].`
+      reason: `Output duration ${outputSeconds}s is outside verified ${modelFamily} bounds [${minDur}s - ${maxDur}s].`
     };
   }
 
-  const verifiedOverride = getConfiguredHiggsfieldAccountRateOverride(res);
+  const verifiedOverride = getConfiguredHiggsfieldAccountRateOverride(res, resolvedModel);
   const openApiRate = tariff.openApiDocPricePerSecondUsd ?? null;
   const playgroundRate = tariff.publishedListPricePerSecondUsd ?? null;
   const effectiveRate =
@@ -2695,7 +2746,7 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       code: 'UNVERIFIED_RATE',
       modelId: resolvedModel,
       endpoint,
-      modelFamily: 'Genjutsu Light',
+      modelFamily,
       resolution: res,
       probedSourceSeconds: params.probedSourceSeconds ?? null,
       clampedSourceSeconds: null,
@@ -2706,7 +2757,7 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       playgroundRateUsd: playgroundRate,
       openApiDocRateUsd: openApiRate,
       estimatedCostUsd: null,
-      maxCapUsd,
+      maxCapUsd: null,
       maxSourceSecondsWithinCap: null,
       reason: `Applicable USD/sec rate for '${resolvedModel}' @ ${res} could not be verified.`
     };
@@ -2714,8 +2765,6 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
 
   const rateBasis: HiggsfieldTestPreflightResult['rateBasis'] =
     verifiedOverride !== undefined ? 'VERIFIED_ENV_OVERRIDE' : 'CONSERVATIVE_OPENAPI_DOC';
-  const maxBillableSeconds = maxCapUsd / effectiveRate;
-  const maxSourceSecondsWithinCap = Number(Math.max(0, Math.min(15, maxBillableSeconds - outputSeconds)).toFixed(2));
 
   const probedRaw = Number(params.probedSourceSeconds);
   if (!Number.isFinite(probedRaw) || probedRaw <= 0) {
@@ -2724,7 +2773,7 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       code: 'UNPROBED_SOURCE_DURATION',
       modelId: resolvedModel,
       endpoint,
-      modelFamily: 'Genjutsu Light',
+      modelFamily,
       resolution: res,
       probedSourceSeconds: null,
       clampedSourceSeconds: null,
@@ -2735,45 +2784,27 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
       playgroundRateUsd: playgroundRate,
       openApiDocRateUsd: openApiRate,
       estimatedCostUsd: null,
-      maxCapUsd,
-      maxSourceSecondsWithinCap,
-      reason: 'Could not probe reference driving video duration via FFprobe; blocking paid test before dispatch.'
+      maxCapUsd: null,
+      maxSourceSecondsWithinCap: null,
+      reason: 'Could not probe reference driving video duration via FFprobe; blocking invalid input before dispatch.'
     };
   }
 
-  const clampedSourceSeconds = Number(Math.min(15, Math.max(0.1, probedRaw)).toFixed(2));
-  const billableSeconds = Number((clampedSourceSeconds + outputSeconds).toFixed(2));
+  const clampedSourceSeconds = Number(Math.min(maxDur, Math.max(0.1, probedRaw)).toFixed(2));
+  const billableSeconds =
+    entry.billsSourceVideo === 'source_only'
+      ? Math.max(minDur, Math.min(maxDur, Math.ceil(clampedSourceSeconds)))
+      : entry.billsSourceVideo === true
+      ? Number((Math.min(15, clampedSourceSeconds) + outputSeconds).toFixed(2))
+      : outputSeconds;
   const estimatedCostUsd = Number((billableSeconds * effectiveRate).toFixed(4));
-
-  if (estimatedCostUsd > maxCapUsd) {
-    return {
-      allowed: false,
-      code: 'TEST_COST_CAP_EXCEEDED',
-      modelId: resolvedModel,
-      endpoint,
-      modelFamily: 'Genjutsu Light',
-      resolution: res,
-      probedSourceSeconds: probedRaw,
-      clampedSourceSeconds,
-      outputSeconds,
-      billableSeconds,
-      rateUsd: effectiveRate,
-      rateBasis,
-      playgroundRateUsd: playgroundRate,
-      openApiDocRateUsd: openApiRate,
-      estimatedCostUsd,
-      maxCapUsd,
-      maxSourceSecondsWithinCap,
-      reason: `Estimated test cost $${estimatedCostUsd.toFixed(4)} (${billableSeconds}s × $${effectiveRate}/s ${rateBasis}) exceeds strict $${maxCapUsd.toFixed(2)} single-test budget cap. Use a driving clip <= ${maxSourceSecondsWithinCap}s at this rate.`
-    };
-  }
 
   return {
     allowed: true,
     code: 'OK',
     modelId: resolvedModel,
     endpoint,
-    modelFamily: 'Genjutsu Light',
+    modelFamily,
     resolution: res,
     probedSourceSeconds: probedRaw,
     clampedSourceSeconds,
@@ -2784,8 +2815,8 @@ export function evaluateHiggsfieldTestCostPreflight(params: {
     playgroundRateUsd: playgroundRate,
     openApiDocRateUsd: openApiRate,
     estimatedCostUsd,
-    maxCapUsd,
-    maxSourceSecondsWithinCap
+    maxCapUsd: null,
+    maxSourceSecondsWithinCap: null
   };
 }
 

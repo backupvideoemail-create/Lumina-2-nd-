@@ -3096,12 +3096,18 @@ async function runSystemVerification() {
     `41.4 Full Swag (gemini-2.5-flash-image) quotes cleanly per_image with live FX (${fullSwagQuote.credits} credits)`
   );
 
-  // Authoritative FaceSwap quote uses dual-duration formula: min(source, 15s) + ceil(output) within 4-15s verified capability
+  // Authoritative FaceSwap quote: Genjutsu Light bills output duration only (ceil(output), 4-15s); Standard Genjutsu bills source duration only (4-30s)
   const fsQuote720 = pricingSvc41.calculateAuthoritativeFaceSwapQuote({
     modelId: 'hf_mult_motion_control_flash',
     resolution: '720p',
     durationSeconds: 3.2,
     sourceVideoDurationSeconds: 20
+  });
+  const fsStandard480Quote = pricingSvc41.calculateAuthoritativeFaceSwapQuote({
+    modelId: 'hf_genjutsu_motion_transfer_standard',
+    resolution: '480p',
+    durationSeconds: 4,
+    sourceVideoDurationSeconds: 10
   });
   const fsUnsupportedDurationQuote = pricingSvc41.calculateCustomerTemplateQuote({
     modelId: 'hf_mult_motion_control_flash',
@@ -3113,12 +3119,16 @@ async function runSystemVerification() {
   assert(
     fsQuote720.status === 'QUOTED' &&
       fsQuote720.durationSeconds === 4 &&
-      fsQuote720.sourceDurationSeconds === 15 &&
-      fsQuote720.billableDurationSeconds === 19 &&
+      fsQuote720.sourceDurationSeconds === 20 &&
+      fsQuote720.billableDurationSeconds === 4 &&
       fsQuote720.providerRatePerSecondUsd === 0.1471 &&
-      fsQuote720.credits === Math.ceil(19 * 0.1471 * 94.26 * 1.4) &&
+      fsQuote720.credits === Math.ceil(4 * 0.1471 * 94.26 * 1.4) &&
+      fsStandard480Quote.status === 'QUOTED' &&
+      fsStandard480Quote.billableDurationSeconds === 10 &&
+      fsStandard480Quote.providerRatePerSecondUsd === 0.154 &&
+      fsStandard480Quote.credits === Math.ceil(10 * 0.154 * 94.26 * 1.4) &&
       fsUnsupportedDurationQuote.status === 'UNSUPPORTED',
-    `41.4 FaceSwap quote enforces 4-15s bounds + dual-duration (15s src + 4s out = 19s -> ${fsQuote720.credits} credits)`
+    `41.4 FaceSwap quote enforces 4-15s Genjutsu Light output-only (${fsQuote720.billableDurationSeconds}s -> ${fsQuote720.credits} cr) & Standard Genjutsu source-only (10s @ $0.154 -> ${fsStandard480Quote.credits} cr)`
   );
 
   // Simulate TTL expiry -> blocks customer quote and fires PRICING_FX_EXPIRED alert
@@ -3474,17 +3484,16 @@ async function runSystemVerification() {
       headerColonFallback43 === 'Key legacy_id:legacy_sec' &&
       gatedDiag43.customerGateStatus === 'SAFELY_GATED' &&
       gatedDiag43.estimatedSingleRun.model === 'hf_mult_motion_control_flash' &&
-      gatedDiag43.estimatedSingleRun.sourceDurationSeconds === 15 &&
       gatedDiag43.estimatedSingleRun.outputDurationSeconds === 4 &&
-      gatedDiag43.estimatedSingleRun.billableDurationSeconds === 19 &&
+      gatedDiag43.estimatedSingleRun.billableDurationSeconds === 4 &&
       gatedDiag43.estimatedSingleRun.ratePerSecondUsd === 0.0739 &&
-      gatedDiag43.estimatedSingleRun.estimatedCostUsd === 1.4041 &&
-      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['480p'] === 1.4041 &&
-      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['720p'] === 2.7949 &&
-      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['1080p'] === 5.5784 &&
+      gatedDiag43.estimatedSingleRun.estimatedCostUsd === 0.2956 &&
+      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['480p'] === 0.2956 &&
+      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['720p'] === 0.5884 &&
+      gatedDiag43.estimatedSingleRun.resolutionEstimatesUsd['1080p'] === 1.1744 &&
       gatedDiag43.endpointReconciliation.playgroundRatesUsd['480p'] === 0.05 &&
       gatedDiag43.endpointReconciliation.openApiDocRatesUsd['480p'] === 0.0739,
-    '43.4 Higgsfield adapter uses single complete Authorization: Key <api-key>, reports honest UNVERIFIED, scopes conservative OpenAPI $1.4041 strictly to 19s at 480p, and keeps Genjutsu SAFELY_GATED'
+    '43.4 Higgsfield adapter uses single complete Authorization: Key <api-key>, reports honest UNVERIFIED, scopes official Output-Only OpenAPI $0.2956 to 4s at 480p, and keeps Genjutsu SAFELY_GATED'
   );
 
   // 43.5 Gemini zero-cost non-network key suffix diagnostic check (...CqZA vs legacy ...U4sw)
@@ -3727,18 +3736,31 @@ async function runSystemVerification() {
     if (prevHfEnable45 !== undefined) process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION = prevHfEnable45; else delete process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION;
     if (prevHfObjFlag45 !== undefined) process.env.ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION = prevHfObjFlag45; else delete process.env.ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION;
   }
+  const hfStdEntry45 = reg45['hf_genjutsu_motion_transfer_standard'];
+  const stdQuote45 = estCost45({
+    modelId: 'hf_genjutsu_motion_transfer_standard',
+    resolution: '720p',
+    sourceVideoDurationSeconds: 10,
+    requestedOutputDurationSeconds: 10,
+    allowPublishedListPriceFallback: true
+  });
   assert(
-    hfMotionEntry45.resolutionTariffs['480p'].openApiDocPricePerSecondUsd === 0.0739 &&
+    hfMotionEntry45.billsSourceVideo === false &&
+      hfMotionEntry45.resolutionTariffs['480p'].openApiDocPricePerSecondUsd === 0.0739 &&
       hfMotionEntry45.resolutionTariffs['720p'].openApiDocPricePerSecondUsd === 0.1471 &&
       hfMotionEntry45.resolutionTariffs['1080p'].openApiDocPricePerSecondUsd === 0.2936 &&
       hfMotionEntry45.minDurationSeconds === 4 &&
       hfMotionEntry45.maxDurationSeconds === 15 &&
-      Math.abs(verifiedOverrideUsd45 - Number((14 * 0.0739).toFixed(4))) < 0.0001 &&
+      Math.abs(verifiedOverrideUsd45 - Number((4 * 0.0739).toFixed(4))) < 0.0001 &&
+      hfStdEntry45.billsSourceVideo === 'source_only' &&
+      hfStdEntry45.resolutionTariffs['480p'].openApiDocPricePerSecondUsd === 0.154 &&
+      hfStdEntry45.resolutionTariffs['720p'].openApiDocPricePerSecondUsd === 0.3446 &&
+      Math.abs((stdQuote45.estimatedProviderCostUsd || 0) - Number((10 * 0.3446).toFixed(4))) < 0.0001 &&
       flagOnlyGateEnabled45 === false &&
       unverifiedBillingBlocked45 === false &&
       bothKeyAndFlagEnabled45 === true &&
       objSwapWithoutOwnFlag45 === false,
-    '45.3 Higgsfield tariff reconciliation, HIGGSFIELD_BILLING_VERIFIED triple gate, separate Object Swap flag, and dual-duration min(src,15)+ceil(out) verified'
+    '45.3 Higgsfield tariff reconciliation, HIGGSFIELD_BILLING_VERIFIED triple gate, separate Object Swap flag, Genjutsu Light output-only (ceil(out)=4s), and Standard Genjutsu source-only verified'
   );
 
   // 45.4 Omni Evaluation-Only Guard & Zero Default google_veo Fallbacks + 4 Admin Presets
@@ -3871,12 +3893,12 @@ async function runSystemVerification() {
     gemPrice46.source === 'MODEL_REGISTRY' &&
       gemPrice46.providerCostUsd === 0.045 &&
       hf480Price46.source === 'MODEL_REGISTRY' &&
-      hf480Price46.providerCostUsd === Number((19 * 0.0739).toFixed(4)) &&
+      hf480Price46.providerCostUsd === Number((4 * 0.0739).toFixed(4)) &&
       hf720Price46.source === 'MODEL_REGISTRY' &&
-      hf720Price46.providerCostUsd === Number((19 * 0.1471).toFixed(4)) &&
+      hf720Price46.providerCostUsd === Number((4 * 0.1471).toFixed(4)) &&
       !tplMgrSrc45.includes('setTplCostUsd(0.25)') &&
       !tplMgrSrc45.includes('setTplCostUsd(0.40)'),
-    '46.3 Authoritative MODEL_REGISTRY pricing overrides legacy $0.25/$0.40 UI defaults across photo and video presets'
+    '46.3 Authoritative MODEL_REGISTRY pricing overrides legacy $0.25/$0.40 UI defaults across photo and output-only video presets'
   );
 
   // 46.4 Google Auth edge cases: persistence status, second-401 recovery, transient failure unlock & focus recovery

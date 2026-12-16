@@ -2457,7 +2457,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           ...prev,
           [scene.id]: {
             status: 'completed',
-            message: `Verified 480p 4s MP4 completed (est. $${preflight?.estimatedCostUsd?.toFixed(4) || '0.50'} <= $0.50).`,
+            message: `Verified ${scene.resolution || '480p'} MP4 completed (est. $${preflight?.estimatedCostUsd?.toFixed(4) ?? '0.0000'}).`,
             generationId: genId,
             signedVideoUrl: signedUrl || undefined,
             preflight
@@ -2499,7 +2499,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             ...prev,
             [scene.id]: {
               status: 'completed',
-              message: `Completed 480p 4s MP4 (${stGen.actualOutputDurationSeconds ?? 4}s output · est. $${preflight?.estimatedCostUsd?.toFixed(4) || '0.50'}).`,
+              message: `Completed ${stGen.resolution || scene.resolution || '480p'} MP4 (${stGen.actualOutputDurationSeconds ?? 4}s output · est. $${preflight?.estimatedCostUsd?.toFixed(4) ?? '0.0000'}).`,
               generationId: genId,
               signedVideoUrl: signedUrl || undefined,
               preflight
@@ -8502,7 +8502,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               type="button"
                               disabled={sceneNorm.adminDisplayStatus === 'NOT READY'}
                               onClick={() => setSceneTestPanelId(isTestOpen ? null : scene.id)}
-                              title={sceneNorm.adminDisplayStatus === 'NOT READY' ? 'Fix NOT READY issue first' : 'Run single 0-credit 480p 4s Admin test (<= $0.50 cap)'}
+                              title={sceneNorm.adminDisplayStatus === 'NOT READY' ? 'Fix NOT READY issue first' : 'Run 0-credit Admin FaceSwap test (no cost cap)'}
                               className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/35 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                             >
                               <FlaskConical className="w-3.5 h-3.5" />
@@ -8563,7 +8563,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                           <div className="p-3 rounded-xl bg-black/50 border border-sky-500/30 space-y-2 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-bold text-sky-200">
-                                Single Representative 480p 4s Admin Video Test (0 Customer Credits · Strict &le; $0.50 Budget Guard)
+                                Admin Video Verification Test (0 Customer Credits · Unlimited Admin Testing)
                               </span>
                               <span className="text-[10px] font-mono text-stone-400">
                                 {scene.lastVerifiedAt ? `Last verified: ${new Date(scene.lastVerifiedAt).toLocaleString()}` : 'Not tested yet'}
@@ -8591,7 +8591,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                 className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-600 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                               >
                                 {testingSceneId === scene.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                                <span>{testingSceneId === scene.id ? 'Running 480p 4s Test...' : 'Run 480p 4s Test (<= $0.50)'}</span>
+                                <span>{testingSceneId === scene.id ? 'Running Admin Video Test...' : `Run ${scene.resolution || '480p'} Admin Test`}</span>
                               </button>
                             </div>
 
@@ -8606,7 +8606,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                 <div className="font-semibold">{testRes.message}</div>
                                 {testRes.preflight && (
                                   <div className="text-[10px] font-mono text-stone-300">
-                                    Preflight: {testRes.preflight.billableSeconds ?? '?'}s ({testRes.preflight.clampedSourceSeconds ?? '?'}s src + {testRes.preflight.outputSeconds}s out) @ ${testRes.preflight.rateUsd ?? '?'}/s ({testRes.preflight.rateBasis}) = ${testRes.preflight.estimatedCostUsd ?? '?'} (Cap: ${testRes.preflight.maxCapUsd})
+                                    Preflight: {testRes.preflight.billableSeconds ?? '?'}s billable ({testRes.preflight.modelFamily || 'Genjutsu'} · {testRes.preflight.outputSeconds}s out) @ ${testRes.preflight.rateUsd ?? '?'}/s ({testRes.preflight.rateBasis}) = Est. ${testRes.preflight.estimatedCostUsd ?? '?'}
                                   </div>
                                 )}
                                 {testRes.signedVideoUrl && (

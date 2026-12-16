@@ -281,7 +281,17 @@ export function getHiggsfieldDiagnosticStatus(): {
   const parseEnvBool = (name: string): boolean =>
     typeof process !== 'undefined' &&
     String(process.env?.[name] || '').trim().toLowerCase() === 'true';
-  const rawKey = typeof process !== 'undefined' ? (process.env?.HIGGSFIELD_API_KEY || '').trim() : '';
+  const rawKey =
+    typeof process !== 'undefined'
+      ? (
+          process.env?.HIGGSFIELD_API_KEY ||
+          process.env?.HF_CREDENTIALS ||
+          process.env?.HF_KEY ||
+          process.env?.HF_API_KEY_ID ||
+          process.env?.HF_API_KEY ||
+          ''
+        ).trim()
+      : '';
   const gateFlagEnabled = parseEnvBool('ENABLE_GENJUTSU_CUSTOMER_GENERATION');
   const objectSwapFlagEnabled = parseEnvBool('ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION');
   const billingVerified = parseEnvBool('HIGGSFIELD_BILLING_VERIFIED');
@@ -303,9 +313,9 @@ export function getHiggsfieldDiagnosticStatus(): {
   const rate720p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_720P_USD', 0.1471);
   const rate1080p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_1080P_USD', 0.2936);
 
-  const sourceDurationSeconds = 15;
+  const sourceDurationSeconds = 4;
   const outputDurationSeconds = 4;
-  const billableDurationSeconds = sourceDurationSeconds + outputDurationSeconds;
+  const billableDurationSeconds = outputDurationSeconds;
 
   return {
     present: Boolean(rawKey),
@@ -318,13 +328,13 @@ export function getHiggsfieldDiagnosticStatus(): {
     customerGateStatus: customerGenerationEnabled ? 'ENABLED' : 'SAFELY_GATED',
     tariffVerificationStatus:
       billingVerified && hasExplicitVerifiedRates ? 'VERIFIED_OVERRIDE' : 'PENDING_ACCOUNT_BILLING_CHECK',
-    billingFormula: 'Math.min(sourceDurationSeconds, 15) + Math.ceil(outputDurationSeconds)',
+    billingFormula: 'Math.ceil(outputDurationSeconds) [Genjutsu Light output-only] | Math.ceil(sourceDurationSeconds) [Standard Genjutsu]',
     endpointReconciliation: {
       genjutsuLightMotionTransfer: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0',
       genjutsuLightObjectSwap: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/object-swap/v1.0',
-      standardGenjutsuLegacy: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0 ($0.318/s @ 480p, $0.681/s @ 720p; 4-30s)',
+      standardGenjutsuLegacy: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0 ($0.1540/s @ 480p, $0.3446/s @ 720p; 4-30s source duration)',
       standardGenjutsuMotionTransfer: 'https://api.higgsfield.ai/higgsfield/genjutsu/motion-transfer/v1.0',
-      standardGenjutsuRatesUsd: { '480p': 0.318, '720p': 0.681 },
+      standardGenjutsuRatesUsd: { '480p': 0.154, '720p': 0.3446, '1080p': 0.8346 },
       playgroundRatesUsd: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
       openApiDocRatesUsd: { '480p': 0.0739, '720p': 0.1471, '1080p': 0.2936 }
     } as any,
@@ -344,7 +354,7 @@ export function getHiggsfieldDiagnosticStatus(): {
         '1080p': Number((billableDurationSeconds * rate1080p).toFixed(4))
       },
       costScopeNote:
-        'Applies strictly to 19 billable seconds (15s max source + 4s output) using conservative OpenAPI Docs tariff ($0.0739/s @ 480p) until account billing override is verified; shorter clips scale proportionally.'
+        'Genjutsu Light bills output duration only ($0.0739/s @ 480p = $0.2956 for 4s output; $0.5173 for 7s output). Standard Genjutsu bills source duration ($0.1540/s @ 480p, $0.3446/s @ 720p).'
     }
   };
 }

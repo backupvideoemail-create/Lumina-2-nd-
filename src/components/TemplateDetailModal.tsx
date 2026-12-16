@@ -2560,7 +2560,6 @@ export const TemplateDetailModal: React.FC = () => {
                       'pricing',
                       'pricing_confirmation',
                       'credit_reservation',
-                      'admin_cost_cap',
                       'proxy_or_gateway',
                       'network'
                     ]);

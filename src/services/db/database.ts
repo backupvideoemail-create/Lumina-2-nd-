@@ -1070,8 +1070,11 @@ export interface AdminTestRun {
   templateId: string;
   templateTitle: string;
   model?: string;
+  estimatedCostUsd?: number;
   providerCostUsd: number;
   actualProviderCostUsd?: number;
+  providerRequestId?: string;
+  providerStatus?: string;
   status?: 'submitted' | 'completed' | 'failed';
   error?: string;
   reconciledAt?: string;
@@ -6264,13 +6267,17 @@ export class ProductionDatabase {
     templateId: string;
     templateTitle: string;
     model?: string;
+    estimatedCostUsd?: number;
     providerCostUsd: number;
+    providerRequestId?: string;
+    providerStatus?: string;
     status?: 'submitted' | 'completed' | 'failed';
   }): AdminTestRun {
     if (!this.db.adminTestRuns) this.db.adminTestRuns = [];
     const record: AdminTestRun = {
       id: `adm_run_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       status: run.status || 'submitted',
+      estimatedCostUsd: run.estimatedCostUsd ?? run.providerCostUsd,
       ...run,
       createdAt: new Date().toISOString()
     };
@@ -6286,7 +6293,12 @@ export class ProductionDatabase {
 
   public updateAdminTestRun(
     genId: string,
-    updates: Partial<Pick<AdminTestRun, 'providerCostUsd' | 'actualProviderCostUsd' | 'status' | 'error' | 'reconciledAt'>>
+    updates: Partial<
+      Pick<
+        AdminTestRun,
+        'estimatedCostUsd' | 'providerCostUsd' | 'actualProviderCostUsd' | 'providerRequestId' | 'providerStatus' | 'status' | 'error' | 'reconciledAt'
+      >
+    >
   ): AdminTestRun | null {
     if (!genId || !this.db.adminTestRuns) return null;
     const record = this.db.adminTestRuns.find((r) => r.genId === genId);

@@ -3027,7 +3027,12 @@ app.get('/api/admin/templates/recommend-operation', requireAdmin, async (req, re
       type: effType,
       resolution: effRes as any,
       durationSeconds: effDur,
-      sourceVideoDurationSeconds: modelEntry?.billsSourceVideo ? Math.min(15, effDur) : effDur,
+      sourceVideoDurationSeconds:
+        modelEntry?.billsSourceVideo === true
+          ? Math.min(15, effDur)
+          : modelEntry?.billsSourceVideo === 'source_only'
+          ? Math.min(modelEntry.maxDurationSeconds ?? 30, effDur)
+          : effDur,
       engine: modelEntry?.engine || recommendation.engine
     });
 
@@ -7620,18 +7625,20 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
       } catch {
         probedSourceSeconds = null;
       }
+      const requestedPrefRes =
+        req.body?.resolution === '720p' ? '720p' : (template.resolutionLabel === '720p' ? '720p' : '480p');
+      const requestedPrefDur = Math.max(4, Math.ceil(Number(req.body?.durationSeconds) || template.durationSeconds || 4));
       const preflight = evaluateHiggsfieldTestCostPreflight({
         modelId: effectiveModel,
-        resolution: '480p',
+        resolution: requestedPrefRes,
         probedSourceSeconds,
-        outputSeconds: Math.min(4, template.durationSeconds || 4),
-        maxCapUsd: 0.50
+        outputSeconds: requestedPrefDur
       });
       if (!preflight.allowed) {
         return res.status(400).json({
           success: false,
           code: preflight.code,
-          error: preflight.reason || 'Higgsfield test preflight cap blocked execution.',
+          error: preflight.reason || 'Higgsfield test preflight validation failed.',
           preflight
         });
       }
@@ -7642,7 +7649,8 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         templateId: template.id,
         templateTitle: template.title,
         model: effectiveModel,
-        providerCostUsd: preflight.estimatedCostUsd ?? 0.50,
+        estimatedCostUsd: preflight.estimatedCostUsd ?? 0,
+        providerCostUsd: preflight.estimatedCostUsd ?? 0,
         status: 'submitted'
       });
 
@@ -7652,7 +7660,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         id: genId,
         userId: adminUser.id,
         templateId: template.id,
-        templateTitle: `${template.title} (Admin 480p Test)`,
+        templateTitle: `${template.title} (Admin ${requestedPrefRes} Test)`,
         templateType: 'video',
         aspectRatio: template.aspectRatio || '9:16',
         status: 'processing',
@@ -7663,7 +7671,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         engine: template.engine || 'AI_GENERATION',
         model: effectiveModel,
         workflow: template.workflow || 'MOTION_TRANSFER',
-        resolution: '480p',
+        resolution: requestedPrefRes,
         durationSeconds: testOutputDur,
         requestedOutputDurationSeconds: testOutputDur,
         sourceVideoDurationSeconds: preflight.clampedSourceSeconds || undefined,
@@ -7673,12 +7681,12 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
           capturedAt: testStartedAt,
           provider: resolvedProvider,
           model: effectiveModel,
-          resolution: '480p',
+          resolution: requestedPrefRes,
           usdToInrRate: fxRateNow,
           fxSource: getLiveFxStatus().source || 'UNINITIALIZED',
           markupPercent: 40,
           creditsPerInr: 1,
-          estimatedProviderCostUsd: preflight.estimatedCostUsd || 0.50,
+          estimatedProviderCostUsd: preflight.estimatedCostUsd ?? 0,
           estimatedCredits: 0,
           actualCostBasis: 'estimated_tariff'
         }
@@ -7694,7 +7702,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         adapter: resolvedAdapter || 'faceSwapAdapter',
         model: effectiveModel,
         workflow: template.workflow || 'MOTION_TRANSFER',
-        resolution: '480p',
+        resolution: requestedPrefRes,
         durationSeconds: testOutputDur,
         ownerUserId: adminUser.id,
         isCouple: isCoupleTemplate
@@ -7706,6 +7714,10 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         providerSubmittedAt: new Date().toISOString(),
         providerStatus: submittedJob.providerStatus
       }).catch(() => null);
+      prodDb.updateAdminTestRun(genId, {
+        providerRequestId: submittedJob.requestId,
+        providerStatus: submittedJob.providerStatus
+      });
 
       if (submittedJob.immediateVideoUrl) {
         const storedOut = await faceSwapAdapter.downloadAndSaveFaceSwapResult({
@@ -7723,7 +7735,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
           generationId: genId,
           generation: queuedGen,
           preflight,
-          message: `Admin 480p ${testOutputDur}s test queued on Higgsfield (est. $${preflight.estimatedCostUsd?.toFixed(4)} <= $0.50). Poll /api/generations/${genId}/status for completion.`
+          message: `Admin ${requestedPrefRes} ${testOutputDur}s test queued on Higgsfield (est. $${preflight.estimatedCostUsd?.toFixed(4) ?? '0.0000'}). Poll /api/generations/${genId}/status for completion.`
         });
       }
     } else {
@@ -7866,6 +7878,7 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
 
     prodDb.updateAdminTestRun(genId, {
       status: 'completed',
+      providerStatus: 'completed',
       actualProviderCostUsd: isSmartTemplate ? 0 : undefined
     });
 
@@ -9539,7 +9552,7 @@ app.post('/api/admin/faceswap/scenes/reorder', requireAdmin, async (req, res) =>
   }
 });
 
-// Admin 0-Credit Single Representative 480p 4s FaceSwap Scene Test (Strict <= $0.50 Preflight Cap)
+// Admin 0-Credit Representative FaceSwap Scene Verification Test (Unlimited Admin Testing · No USD Cap)
 app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req, res) => {
   const adminUser = ((req as any).user as UserProfile) || getAuthenticatedUser(req);
   const { id } = req.params;
@@ -9585,21 +9598,24 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
     probedSourceSeconds = null;
   }
 
-  const maxCapUsd = 0.50;
-  const requestedOut = Math.min(4, Math.max(4, Math.ceil(Number(req.body?.durationSeconds) || 4)));
+  const requestedRes = (
+    req.body?.resolution === '480p' || req.body?.resolution === '720p' || req.body?.resolution === '1080p'
+      ? req.body.resolution
+      : (scene.resolution || '480p')
+  ) as '480p' | '720p' | '1080p';
+  const requestedOut = Math.max(4, Math.ceil(Number(req.body?.durationSeconds) || scene.durationSeconds || 4));
   const preflight = evaluateHiggsfieldTestCostPreflight({
     modelId: sceneModel,
-    resolution: '480p',
+    resolution: requestedRes,
     probedSourceSeconds,
-    outputSeconds: requestedOut,
-    maxCapUsd
+    outputSeconds: requestedOut
   });
 
   if (!preflight.allowed) {
     return res.status(400).json({
       success: false,
       code: preflight.code,
-      error: preflight.reason || 'Higgsfield 480p test preflight blocked.',
+      error: preflight.reason || 'Higgsfield test preflight validation failed.',
       preflight
     });
   }
@@ -9656,7 +9672,8 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
       templateId: scene.id,
       templateTitle: scene.title,
       model: sceneModel,
-      providerCostUsd: preflight.estimatedCostUsd || 0.50,
+      estimatedCostUsd: preflight.estimatedCostUsd ?? 0,
+      providerCostUsd: preflight.estimatedCostUsd ?? 0,
       status: 'submitted'
     });
 
@@ -9665,7 +9682,7 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
       id: genId,
       userId: adminUser.id,
       templateId: scene.id,
-      templateTitle: `${scene.title} (Admin 480p Test)`,
+      templateTitle: `${scene.title} (Admin ${requestedRes} Test)`,
       templateType: 'video',
       aspectRatio: scene.aspectRatio || '9:16',
       status: 'processing',
@@ -9676,7 +9693,7 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
       engine: 'AI_GENERATION',
       model: sceneModel,
       workflow: sceneWorkflow,
-      resolution: '480p',
+      resolution: requestedRes,
       durationSeconds: preflight.outputSeconds,
       requestedOutputDurationSeconds: preflight.outputSeconds,
       sourceVideoDurationSeconds: preflight.clampedSourceSeconds || undefined,
@@ -9686,12 +9703,12 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
         capturedAt: nowIso,
         provider: sceneProvider,
         model: sceneModel,
-        resolution: '480p',
+        resolution: requestedRes,
         usdToInrRate: fxStatus.rate || 86,
         fxSource: fxStatus.source || 'UNINITIALIZED',
         markupPercent: 40,
         creditsPerInr: 1,
-        estimatedProviderCostUsd: preflight.estimatedCostUsd || 0.50,
+        estimatedProviderCostUsd: preflight.estimatedCostUsd ?? 0,
         estimatedCredits: 0,
         actualCostBasis: 'estimated_tariff'
       }
@@ -9706,7 +9723,7 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
       adapter: sceneAdapter,
       model: sceneModel,
       workflow: sceneWorkflow,
-      resolution: '480p',
+      resolution: requestedRes,
       durationSeconds: preflight.outputSeconds,
       ownerUserId: adminUser.id
     });
@@ -9719,6 +9736,10 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
         providerSubmittedAt: nowIso,
         providerStatus: submittedJob.providerStatus
       }).catch(() => null)) || initialGeneration;
+    prodDb.updateAdminTestRun(genId, {
+      providerRequestId: submittedJob.requestId,
+      providerStatus: submittedJob.providerStatus
+    });
 
     let finalGeneration = updatedGen;
     let deliverableBundle: any = null;
@@ -12058,6 +12079,7 @@ async function attemptDurableGenerationRefund(params: {
   let updatedGen = await prodDb.updateGenerationAsync(genId, failedUpdate).catch(() => null);
   prodDb.updateAdminTestRun(genId, {
     status: 'failed',
+    ...(providerStatus ? { providerStatus } : {}),
     error: sanitizeMonitoringString(errorMsg).slice(0, 260)
   });
   if (!needsRefund) {
@@ -13088,14 +13110,13 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
         modelId: effectiveRunModel,
         resolution: (requestedResolution as '480p' | '720p' | '1080p') || '480p',
         probedSourceSeconds: activeMultiPartQuote?.sourceVideoDurationSeconds ?? measuredSourceVideoDuration ?? null,
-        outputSeconds: requestedDuration || 4,
-        maxCapUsd: 0.50
+        outputSeconds: requestedDuration || 4
       });
       if (!adminPreflight.allowed) {
         return res.status(400).json({
-          error: adminPreflight.reason || 'Admin Higgsfield test blocked by $0.50 cost limit.',
+          error: adminPreflight.reason || 'Admin Higgsfield test preflight validation failed.',
           code: adminPreflight.code,
-          stage: 'admin_cost_cap',
+          stage: 'validation',
           preflight: adminPreflight
         });
       }
@@ -13107,6 +13128,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       templateId: template.id,
       templateTitle: template.title,
       model: effectiveModel,
+      estimatedCostUsd: isSmartTemplate ? 0 : snapshotProviderCostUsd,
       providerCostUsd: isSmartTemplate ? 0 : snapshotProviderCostUsd,
       status: 'submitted'
     });
@@ -13473,6 +13495,12 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
               providerStatus: submittedJob.providerStatus,
               submissionState: 'SUBMITTED'
             })) || segGen;
+          if (isAuthorizedAdmin) {
+            prodDb.updateAdminTestRun(segGenId, {
+              providerRequestId: submittedJob.requestId,
+              providerStatus: submittedJob.providerStatus
+            });
+          }
 
           let finalSegGen = submittedGen;
           if (submittedJob.immediateVideoUrl) {
@@ -13591,6 +13619,9 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
 
     if (modelEntry?.billsSourceVideo === true && measuredSourceVideoDuration !== undefined && actualOutputDuration !== undefined) {
       actualBillableDuration = Math.min(15, measuredSourceVideoDuration) + Math.ceil(actualOutputDuration);
+    } else if (modelEntry?.billsSourceVideo === 'source_only') {
+      const srcDur = measuredSourceVideoDuration ?? requestedDuration;
+      actualBillableDuration = srcDur !== undefined ? Math.max(4, Math.min(30, Math.ceil(srcDur))) : undefined;
     } else if (modelEntry?.billsSourceVideo === false && actualOutputDuration !== undefined) {
       actualBillableDuration = Math.ceil(actualOutputDuration);
     } else {
@@ -13660,6 +13691,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     if (isAuthorizedAdmin) {
       prodDb.updateAdminTestRun(genId, {
         status: 'completed',
+        providerStatus: 'completed',
         actualProviderCostUsd: isSmartTemplate ? 0 : costMeasurement.costUsd
       });
     }
@@ -14190,14 +14222,13 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       modelId: faceSwapQuote.modelId,
       resolution: requestedRes,
       probedSourceSeconds: faceSwapQuote.sourceVideoDurationSeconds,
-      outputSeconds: faceSwapQuote.requestedOutputDurationSeconds,
-      maxCapUsd: 0.50
+      outputSeconds: faceSwapQuote.requestedOutputDurationSeconds
     });
     if (!adminPreflight.allowed) {
       return res.status(400).json({
-        error: adminPreflight.reason || 'Admin Higgsfield test blocked by $0.50 cost limit.',
+        error: adminPreflight.reason || 'Admin Higgsfield test preflight validation failed.',
         code: adminPreflight.code,
-        stage: 'admin_cost_cap',
+        stage: 'validation',
         preflight: adminPreflight
       });
     }
@@ -14237,7 +14268,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       });
     }
   } else {
-    console.log(`[Admin FaceSwap Zero-Credit Test] Authorized Admin '${user.email}' running 0-credit FaceSwap test (est. $${faceSwapQuote.costUsd?.toFixed(4) || '0.00'} <= $0.50).`);
+    console.log(`[Admin FaceSwap Zero-Credit Test] Authorized Admin '${user.email}' running 0-credit FaceSwap test (est. $${faceSwapQuote.costUsd?.toFixed(4) || '0.00'}).`);
   }
 
   // Helper to safely refund full reservation if pre-POST media prep/persistence fails
@@ -14498,6 +14529,7 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       templateId: selectedScene?.id || 'tpl_face_swap_genjutsu',
       templateTitle: baseTitle,
       model: faceSwapQuote.modelId,
+      estimatedCostUsd: Number(faceSwapQuote.costUsd ?? 0),
       providerCostUsd: Number(faceSwapQuote.costUsd ?? 0),
       status: 'submitted'
     });
@@ -14532,6 +14564,12 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
           providerStatus: submittedJob.providerStatus,
           submissionState: 'SUBMITTED'
         }).catch(() => null)) || partGen;
+      if (isAuthorizedAdminEarly) {
+        prodDb.updateAdminTestRun(partGen.id, {
+          providerRequestId: submittedJob.requestId,
+          providerStatus: submittedJob.providerStatus
+        });
+      }
 
       let finalPartGen = updatedGen;
       if (submittedJob.immediateVideoUrl) {
@@ -14736,9 +14774,12 @@ async function finalizeFaceSwapGeneration(
   const clampedSourceDuration = currentGen.sourceVideoDurationSeconds || 7;
   const requestedOutput = currentGen.requestedOutputDurationSeconds || currentGen.durationSeconds || 7;
   const measuredOutputRounded = actualOutputDuration !== undefined ? Math.ceil(actualOutputDuration) : requestedOutput;
-  const actualBillableSeconds = modelEntry?.billsSourceVideo === false
-    ? measuredOutputRounded
-    : Number((Math.min(15, clampedSourceDuration) + measuredOutputRounded).toFixed(2));
+  const actualBillableSeconds =
+    modelEntry?.billsSourceVideo === true
+      ? Number((Math.min(15, clampedSourceDuration) + measuredOutputRounded).toFixed(2))
+      : modelEntry?.billsSourceVideo === 'source_only'
+      ? Math.max(4, Math.min(30, Math.ceil(clampedSourceDuration)))
+      : measuredOutputRounded;
   const sceneResolution = (currentGen.resolution || '480p') as '480p' | '720p' | '1080p';
   const costMeasurement = measureActualProviderCostUsd({
     modelId: currentGen.model,
@@ -14786,6 +14827,7 @@ async function finalizeFaceSwapGeneration(
   if (currentGen.chargeStatus === 'admin_free') {
     prodDb.updateAdminTestRun(currentGen.id, {
       status: 'completed',
+      providerStatus: 'completed',
       actualProviderCostUsd: costMeasurement.costUsd
     });
     if (currentGen.templateId) {
@@ -17275,7 +17317,7 @@ app.get('/api/admin/readiness/matrix', requireAdmin, async (_req, res) => {
       recommendedSolution = 'Set complete HIGGSFIELD_API_KEY (Authorization: Key <api-key>) in Builder / Cloud Run Secrets and top up $5 minimum API balance.';
     } else if (!hfDiag.customerGenerationEnabled) {
       finalStatus = 'GUARDED_EVALUATION_ONLY';
-      rootCause = 'Provider-level Genjutsu gate is active until Owner completes single <= $0.50 480p 4s Admin test and flips ENABLE_GENJUTSU_CUSTOMER_GENERATION.';
+      rootCause = 'Provider-level Genjutsu gate is active until Owner completes Admin live test verification and sets ENABLE_GENJUTSU_CUSTOMER_GENERATION=true.';
       recommendedSolution = 'Run single 480p 4s Admin test on a READY scene (e.g. fsv_dialogue_1), verify MP4 & cost, then enable ENABLE_GENJUTSU_CUSTOMER_GENERATION.';
     } else if (quoteRes.status === 'FX_EXPIRED') {
       finalStatus = 'BLOCKED_FX_EXPIRED';

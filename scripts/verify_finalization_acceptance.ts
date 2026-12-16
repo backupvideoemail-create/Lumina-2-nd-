@@ -185,48 +185,88 @@ async function runAcceptanceSuite() {
       'F2.1 Published valid active template shows Admin READY & isCustomerGeneratable=true; paused/faulty shows NOT READY'
     );
 
-    console.log('\n=== ACCEPTANCE SUITE 3: HIGGSFIELD PRICING RECONCILIATION & $0.50 TEST CAP ===');
+    console.log('\n=== ACCEPTANCE SUITE 3: HIGGSFIELD PRICING RECONCILIATION & UNRESTRICTED ADMIN PREFLIGHT ===');
 
     const prevBillingVerified = process.env.HIGGSFIELD_BILLING_VERIFIED;
     delete process.env.HIGGSFIELD_BILLING_VERIFIED;
 
-    const pfAllowed = evaluateHiggsfieldTestCostPreflight({
+    const pfLight480 = evaluateHiggsfieldTestCostPreflight({
       modelId: 'hf_mult_motion_control_flash',
       resolution: '480p',
       probedSourceSeconds: 2.5,
-      outputSeconds: 4,
-      maxCapUsd: 0.50
+      outputSeconds: 4
     });
-    const pfTooExpensive = evaluateHiggsfieldTestCostPreflight({
+    const pfLightOverOldCap = evaluateHiggsfieldTestCostPreflight({
       modelId: 'hf_mult_motion_control_flash',
-      resolution: '480p',
+      resolution: '720p',
       probedSourceSeconds: 10,
-      outputSeconds: 4,
-      maxCapUsd: 0.50
+      outputSeconds: 10
+    });
+    const pfStandardOverOldCap = evaluateHiggsfieldTestCostPreflight({
+      modelId: 'hf_genjutsu_motion_transfer_standard',
+      resolution: '720p',
+      probedSourceSeconds: 12,
+      outputSeconds: 12
     });
     const pfUnprobed = evaluateHiggsfieldTestCostPreflight({
       modelId: 'hf_mult_motion_control_flash',
       resolution: '480p',
       probedSourceSeconds: null,
-      outputSeconds: 4,
-      maxCapUsd: 0.50
+      outputSeconds: 4
+    });
+    const pf1080p = evaluateHiggsfieldTestCostPreflight({
+      modelId: 'hf_mult_motion_control_flash',
+      resolution: '1080p',
+      probedSourceSeconds: 6,
+      outputSeconds: 4
     });
 
     if (prevBillingVerified !== undefined) {
       process.env.HIGGSFIELD_BILLING_VERIFIED = prevBillingVerified;
     }
 
+    // Verify AdminTestRun persists estimate + providerRequestId + providerStatus + actual cost for >$0.50 run
+    const unrestrictedRunId = `adm_unres_${Date.now()}`;
+    testDb.recordAdminTestRun({
+      genId: unrestrictedRunId,
+      adminEmail: 'owner@example.com',
+      templateId: 'fsv_test_unrestricted',
+      templateTitle: 'Unrestricted 720p Test',
+      model: 'hf_mult_motion_control_flash',
+      estimatedCostUsd: pfLightOverOldCap.estimatedCostUsd ?? 1.471,
+      providerCostUsd: 0,
+      providerRequestId: 'hf_req_unrestricted_720p',
+      providerStatus: 'submitted',
+      status: 'submitted'
+    });
+    const updatedUnrestrictedRun = testDb.updateAdminTestRun(unrestrictedRunId, {
+      status: 'completed',
+      providerStatus: 'completed',
+      actualProviderCostUsd: pfLightOverOldCap.estimatedCostUsd ?? 1.471,
+      providerCostUsd: pfLightOverOldCap.estimatedCostUsd ?? 1.471
+    });
+
     assert(
       HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.genjutsuLight.openApiDocRatesUsd['480p'] === 0.0739 &&
         HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.genjutsuLight.playgroundRatesUsd['480p'] === 0.05 &&
-        pfAllowed.allowed === true &&
-        pfAllowed.rateUsd === 0.0739 &&
-        pfAllowed.estimatedCostUsd! <= 0.50 &&
-        pfTooExpensive.allowed === false &&
-        pfTooExpensive.code === 'TEST_COST_CAP_EXCEEDED' &&
+        HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.standardGenjutsu.ratesUsd['480p'] === 0.154 &&
+        HIGGSFIELD_ENDPOINT_TARIFF_RECONCILIATION.standardGenjutsu.ratesUsd['720p'] === 0.3446 &&
+        pfLight480.allowed === true &&
+        pfLight480.maxCapUsd === null &&
+        pfLight480.estimatedCostUsd === Number((4 * 0.0739).toFixed(4)) &&
+        pfLightOverOldCap.allowed === true &&
+        (pfLightOverOldCap.estimatedCostUsd || 0) > 0.5 &&
+        pfLightOverOldCap.estimatedCostUsd === Number((10 * 0.1471).toFixed(4)) &&
+        pfStandardOverOldCap.allowed === true &&
+        pfStandardOverOldCap.estimatedCostUsd === Number((12 * 0.3446).toFixed(4)) &&
         pfUnprobed.allowed === false &&
-        pfUnprobed.code === 'UNPROBED_SOURCE_DURATION',
-      `F3.1 Preflight enforces <= $0.50 cap (${pfAllowed.estimatedCostUsd}$ allowed; 14s=${pfTooExpensive.estimatedCostUsd}$ blocked) & blocks UNPROBED_SOURCE_DURATION`
+        pfUnprobed.code === 'UNPROBED_SOURCE_DURATION' &&
+        pf1080p.allowed === false &&
+        pf1080p.code === 'UNSUPPORTED_RESOLUTION' &&
+        updatedUnrestrictedRun?.providerRequestId === 'hf_req_unrestricted_720p' &&
+        updatedUnrestrictedRun?.estimatedCostUsd === Number((10 * 0.1471).toFixed(4)) &&
+        updatedUnrestrictedRun?.actualProviderCostUsd === Number((10 * 0.1471).toFixed(4)),
+      `F3.1 Unrestricted Admin preflight removes $0.50 cap (720p 10s Light=$${pfLightOverOldCap.estimatedCostUsd}, Standard 12s=$${pfStandardOverOldCap.estimatedCostUsd} allowed), blocks UNPROBED/1080p, & persists AdminTestRun provider tracking`
     );
 
     const sessCust = await loginUser('tok_acc_cust');
@@ -506,7 +546,7 @@ async function runAcceptanceSuite() {
 
     const corsRes = await fetch(`${baseUrl}/api/health`, {
       method: 'OPTIONS',
-      headers: { Origin: 'https://aiprimestudio.in' }
+      headers: { Origin: 'https://ai-prime-studio-photo-video.asia-southeast1.run.app' }
     });
     const allowHeaders = (corsRes.headers.get('access-control-allow-headers') || '').toLowerCase();
 
@@ -683,7 +723,7 @@ async function runAcceptanceSuite() {
         !detailSrc.includes('Duration verification pending (जाँच लंबित)') &&
         !detailSrc.includes("'Quote Pending'") &&
         !faceSwapSrc.includes(": 'Pending'") &&
-        detailSrc.includes("isVerifiedAdminUser ? 'Verification Pending (जाँच लंबित)' : 'Temporarily Unavailable'"),
+        detailSrc.includes("isVerifiedAdminUser ? 'Verification Pending' : 'Temporarily Unavailable'"),
       'F8.4 Customer UI removes all Resolution/Duration/Quote Pending states while keeping Admin-only guard'
     );
 

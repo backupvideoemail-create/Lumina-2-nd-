@@ -140,8 +140,18 @@ export class HiggsfieldGenjutsuAdapter {
   readonly endpoint = 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0';
 
   private getConfig() {
-    const apiKey = process.env.HIGGSFIELD_API_KEY || process.env.HF_API_KEY_ID || '';
-    const apiSecret = process.env.HIGGSFIELD_API_SECRET || process.env.HF_API_KEY_SECRET || '';
+    const apiKey =
+      process.env.HIGGSFIELD_API_KEY ||
+      process.env.HF_CREDENTIALS ||
+      process.env.HF_KEY ||
+      process.env.HF_API_KEY_ID ||
+      process.env.HF_API_KEY ||
+      '';
+    const apiSecret =
+      process.env.HIGGSFIELD_API_SECRET ||
+      process.env.HF_API_KEY_SECRET ||
+      process.env.HF_API_SECRET ||
+      '';
     return { apiKey, apiSecret, isConfigured: Boolean(apiKey) };
   }
 
