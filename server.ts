@@ -315,8 +315,15 @@ function loadBuildProvenanceFile(): BuildProvenanceFile | null {
 }
 const loadedBuildProvenance = loadBuildProvenanceFile();
 
-let resolvedCommitSha = (process.env.COMMIT_SHA || process.env.GIT_COMMIT || process.env.GITHUB_SHA || '').trim();
-let resolvedCommitSource: 'env' | 'build_provenance' | 'git' | 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK' = resolvedCommitSha
+let resolvedCommitSha = (
+  process.env.COMMIT_SHA ||
+  process.env.GIT_COMMIT ||
+  process.env.GITHUB_SHA ||
+  process.env.SHORT_SHA ||
+  process.env.SOURCE_VERSION ||
+  ''
+).trim();
+let resolvedCommitSource: 'env' | 'build_provenance' | 'git' | 'UNVERIFIED_MISSING_BUILD_SHA' = resolvedCommitSha
   ? 'env'
   : 'git';
 const hasGitMetadata = fs.existsSync(path.resolve(process.cwd(), '.git'));
@@ -331,11 +338,11 @@ if (!resolvedCommitSha) {
       resolvedCommitSource = 'git';
     } catch {
       resolvedCommitSha = 'UNVERIFIED/BLOCKED';
-      resolvedCommitSource = 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK';
+      resolvedCommitSource = 'UNVERIFIED_MISSING_BUILD_SHA';
     }
   } else {
     resolvedCommitSha = 'UNVERIFIED/BLOCKED';
-    resolvedCommitSource = 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK';
+    resolvedCommitSource = 'UNVERIFIED_MISSING_BUILD_SHA';
   }
 }
 let resolvedGitBranch = (process.env.GIT_BRANCH || process.env.GITHUB_REF_NAME || '').trim();
@@ -883,14 +890,89 @@ app.use('/api', async (req, _res, next) => {
   next();
 });
 
-// CORS & Preflight Handling (includes Byte-Range, ETag, and CORP headers for video streaming & mobile Chrome)
+// Trusted-Origin CORS & Preflight Handling (zero wildcard '*' on authenticated API routes)
+function getConfiguredTrustedOriginHosts(): Set<string> {
+  const hosts = new Set<string>(['localhost', '127.0.0.1', '::1', 'ai-prime-studio.web.app', 'ai-prime-studio.firebaseapp.com']);
+  const envCandidates = [
+    process.env.PUBLIC_APP_URL,
+    process.env.PROD_SERVER_URL,
+    process.env.APP_URL,
+    process.env.VITE_APP_URL
+  ];
+  for (const raw of envCandidates) {
+    if (!raw || typeof raw !== 'string') continue;
+    for (const part of raw.split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+        if (parsed.hostname) hosts.add(parsed.hostname.toLowerCase());
+      } catch {}
+    }
+  }
+  return hosts;
+}
+
+function isTrustedCorsOrigin(originHeader: string | undefined, req: express.Request): boolean {
+  if (!originHeader) return false;
+  const trimmed = originHeader.trim();
+  if (
+    trimmed === 'capacitor://localhost' ||
+    trimmed === 'ionic://localhost' ||
+    trimmed === 'http://localhost' ||
+    trimmed === 'https://localhost'
+  ) {
+    return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1') {
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  }
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+  const reqHostHeader = String(req.headers.host || '').split(':')[0].toLowerCase().trim();
+  if (reqHostHeader && hostname === reqHostHeader) {
+    return true;
+  }
+  const configuredHosts = getConfiguredTrustedOriginHosts();
+  if (configuredHosts.has(hostname)) {
+    return true;
+  }
+  if (hostname.startsWith('ai-prime-studio') && hostname.endsWith('.run.app')) {
+    return true;
+  }
+  if (
+    hostname.endsWith('.ai.studio') ||
+    hostname.endsWith('.aistudio.google.com') ||
+    hostname.endsWith('.scf.usercontent.goog')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-None-Match, X-Filename, X-Mime-Type');
-  res.header('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, ETag');
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const isTrusted = isTrustedCorsOrigin(originHeader, req);
+  res.header('Vary', 'Origin');
+  if (originHeader && isTrusted) {
+    res.header('Access-Control-Allow-Origin', originHeader);
+    res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-None-Match, X-Filename, X-Mime-Type, X-Idempotency-Key, X-Correlation-Id');
+    res.header('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, ETag');
+  }
   res.header('Cross-Origin-Resource-Policy', 'cross-origin');
   if (req.method === 'OPTIONS') {
+    if (originHeader && !isTrusted) {
+      return res.status(403).end();
+    }
     return res.sendStatus(200);
   }
   next();
@@ -4356,6 +4438,10 @@ function sanitizeAvatarProfileForClient(profile: AiAvatarProfile): AiAvatarProfi
 
 function getAiAvatarGateState(): AiAvatarGateState {
   const enabled = String(process.env.AI_AVATAR_ENABLED || 'false').trim().toLowerCase() === 'true';
+  const modeBEnvRaw = process.env.AI_AVATAR_MODE_B_ENABLED;
+  const modeBEnabledByFlag = isIsolatedTestEnv
+    ? String(modeBEnvRaw ?? 'true').trim().toLowerCase() !== 'false'
+    : String(modeBEnvRaw || 'false').trim().toLowerCase() === 'true';
   const hasWaveSpeedKey = Boolean((process.env.WAVESPEED_API_KEY || '').trim());
   const hasGeminiKey =
     Boolean((process.env.GEMINI_API_KEY || '').trim()) ||
@@ -4364,9 +4450,9 @@ function getAiAvatarGateState(): AiAvatarGateState {
   const omniVoiceRegistered = Boolean(getRegisteredModelEntry(OMNIVOICE_VOICE_CLONE_MODEL_ID));
   const geminiTtsRegistered = Boolean(getRegisteredModelEntry('gemini-3.8-flash-lite-tts'));
   const modeAReady = hasWaveSpeedKey && modeARegistered;
-  const modeBMyVoiceReady = hasWaveSpeedKey && modeARegistered && omniVoiceRegistered;
-  const modeBPresetReady = modeAReady && hasGeminiKey && geminiTtsRegistered;
-  const modeBReady = modeBMyVoiceReady || modeBPresetReady;
+  const modeBMyVoiceReady = modeBEnabledByFlag && hasWaveSpeedKey && modeARegistered && omniVoiceRegistered;
+  const modeBPresetReady = modeBEnabledByFlag && modeAReady && hasGeminiKey && geminiTtsRegistered;
+  const modeBReady = modeBEnabledByFlag && (modeBMyVoiceReady || modeBPresetReady);
   return {
     enabled,
     providerReady: modeAReady,
@@ -4381,7 +4467,7 @@ function getAiAvatarGateState(): AiAvatarGateState {
       ? 'AI Avatar Studio is enabled, but WAVESPEED_API_KEY is not configured on the server.'
       : modeBReady
       ? 'AI Avatar Mode A (Lip-Sync with My Audio) and Mode B (Speak My Script) are active.'
-      : 'AI Avatar Mode A (Lip-Sync with My Audio) is active.'
+      : 'AI Avatar Mode A (Lip-Sync with My Audio) is active. Mode B (Speak My Script) is gated until 2-stage live verification completes.'
   };
 }
 
@@ -5585,6 +5671,14 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
   }
 
   if (isModeB) {
+    if (!gate.modeBReady) {
+      return res.status(503).json({
+        error: 'AI Avatar Mode B (Speak My Script) is temporarily disabled until 2-stage quote and reconciliation verification completes.',
+        code: 'AI_AVATAR_MODE_B_DISABLED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
     const parsedB = validateModeBRequestInput(req.body || {});
     if (!parsedB.ok) {
       return res.status(parsedB.status).json({
@@ -5731,6 +5825,14 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
 
   let parsedModeB: ParsedModeBInput | null = null;
   if (isModeB) {
+    if (!gate.modeBReady) {
+      return res.status(503).json({
+        error: 'AI Avatar Mode B (Speak My Script) is temporarily disabled until 2-stage quote and reconciliation verification completes.',
+        code: 'AI_AVATAR_MODE_B_DISABLED',
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
     const parsedB = validateModeBRequestInput(req.body || {});
     if (!parsedB.ok) {
       return res.status(parsedB.status).json({
@@ -7502,15 +7604,6 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
       wardrobeSource: template.defaultWardrobeSource as any
     });
 
-    prodDb.recordAdminTestRun({
-      genId,
-      adminEmail: adminUser.email || 'admin',
-      templateId: template.id,
-      templateTitle: template.title,
-      model: effectiveModel,
-      providerCostUsd: isSmartTemplate ? 0 : Number(template.providerCostUsd) || 0.25
-    });
-
     let resultMediaUrl = '';
     if (resolvedProvider === 'higgsfield' || resolvedAdapter === 'faceSwapAdapter') {
       const rawDriving = template.drivingVideoUrl || template.recipe?.drivingVideoUrl;
@@ -7542,6 +7635,16 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
           preflight
         });
       }
+
+      prodDb.recordAdminTestRun({
+        genId,
+        adminEmail: adminUser.email || 'admin',
+        templateId: template.id,
+        templateTitle: template.title,
+        model: effectiveModel,
+        providerCostUsd: preflight.estimatedCostUsd ?? 0.50,
+        status: 'submitted'
+      });
 
       const testOutputDur = preflight.outputSeconds;
       const fxRateNow = getLiveFxStatus().rate || 86;
@@ -7624,6 +7727,25 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         });
       }
     } else {
+      const estAdminCost = isSmartTemplate
+        ? 0
+        : Number(
+            calculateEstimatedProviderCostUsd({
+              modelId: effectiveModel,
+              resolution: (template.resolutionLabel as any) || (template.type === 'video' ? '720p' : '1080p'),
+              requestedOutputDurationSeconds: template.durationSeconds || 0,
+              allowPublishedListPriceFallback: true
+            }).estimatedProviderCostUsd ?? Number(template.providerCostUsd ?? 0)
+          );
+      prodDb.recordAdminTestRun({
+        genId,
+        adminEmail: adminUser.email || 'admin',
+        templateId: template.id,
+        templateTitle: template.title,
+        model: effectiveModel,
+        providerCostUsd: estAdminCost,
+        status: 'submitted'
+      });
       const genResult = await processTemplate({
         templateId: template.id,
         templateTitle: template.title,
@@ -7742,6 +7864,11 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
       readinessErrors: []
     });
 
+    prodDb.updateAdminTestRun(genId, {
+      status: 'completed',
+      actualProviderCostUsd: isSmartTemplate ? 0 : undefined
+    });
+
     if (adminUser?.email) {
       prodDb.logAdminActivity({
         actorEmail: adminUser.email,
@@ -7798,6 +7925,11 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
     });
   } catch (err: any) {
     const cleanErr = sanitizeMonitoringString(String(err?.message || 'Verification test failed')).slice(0, 260);
+    prodDb.updateAdminTestRun(genId, {
+      status: 'failed',
+      actualProviderCostUsd: 0,
+      error: cleanErr
+    });
     const updatedTemplate = await prodDb.updateTemplate(id, {
       readinessStatus: 'FAILED',
       lastVerifiedAt: testStartedAt,
@@ -9524,7 +9656,8 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
       templateId: scene.id,
       templateTitle: scene.title,
       model: sceneModel,
-      providerCostUsd: preflight.estimatedCostUsd || 0.50
+      providerCostUsd: preflight.estimatedCostUsd || 0.50,
+      status: 'submitted'
     });
 
     const fxStatus = getLiveFxStatus();
@@ -9633,6 +9766,11 @@ app.post('/api/admin/faceswap/scenes/:id/verify-test', requireAdmin, async (req,
       status: 'failed',
       error: cleanErr
     }).catch(() => null);
+    prodDb.updateAdminTestRun(genId, {
+      status: 'failed',
+      error: cleanErr,
+      reconciledAt: new Date().toISOString()
+    });
     await prodDb.updateFaceSwapScene(scene.id, {
       lastVerifiedAt: nowIso,
       lastTestResult: 'FAILED',
@@ -11918,6 +12056,10 @@ async function attemptDurableGenerationRefund(params: {
     ...(providerStatus ? { providerStatus } : {})
   };
   let updatedGen = await prodDb.updateGenerationAsync(genId, failedUpdate).catch(() => null);
+  prodDb.updateAdminTestRun(genId, {
+    status: 'failed',
+    error: sanitizeMonitoringString(errorMsg).slice(0, 260)
+  });
   if (!needsRefund) {
     return {
       refunded: false,
@@ -12941,6 +13083,23 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
   } else {
+    if (isHiggsfieldVideoRequest) {
+      const adminPreflight = evaluateHiggsfieldTestCostPreflight({
+        modelId: effectiveRunModel,
+        resolution: (requestedResolution as '480p' | '720p' | '1080p') || '480p',
+        probedSourceSeconds: activeMultiPartQuote?.sourceVideoDurationSeconds ?? measuredSourceVideoDuration ?? null,
+        outputSeconds: requestedDuration || 4,
+        maxCapUsd: 0.50
+      });
+      if (!adminPreflight.allowed) {
+        return res.status(400).json({
+          error: adminPreflight.reason || 'Admin Higgsfield test blocked by $0.50 cost limit.',
+          code: adminPreflight.code,
+          stage: 'admin_cost_cap',
+          preflight: adminPreflight
+        });
+      }
+    }
     console.log(`[Admin Test Generation] Authorized Admin '${user.email}' executing zero-credit test for template '${template.title}' (genId: ${genId}). Actual API costs logged.`);
     prodDb.recordAdminTestRun({
       genId,
@@ -12948,7 +13107,8 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       templateId: template.id,
       templateTitle: template.title,
       model: effectiveModel,
-      providerCostUsd: Number(template.providerCostUsd) || 0.25
+      providerCostUsd: isSmartTemplate ? 0 : snapshotProviderCostUsd,
+      status: 'submitted'
     });
   }
 
@@ -13497,6 +13657,13 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
         completedAt: new Date().toISOString()
       })) || (await prodDb.getGenerationAuthoritative(genId)) || generation;
 
+    if (isAuthorizedAdmin) {
+      prodDb.updateAdminTestRun(genId, {
+        status: 'completed',
+        actualProviderCostUsd: isSmartTemplate ? 0 : costMeasurement.costUsd
+      });
+    }
+
     return res.json({
       generation: completedGen,
       remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
@@ -14004,9 +14171,9 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     });
   }
 
-  const requiredCredits = faceSwapQuote.credits;
+  const requiredCredits = isAuthorizedAdminEarly ? 0 : faceSwapQuote.credits;
   const wallet = await prodDb.getWalletAuthoritative(user.id);
-  if (wallet.balance < requiredCredits) {
+  if (!isAuthorizedAdminEarly && wallet.balance < requiredCredits) {
     return res.status(402).json({
       error: 'Insufficient credits for Face/Character Video',
       requiredCredits,
@@ -14018,41 +14185,64 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     });
   }
 
-  // 4. Atomic Single Credit Reservation BEFORE FFmpeg trimming & private R2 uploads
+  if (isAuthorizedAdminEarly) {
+    const adminPreflight = evaluateHiggsfieldTestCostPreflight({
+      modelId: faceSwapQuote.modelId,
+      resolution: requestedRes,
+      probedSourceSeconds: faceSwapQuote.sourceVideoDurationSeconds,
+      outputSeconds: faceSwapQuote.requestedOutputDurationSeconds,
+      maxCapUsd: 0.50
+    });
+    if (!adminPreflight.allowed) {
+      return res.status(400).json({
+        error: adminPreflight.reason || 'Admin Higgsfield test blocked by $0.50 cost limit.',
+        code: adminPreflight.code,
+        stage: 'admin_cost_cap',
+        preflight: adminPreflight
+      });
+    }
+  }
+
+  // 4. Atomic Single Credit Reservation BEFORE FFmpeg trimming & private R2 uploads (0-credit for verified Admin)
   const batchGroupId = `fsvg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const partCount = faceSwapQuote.segments.length;
   const partGenIds = faceSwapQuote.segments.map(() => `gen_fsv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
 
   let reserved = false;
-  try {
-    reserved = await prodDb.reserveCredits(
-      user.id,
-      requiredCredits,
-      partCount > 1
-        ? `Face Swap Video (${partCount} parts, ${faceSwapQuote.requestedOutputDurationSeconds}s @ ${requestedRes})`
-        : `Face Swap Video (${faceSwapQuote.sourceVideoDurationSeconds}s src, ${faceSwapQuote.requestedOutputDurationSeconds}s out @ ${requestedRes})`,
-      partGenIds[0]
-    );
-  } catch (reserveErr: any) {
-    console.error('[FaceSwap Credit Reservation Error]:', reserveErr?.message || reserveErr);
-    return res.status(503).json({
-      error: 'We could not reserve your credits right now. No video was started and nothing was charged. Please try again in a moment.',
-      code: 'CREDIT_RESERVATION_FAILED',
-      stage: 'credit_reservation'
-    });
-  }
-  if (!reserved) {
-    return res.status(402).json({
-      error: 'Failed to reserve credits',
-      code: 'INSUFFICIENT_CREDITS',
-      stage: 'credit_reservation',
-      requiredCredits,
-      currentBalance: (await prodDb.getWalletAuthoritative(user.id)).balance
-    });
+  if (!isAuthorizedAdminEarly) {
+    try {
+      reserved = await prodDb.reserveCredits(
+        user.id,
+        requiredCredits,
+        partCount > 1
+          ? `Face Swap Video (${partCount} parts, ${faceSwapQuote.requestedOutputDurationSeconds}s @ ${requestedRes})`
+          : `Face Swap Video (${faceSwapQuote.sourceVideoDurationSeconds}s src, ${faceSwapQuote.requestedOutputDurationSeconds}s out @ ${requestedRes})`,
+        partGenIds[0]
+      );
+    } catch (reserveErr: any) {
+      console.error('[FaceSwap Credit Reservation Error]:', reserveErr?.message || reserveErr);
+      return res.status(503).json({
+        error: 'We could not reserve your credits right now. No video was started and nothing was charged. Please try again in a moment.',
+        code: 'CREDIT_RESERVATION_FAILED',
+        stage: 'credit_reservation'
+      });
+    }
+    if (!reserved) {
+      return res.status(402).json({
+        error: 'Failed to reserve credits',
+        code: 'INSUFFICIENT_CREDITS',
+        stage: 'credit_reservation',
+        requiredCredits,
+        currentBalance: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    }
+  } else {
+    console.log(`[Admin FaceSwap Zero-Credit Test] Authorized Admin '${user.email}' running 0-credit FaceSwap test (est. $${faceSwapQuote.costUsd?.toFixed(4) || '0.00'} <= $0.50).`);
   }
 
   // Helper to safely refund full reservation if pre-POST media prep/persistence fails
   const refundBeforeDispatch = async (reasonMsg: string) => {
+    if (isAuthorizedAdminEarly || requiredCredits <= 0) return false;
     try {
       await prodDb.refundCredits(user.id, requiredCredits, reasonMsg, partGenIds[0]);
       return true;
@@ -14214,8 +14404,8 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
         submissionState: 'DISPATCHING',
         inputMediaUrl: allReferenceUrls[0],
         tempInputMediaFileIds,
-        creditCost: seg.estimatedCreditsWeight,
-        chargeStatus: 'reserved',
+        creditCost: isAuthorizedAdminEarly ? 0 : seg.estimatedCreditsWeight,
+        chargeStatus: isAuthorizedAdminEarly ? 'admin_free' : 'reserved',
         engine: 'AI_GENERATION',
         model: faceSwapQuote.modelId,
         workflow: sceneWorkflow,
@@ -14300,6 +14490,18 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
           hasDrivingVideo: true
         })
       : selectedScene?.masterRecipePrompt;
+
+  if (isAuthorizedAdminEarly && persistedParts[0]) {
+    prodDb.recordAdminTestRun({
+      genId: persistedParts[0].gen.id,
+      adminEmail: user.email || 'admin',
+      templateId: selectedScene?.id || 'tpl_face_swap_genjutsu',
+      templateTitle: baseTitle,
+      model: faceSwapQuote.modelId,
+      providerCostUsd: Number(faceSwapQuote.costUsd ?? 0),
+      status: 'submitted'
+    });
+  }
 
   for (let i = 0; i < persistedParts.length; i++) {
     const { gen: partGen, seg, trimmedUrl, partIdemKey } = persistedParts[i];
@@ -14580,19 +14782,25 @@ async function finalizeFaceSwapGeneration(
     finalizedGen = (await prodDb.updateGenerationAsync(currentGen.id, updates)) || (await prodDb.getGenerationAuthoritative(currentGen.id));
   }
 
-  // If this was an Admin 0-credit scene verification test, update FaceSwapScene metadata safely
-  if (currentGen.chargeStatus === 'admin_free' && currentGen.templateId) {
-    const matchedScene = prodDb.getFaceSwapScene(currentGen.templateId);
-    if (matchedScene) {
-      await prodDb.updateFaceSwapScene(matchedScene.id, {
-        lastVerifiedAt: updates.completedAt || new Date().toISOString(),
-        lastTestResult: 'PASSED',
-        lastTestError: '',
-        lastTestResolution: (currentGen.resolution as any) || '480p',
-        lastTestDurationSeconds: actualOutputDuration ?? requestedOutput,
-        lastTestCostUsd: costMeasurement.costUsd,
-        lastTestGenerationId: currentGen.id
-      }).catch(() => null);
+  // If this was an Admin 0-credit scene verification test, update FaceSwapScene & AdminTestRun metadata safely
+  if (currentGen.chargeStatus === 'admin_free') {
+    prodDb.updateAdminTestRun(currentGen.id, {
+      status: 'completed',
+      actualProviderCostUsd: costMeasurement.costUsd
+    });
+    if (currentGen.templateId) {
+      const matchedScene = prodDb.getFaceSwapScene(currentGen.templateId);
+      if (matchedScene) {
+        await prodDb.updateFaceSwapScene(matchedScene.id, {
+          lastVerifiedAt: updates.completedAt || new Date().toISOString(),
+          lastTestResult: 'PASSED',
+          lastTestError: '',
+          lastTestResolution: (currentGen.resolution as any) || '480p',
+          lastTestDurationSeconds: actualOutputDuration ?? requestedOutput,
+          lastTestCostUsd: costMeasurement.costUsd,
+          lastTestGenerationId: currentGen.id
+        }).catch(() => null);
+      }
     }
   }
 
@@ -15687,19 +15895,106 @@ const handleGetGenerationStatus = async (req: express.Request, res: express.Resp
 app.get('/api/generations/:id/status', requireAuth, handleGetGenerationStatus);
 app.get('/api/generations/:id', requireAuth, handleGetGenerationStatus);
 
-app.delete('/api/generations/:id', requireAuth, (req, res) => {
+app.delete('/api/generations/:id', requireAuth, async (req, res) => {
   const user = (req as any).user as UserProfile;
-  const index = prodDb.raw.generations.findIndex((g) => g.id === req.params.id && g.userId === user.id);
-  if (index !== -1) {
-    const gen = prodDb.raw.generations[index];
-    if (gen.resultMediaUrl && gen.resultMediaUrl.startsWith('/api/media/')) {
-      mediaStorage.deleteMedia(gen.resultMediaUrl.replace('/api/media/', ''));
-    }
-    prodDb.raw.generations.splice(index, 1);
-    prodDb.save();
-    return res.json({ success: true });
+  const gen = await prodDb.getGenerationAuthoritative(req.params.id);
+  if (!gen || gen.userId !== user.id) {
+    return res.status(404).json({ error: 'Generation not found' });
   }
-  res.status(404).json({ error: 'Generation not found' });
+
+  // Build strict allow-protect set so shared templates, driving videos, scenes, banners, avatar profiles, and customer uploads are NEVER deleted
+  const protectedFileIds = new Set<string>();
+  const addProtectedRef = (ref?: string | null) => {
+    if (!ref || typeof ref !== 'string') return;
+    const fid = extractMediaFileIdFromRef(ref);
+    if (fid) protectedFileIds.add(fid);
+  };
+
+  addProtectedRef(gen.inputMediaUrl);
+  for (const ref of gen.inputMediaUrl ? String(gen.inputMediaUrl).split('|||') : []) addProtectedRef(ref);
+  for (const fid of gen.inputMediaFileIds || []) addProtectedRef(fid);
+  for (const fid of gen.tempInputMediaFileIds || []) addProtectedRef(fid);
+
+  for (const otherGen of prodDb.raw.generations) {
+    if (otherGen.id === gen.id) continue;
+    addProtectedRef(otherGen.resultMediaUrl);
+    addProtectedRef(otherGen.inputMediaUrl);
+    for (const fid of otherGen.inputMediaFileIds || []) addProtectedRef(fid);
+  }
+  for (const tpl of prodDb.getAllTemplatesAdmin()) {
+    addProtectedRef(tpl.cover);
+    addProtectedRef(tpl.preview);
+    addProtectedRef(tpl.sampleBefore);
+    addProtectedRef(tpl.sampleAfter);
+    addProtectedRef(tpl.sampleResult);
+    addProtectedRef(tpl.sampleFaceThumbnail);
+    addProtectedRef(tpl.referenceImageUrl);
+    addProtectedRef(tpl.drivingVideoUrl);
+    addProtectedRef(tpl.recipe?.drivingVideoUrl);
+    for (const ref of tpl.recipe?.referenceAssets || []) addProtectedRef(ref);
+  }
+  for (const scene of prodDb.getFaceSwapScenes(true)) {
+    addProtectedRef(scene.sourceVideoPreview);
+    addProtectedRef(scene.resultVideoPreview);
+    addProtectedRef(scene.sampleFace);
+    addProtectedRef(scene.demoVideoUrl);
+    addProtectedRef(scene.posterWebpUrl);
+    addProtectedRef(scene.posterUrl);
+    addProtectedRef(scene.preview480Url);
+    addProtectedRef(scene.playbackMasterUrl);
+    addProtectedRef(scene.hlsManifestUrl);
+    addProtectedRef(scene.drivingSourceVideoUrl);
+  }
+  for (const banner of prodDb.getBanners()) {
+    addProtectedRef((banner as any)?.image);
+    addProtectedRef((banner as any)?.preview);
+  }
+  for (const profile of Object.values(prodDb.raw.avatarProfiles || {})) {
+    addProtectedRef(profile.photoFileId);
+    addProtectedRef(profile.photoPreviewUrl);
+    addProtectedRef(profile.voiceSampleFileId);
+    addProtectedRef(profile.voiceSamplePreviewUrl);
+  }
+
+  let outputAssetDeleted = false;
+  if (gen.resultMediaUrl && gen.resultMediaUrl.startsWith('/api/media/')) {
+    const resultFileId = extractMediaFileIdFromRef(gen.resultMediaUrl);
+    if (resultFileId && !protectedFileIds.has(resultFileId)) {
+      const meta = await mediaStorage.getMetadata(resultFileId);
+      const isOwnedByCaller = Boolean(meta?.ownerUserId === user.id);
+      const lowerFid = resultFileId.toLowerCase();
+      const isProtectedPrefix =
+        lowerFid.startsWith('asset_') ||
+        lowerFid.startsWith('avatar_photo_') ||
+        lowerFid.startsWith('avatar_voice_') ||
+        lowerFid.startsWith('face_ref_') ||
+        lowerFid.startsWith('user_trimmed_video_') ||
+        lowerFid.startsWith('faceswap_trimmed_') ||
+        lowerFid.startsWith('tpl_trim_') ||
+        lowerFid.startsWith('fsv_');
+      const isNonPublicOutput = Boolean(meta && meta.isPublic !== true && !isProtectedPrefix);
+      if (isOwnedByCaller && isNonPublicOutput) {
+        const delMedia = await mediaStorage.deleteMediaWithVerification(resultFileId);
+        outputAssetDeleted = Boolean(delMedia.deleted);
+      }
+    }
+  }
+
+  const delRes = await prodDb.deleteGenerationAuthoritative(gen.id);
+  if (!delRes.deleted) {
+    return res.status(503).json({
+      error: delRes.error || 'Failed to delete generation from authoritative database.',
+      code: 'GENERATION_DELETE_FAILED'
+    });
+  }
+
+  return res.json({
+    success: true,
+    generationId: gen.id,
+    firestoreDeleted: delRes.firestoreDeleted,
+    outputAssetDeleted,
+    preservedProtectedAssets: true
+  });
 });
 
 /* =========================================================================

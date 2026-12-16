@@ -174,9 +174,11 @@ export class HiggsfieldGenjutsuAdapter {
 
   getPublicStatus() {
     const config = this.getConfig();
-    const billingVerified = process.env.HIGGSFIELD_BILLING_VERIFIED === 'true';
-    const flagEnabled = process.env.ENABLE_GENJUTSU_CUSTOMER_GENERATION === 'true';
-    const objectSwapFlagEnabled = process.env.ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION === 'true';
+    const parseEnvBool = (name: string) =>
+      String(process.env[name] || '').trim().toLowerCase() === 'true';
+    const billingVerified = parseEnvBool('HIGGSFIELD_BILLING_VERIFIED');
+    const flagEnabled = parseEnvBool('ENABLE_GENJUTSU_CUSTOMER_GENERATION');
+    const objectSwapFlagEnabled = parseEnvBool('ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION');
     return {
       provider: this.providerName,
       model: this.modelName,

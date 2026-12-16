@@ -1,8 +1,8 @@
 {
   "commitSha": "UNVERIFIED/BLOCKED",
-  "commitSource": "UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK",
+  "commitSource": "UNVERIFIED_MISSING_BUILD_SHA",
   "gitBranch": "BLOCKED (no .git metadata in runtime)",
-  "buildTime": "2026-12-14T10:36:10.211Z",
+  "buildTime": "2026-12-16T05:59:59.523Z",
   "provenanceStage": "pre_android_firebase_verification",
   "androidFirebaseConfigPresent": false,
   "androidDebugFirebaseConfigPresent": false,

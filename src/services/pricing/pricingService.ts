@@ -1435,7 +1435,12 @@ export function getConfiguredHiggsfieldAccountRateOverride(
   res: '480p' | '720p' | '1080p',
   modelId?: string
 ): number | undefined {
-  if (typeof process === 'undefined' || process.env?.HIGGSFIELD_BILLING_VERIFIED !== 'true') return undefined;
+  if (
+    typeof process === 'undefined' ||
+    String(process.env?.HIGGSFIELD_BILLING_VERIFIED || '').trim().toLowerCase() !== 'true'
+  ) {
+    return undefined;
+  }
   const canonical = modelId ? resolveCanonicalModelId(modelId) : '';
   if (canonical === 'hf_genjutsu_motion_transfer_standard') {
     const stdRaw =

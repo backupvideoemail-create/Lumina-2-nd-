@@ -278,13 +278,13 @@ export function getHiggsfieldDiagnosticStatus(): {
     costScopeNote: string;
   };
 } {
+  const parseEnvBool = (name: string): boolean =>
+    typeof process !== 'undefined' &&
+    String(process.env?.[name] || '').trim().toLowerCase() === 'true';
   const rawKey = typeof process !== 'undefined' ? (process.env?.HIGGSFIELD_API_KEY || '').trim() : '';
-  const gateFlagEnabled =
-    typeof process !== 'undefined' && process.env?.ENABLE_GENJUTSU_CUSTOMER_GENERATION === 'true';
-  const objectSwapFlagEnabled =
-    typeof process !== 'undefined' && process.env?.ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION === 'true';
-  const billingVerified =
-    typeof process !== 'undefined' && process.env?.HIGGSFIELD_BILLING_VERIFIED === 'true';
+  const gateFlagEnabled = parseEnvBool('ENABLE_GENJUTSU_CUSTOMER_GENERATION');
+  const objectSwapFlagEnabled = parseEnvBool('ENABLE_GENJUTSU_OBJECT_SWAP_CUSTOMER_GENERATION');
+  const billingVerified = parseEnvBool('HIGGSFIELD_BILLING_VERIFIED');
   // Manual activation alone MUST NOT bypass unverified billing status.
   const customerGenerationEnabled = Boolean(rawKey) && billingVerified && gateFlagEnabled;
   const objectSwapCustomerGenerationEnabled = customerGenerationEnabled && objectSwapFlagEnabled;
@@ -295,6 +295,10 @@ export function getHiggsfieldDiagnosticStatus(): {
     const val = Number(process.env?.[envName]);
     return Number.isFinite(val) && val > 0 ? val : conservativeOpenApiRate;
   };
+  const hasExplicitVerifiedRates =
+    typeof process !== 'undefined' &&
+    Number(process.env?.HIGGSFIELD_VERIFIED_RATE_480P_USD) > 0 &&
+    Number(process.env?.HIGGSFIELD_VERIFIED_RATE_720P_USD) > 0;
   const rate480p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_480P_USD', 0.0739);
   const rate720p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_720P_USD', 0.1471);
   const rate1080p = parseVerifiedOrConservativeRate('HIGGSFIELD_VERIFIED_RATE_1080P_USD', 0.2936);
@@ -312,7 +316,8 @@ export function getHiggsfieldDiagnosticStatus(): {
     customerGenerationEnabled,
     objectSwapCustomerGenerationEnabled,
     customerGateStatus: customerGenerationEnabled ? 'ENABLED' : 'SAFELY_GATED',
-    tariffVerificationStatus: billingVerified ? 'VERIFIED_OVERRIDE' : 'PENDING_ACCOUNT_BILLING_CHECK',
+    tariffVerificationStatus:
+      billingVerified && hasExplicitVerifiedRates ? 'VERIFIED_OVERRIDE' : 'PENDING_ACCOUNT_BILLING_CHECK',
     billingFormula: 'Math.min(sourceDurationSeconds, 15) + Math.ceil(outputDurationSeconds)',
     endpointReconciliation: {
       genjutsuLightMotionTransfer: 'https://api.higgsfield.ai/higgsfield/genjutsu-light/motion-transfer/v1.0',

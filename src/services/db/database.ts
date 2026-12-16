@@ -1071,6 +1071,10 @@ export interface AdminTestRun {
   templateTitle: string;
   model?: string;
   providerCostUsd: number;
+  actualProviderCostUsd?: number;
+  status?: 'submitted' | 'completed' | 'failed';
+  error?: string;
+  reconciledAt?: string;
   createdAt: string;
 }
 
@@ -4355,6 +4359,46 @@ export class ProductionDatabase {
     return gen;
   }
 
+  public async deleteGenerationAuthoritative(genId: string): Promise<{
+    deleted: boolean;
+    firestoreDeleted: boolean;
+    error?: string;
+  }> {
+    if (!genId) {
+      return { deleted: false, firestoreDeleted: false, error: 'Missing generation id' };
+    }
+    const fsDb = this.firestoreDb;
+    let firestoreDeleted = false;
+    if (fsDb) {
+      try {
+        await fsDb.collection('generations').doc(genId).delete();
+        const verifySnap = await fsDb.collection('generations').doc(genId).get();
+        if (verifySnap.exists) {
+          return {
+            deleted: false,
+            firestoreDeleted: false,
+            error: `Firestore generations/${genId} still exists after delete.`
+          };
+        }
+        firestoreDeleted = true;
+      } catch (err: any) {
+        return {
+          deleted: false,
+          firestoreDeleted: false,
+          error: `Firestore generation delete failed: ${err?.message || err}`
+        };
+      }
+    }
+    const beforeCount = this.db.generations.length;
+    this.db.generations = this.db.generations.filter((g) => g.id !== genId);
+    const removedLocal = this.db.generations.length !== beforeCount;
+    this.save();
+    return {
+      deleted: firestoreDeleted || removedLocal,
+      firestoreDeleted
+    };
+  }
+
   /* =========================================================================
      TEMPLATES & INTERACTIVE LIKES
   ========================================================================= */
@@ -6221,10 +6265,12 @@ export class ProductionDatabase {
     templateTitle: string;
     model?: string;
     providerCostUsd: number;
+    status?: 'submitted' | 'completed' | 'failed';
   }): AdminTestRun {
     if (!this.db.adminTestRuns) this.db.adminTestRuns = [];
     const record: AdminTestRun = {
       id: `adm_run_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      status: run.status || 'submitted',
       ...run,
       createdAt: new Date().toISOString()
     };
@@ -6232,6 +6278,22 @@ export class ProductionDatabase {
     // Keep max 500 audit entries
     if (this.db.adminTestRuns.length > 500) {
       this.db.adminTestRuns = this.db.adminTestRuns.slice(0, 500);
+    }
+    this.save();
+    this.fireAndForgetSync('admin_test_runs', record.id, record, false);
+    return record;
+  }
+
+  public updateAdminTestRun(
+    genId: string,
+    updates: Partial<Pick<AdminTestRun, 'providerCostUsd' | 'actualProviderCostUsd' | 'status' | 'error' | 'reconciledAt'>>
+  ): AdminTestRun | null {
+    if (!genId || !this.db.adminTestRuns) return null;
+    const record = this.db.adminTestRuns.find((r) => r.genId === genId);
+    if (!record) return null;
+    Object.assign(record, updates);
+    if (!record.reconciledAt) {
+      record.reconciledAt = new Date().toISOString();
     }
     this.save();
     this.fireAndForgetSync('admin_test_runs', record.id, record, false);

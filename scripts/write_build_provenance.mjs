@@ -72,10 +72,17 @@ function inspectGoogleServicesFile(filePath) {
   return result;
 }
 
-const envSha = (process.env.COMMIT_SHA || process.env.GIT_COMMIT || process.env.GITHUB_SHA || '').trim();
+const envSha = (
+  process.env.COMMIT_SHA ||
+  process.env.GIT_COMMIT ||
+  process.env.GITHUB_SHA ||
+  process.env.SHORT_SHA ||
+  process.env.SOURCE_VERSION ||
+  ''
+).trim();
 const gitSha = envSha ? '' : safeGit('git rev-parse HEAD');
 const commitSha = envSha || gitSha || 'UNVERIFIED/BLOCKED';
-const commitSource = envSha ? 'env' : gitSha ? 'git' : 'UNVERIFIED_RUNTIME_NO_GIT_BASELINE_FALLBACK';
+const commitSource = envSha ? 'env' : gitSha ? 'git' : 'UNVERIFIED_MISSING_BUILD_SHA';
 
 const envBranch = (process.env.GIT_BRANCH || process.env.GITHUB_REF_NAME || '').trim();
 const gitBranchCmd = envBranch ? '' : safeGit('git rev-parse --abbrev-ref HEAD');

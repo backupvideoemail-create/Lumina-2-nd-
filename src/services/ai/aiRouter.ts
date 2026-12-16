@@ -974,7 +974,7 @@ export class AIRouter {
       throw new Error(`VALIDATION_ERROR: Unsupported presetVoiceId '${String(params.voiceId)}'.`);
     }
 
-    const ttsAi = getGeminiTtsClient(apiKey);
+    const audioAi = getGeminiTtsClient(apiKey);
     const primaryModel = (params.modelId || 'gemini-3.8-flash-lite-tts').trim();
     const styleHint =
       params.voiceLanguage === 'hi-IN'
@@ -982,36 +982,39 @@ export class AIRouter {
         : `Natural, clear studio narration in Indian English (en-IN), ${voiceEntry.toneTag.toLowerCase()} tone`;
 
     const invokeTts = async (model: string, includeSpeechMetadata: boolean) => {
-      return await ttsAi.models.generateContent({
+      return await (audioAi as any).interactions.create({
         model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              includeSpeechMetadata
-                ? {
-                    text: cleanScript,
-                    speechMetadata: { style: styleHint }
+        input: [
+          includeSpeechMetadata
+            ? {
+                type: 'text',
+                text: cleanScript,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style: styleHint
                   }
-                : { text: cleanScript }
-            ]
-          }
+                ]
+              }
+            : { type: 'text', text: cleanScript }
         ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: voiceEntry.voiceId }
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: params.voiceLanguage,
+              voice: voiceEntry.voiceId
             }
-          }
-        }
+          ]
+        },
+        store: false
       });
     };
 
-    let response: any;
+    let interaction: any;
     let modelUsed = primaryModel;
     try {
-      response = await invokeTts(primaryModel, true);
+      interaction = await invokeTts(primaryModel, true);
     } catch (primaryErr: any) {
       const msg = String(primaryErr?.message || primaryErr || '');
       const status = Number(primaryErr?.status || primaryErr?.code || 0);
@@ -1021,26 +1024,28 @@ export class AIRouter {
         (status === 404 || /not found|unsupported model|404/i.test(msg));
       if (isModelNotFound) {
         modelUsed = 'gemini-2.5-flash-preview-tts';
-        response = await invokeTts(modelUsed, false);
+        interaction = await invokeTts(modelUsed, false);
       } else {
         throw primaryErr;
       }
     }
 
-    const parts = response?.candidates?.[0]?.content?.parts;
-    const audioPart = Array.isArray(parts)
-      ? parts.find((p: any) => typeof p?.inlineData?.data === 'string' && p.inlineData.data.length > 0)
-      : null;
-    if (!audioPart?.inlineData?.data) {
+    const outputAudio =
+      interaction?.output_audio?.data
+        ? interaction.output_audio
+        : Array.isArray(interaction?.outputs)
+        ? interaction.outputs.find((o: any) => o?.type === 'audio' && typeof o?.data === 'string' && o.data.length > 0)
+        : null;
+    if (!outputAudio?.data) {
       throw new Error('GEMINI_TTS_EMPTY_AUDIO: Gemini TTS returned no audio payload.');
     }
 
-    const rawBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
+    const rawBuffer = Buffer.from(outputAudio.data, 'base64');
     if (rawBuffer.length === 0) {
       throw new Error('GEMINI_TTS_EMPTY_AUDIO: Decoded Gemini TTS audio payload is empty.');
     }
 
-    const rawMime = String(audioPart.inlineData.mimeType || 'audio/wav').toLowerCase();
+    const rawMime = String(outputAudio.mime_type || outputAudio.mimeType || 'audio/wav').toLowerCase();
     const hasRiffHeader =
       rawBuffer.length >= 12 &&
       rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&

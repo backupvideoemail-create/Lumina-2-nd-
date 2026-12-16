@@ -2551,9 +2551,24 @@ export const TemplateDetailModal: React.FC = () => {
                     const stageStr = diagnosticDetails?.stage || 'validation';
                     const corrIdStr = diagnosticDetails?.correlationId || 'N/A';
                     const timeStr = diagnosticDetails?.timestamp || new Date().toISOString();
+                    const preReservationStages = new Set([
+                      'validation',
+                      'readiness_validation',
+                      'routing_validation',
+                      'safety_gate',
+                      'maintenance_gate',
+                      'pricing',
+                      'pricing_confirmation',
+                      'credit_reservation',
+                      'admin_cost_cap',
+                      'proxy_or_gateway',
+                      'network'
+                    ]);
                     const refundStr = diagnosticDetails?.refunded
                       ? '100% Verified Refund Completed'
-                      : (stageStr === 'validation' || stageStr === 'proxy_or_gateway' || stageStr === 'network' || statusVal === 400 || statusVal === 402 || statusVal === 0 ? 'Credits Not Deducted' : 'Pending Server Verification');
+                      : (preReservationStages.has(stageStr) || [0, 400, 402, 403, 404, 409, 503].includes(statusVal)
+                          ? 'Credits Not Deducted'
+                          : 'Pending Server Verification');
                     const proxyMeta = diagnosticDetails?.isHtmlResponse
                       ? `\nHTML Response Detected: true\nContent-Type: ${diagnosticDetails.contentType || 'text/html'}\nRedirected: ${Boolean(diagnosticDetails.redirected)}\nFinal URL: ${diagnosticDetails.finalUrl || 'N/A'}`
                       : '';
