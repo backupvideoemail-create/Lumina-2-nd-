@@ -70,6 +70,7 @@ import {
 import { Resvg } from '@resvg/resvg-js';
 import { videoTrimmer, safeFetchAllowedVideoBuffer, safeFetchAllowedAudioBuffer } from './src/services/video/videoTrimmer.ts';
 import { MAX_FACESWAP_VIDEO_BYTES } from './src/services/video/videoTrimmer.ts';
+import { getFfprobePath, getMediaBinaryDiagnostics } from './src/services/video/ffmpegBinary.ts';
 import {
   prodDb as defaultProdDb,
   adminFirestoreDb,
@@ -635,7 +636,7 @@ async function probeAvatarAudioDurationSeconds(buf: Buffer): Promise<number | nu
     };
     try {
       const child = spawn(
-        'ffprobe',
+        getFfprobePath(),
         ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', '-i', 'pipe:0'],
         { stdio: ['pipe', 'pipe', 'ignore'] }
       );
@@ -2223,6 +2224,7 @@ app.get('/api/version', (_req, res) => {
     lastSyncAt: prodDb.getLastCatalogSyncAt() || 'NOT_SYNCED_YET',
     templateCount: prodDb.getTemplates().length,
     faceswapSceneCount: prodDb.getFaceSwapScenes(true).length,
+    mediaBinaries: getMediaBinaryDiagnostics(),
     databaseMode: guard.blocked
       ? 'CRITICAL_BLOCKED_INVALID_OVERRIDE'
       : adminFirestoreDb

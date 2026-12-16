@@ -13,12 +13,13 @@ import path from 'path';
 import crypto from 'crypto';
 import dns from 'dns/promises';
 import net from 'net';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Readable } from 'stream';
 import { mediaStorage, verifySignedMediaToken } from '../storage/mediaStorage.ts';
+import { getFfmpegPath, getFfprobePath } from './ffmpegBinary.ts';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const TEMP_DIR = path.resolve(process.cwd(), '.data', 'temp_trim');
 const UPLOADS_DIR = path.resolve(process.cwd(), '.data', 'uploads');
 const MAX_REMOTE_VIDEO_BYTES = 150 * 1024 * 1024;
@@ -550,8 +551,9 @@ export class VideoTrimmerService {
     const { sourcePath, shouldCleanupSource } = await this.resolveSourceToTempPath(videoPathOrUrl, options);
 
     try {
-      const { stdout } = await execAsync(
-        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+      const { stdout } = await execFileAsync(
+        getFfprobePath(),
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', sourcePath],
         { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
       );
       const parsed = parseFloat(stdout.trim());
@@ -574,8 +576,9 @@ export class VideoTrimmerService {
    * Probes primary video stream codec and pixel format.
    */
   async probeVideoCodec(videoPath: string): Promise<{ codec: string; pixFmt: string }> {
-    const { stdout } = await execAsync(
-      `ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of default=noprint_wrappers=1:nokey=1 "${videoPath}"`,
+    const { stdout } = await execFileAsync(
+      getFfprobePath(),
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'default=noprint_wrappers=1:nokey=1', videoPath],
       { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
     );
     const lines = stdout
@@ -603,8 +606,28 @@ export class VideoTrimmerService {
       if (isBrowserStandardH264 && cleanExt === '.mp4') {
         return { buffer: inputBuffer, transcoded: false, originalCodec: codec };
       }
-      await execAsync(
-        `ffmpeg -y -i "${srcPath}" -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "${outPath}"`,
+      await execFileAsync(
+        getFfmpegPath(),
+        [
+          '-y',
+          '-i',
+          srcPath,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-movflags',
+          '+faststart',
+          outPath
+        ],
         { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
       );
       if (!fs.existsSync(outPath)) {
@@ -654,8 +677,36 @@ export class VideoTrimmerService {
       const outFileName = `trim_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.mp4`;
       const outputPath = path.join(TEMP_DIR, outFileName);
 
-      const ffmpegCmd = `ffmpeg -y -ss 0 -i "${sourcePath}" -t ${clampedTarget} -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -avoid_negative_ts 1 -movflags +faststart "${outputPath}"`;
-      await execAsync(ffmpegCmd, { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
+      await execFileAsync(
+        getFfmpegPath(),
+        [
+          '-y',
+          '-ss',
+          '0',
+          '-i',
+          sourcePath,
+          '-t',
+          String(clampedTarget),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-avoid_negative_ts',
+          '1',
+          '-movflags',
+          '+faststart',
+          outputPath
+        ],
+        { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+      );
 
       if (!fs.existsSync(outputPath)) {
         throw new Error('FFmpeg completed but output trimmed file was not generated.');
@@ -708,17 +759,21 @@ export class VideoTrimmerService {
   ): Promise<VideoStreamInfo> {
     const { sourcePath, shouldCleanupSource } = await this.resolveSourceToTempPath(videoPathOrUrl, options);
     try {
+      const ffprobeBin = getFfprobePath();
       const [formatRes, videoStreamRes, audioStreamRes] = await Promise.all([
-        execAsync(
-          `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+        execFileAsync(
+          ffprobeBin,
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', sourcePath],
           { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
         ),
-        execAsync(
-          `ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate,avg_frame_rate,nb_frames -of default=noprint_wrappers=1 "${sourcePath}"`,
+        execFileAsync(
+          ffprobeBin,
+          ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate,avg_frame_rate,nb_frames', '-of', 'default=noprint_wrappers=1', sourcePath],
           { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
         ),
-        execAsync(
-          `ffprobe -v error -select_streams a:0 -show_entries stream=codec_type -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+        execFileAsync(
+          ffprobeBin,
+          ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_type', '-of', 'default=noprint_wrappers=1:nokey=1', sourcePath],
           { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
         ).catch(() => ({ stdout: '' }))
       ]);
@@ -773,21 +828,54 @@ export class VideoTrimmerService {
     const tStart = Math.max(0, startSeconds).toFixed(4);
     const tEnd = Math.max(startSeconds + 0.1, endSeconds).toFixed(4);
 
-    let ffmpegCmd: string;
-    if (streamInfo.hasAudio) {
-      ffmpegCmd =
-        `ffmpeg -y -i "${sourcePath}" ` +
-        `-filter_complex "[0:v]trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS[v];` +
-        `[0:a]atrim=start=${tStart}:end=${tEnd},asetpts=PTS-STARTPTS[a]" ` +
-        `-map "[v]" -map "[a]" -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "${outputPath}"`;
-    } else {
-      ffmpegCmd =
-        `ffmpeg -y -i "${sourcePath}" ` +
-        `-vf "trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS" ` +
-        `-an -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -movflags +faststart "${outputPath}"`;
-    }
+    const ffmpegArgs = streamInfo.hasAudio
+      ? [
+          '-y',
+          '-i',
+          sourcePath,
+          '-filter_complex',
+          `[0:v]trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS[v];[0:a]atrim=start=${tStart}:end=${tEnd},asetpts=PTS-STARTPTS[a]`,
+          '-map',
+          '[v]',
+          '-map',
+          '[a]',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-movflags',
+          '+faststart',
+          outputPath
+        ]
+      : [
+          '-y',
+          '-i',
+          sourcePath,
+          '-vf',
+          `trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS`,
+          '-an',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          outputPath
+        ];
 
-    await execAsync(ffmpegCmd, { timeout: 90000, maxBuffer: 10 * 1024 * 1024 });
+    await execFileAsync(getFfmpegPath(), ffmpegArgs, { timeout: 90000, maxBuffer: 10 * 1024 * 1024 });
     if (!fs.existsSync(outputPath)) {
       throw new Error('FFmpeg frame-accurate trim completed without generating an output file.');
     }
@@ -999,8 +1087,9 @@ export class VideoTrimmerService {
     hasAudio: boolean;
   }> {
     try {
-      const { stdout } = await execAsync(
-        `ffprobe -v quiet -print_format json -show_format -show_streams "${filePath}"`,
+      const { stdout } = await execFileAsync(
+        getFfprobePath(),
+        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
         { timeout: 15000 }
       );
       const parsed = JSON.parse(stdout || '{}');
@@ -1057,8 +1146,9 @@ export class VideoTrimmerService {
       }
       let keyframeTimestamps: number[] = [];
       try {
-        const { stdout } = await execAsync(
-          `ffprobe -v error -select_streams v:0 -skip_frame nokey -show_entries frame=pkt_pts_time -of default=noprint_wrappers=1:nokey=1 "${sourcePath}"`,
+        const { stdout } = await execFileAsync(
+          getFfprobePath(),
+          ['-v', 'error', '-select_streams', 'v:0', '-skip_frame', 'nokey', '-show_entries', 'frame=pkt_pts_time', '-of', 'default=noprint_wrappers=1:nokey=1', sourcePath],
           { timeout: 25000, maxBuffer: 4 * 1024 * 1024 }
         );
         keyframeTimestamps = stdout
@@ -1127,14 +1217,17 @@ export class VideoTrimmerService {
         try {
           if (variant === 'poster') {
             const vfPoster = `scale='min(720,iw)':-2:force_original_aspect_ratio=decrease`;
+            const ffmpegBin = getFfmpegPath();
             try {
-              await execAsync(
-                `ffmpeg -y -ss 0.15 -i "${resolved.sourcePath}" -vframes 1 -vf "${vfPoster}" -c:v libwebp -q:v 75 "${tmpOut}"`,
+              await execFileAsync(
+                ffmpegBin,
+                ['-y', '-ss', '0.15', '-i', resolved.sourcePath, '-vframes', '1', '-vf', vfPoster, '-c:v', 'libwebp', '-q:v', '75', tmpOut],
                 { timeout: 25000 }
               );
             } catch {
-              await execAsync(
-                `ffmpeg -y -i "${resolved.sourcePath}" -vframes 1 -vf "${vfPoster}" -c:v libwebp -q:v 75 "${tmpOut}"`,
+              await execFileAsync(
+                ffmpegBin,
+                ['-y', '-i', resolved.sourcePath, '-vframes', '1', '-vf', vfPoster, '-c:v', 'libwebp', '-q:v', '75', tmpOut],
                 { timeout: 25000 }
               );
             }
@@ -1147,16 +1240,19 @@ export class VideoTrimmerService {
               (info.pixFmt === 'yuv420p' || info.pixFmt === 'yuvj420p') &&
               info.bitRate > 0 &&
               isFpsWithinCap;
+            const ffmpegBin = getFfmpegPath();
 
             if (variant === '720p' && isAlreadyWebH264 && maxDim > 0 && maxDim <= 1280 && info.bitRate <= 2_400_000) {
               // Fast-path: remux with moov atom moved to front for instant playback without quality loss
-              await execAsync(
-                `ffmpeg -y -i "${resolved.sourcePath}" -c copy -movflags +faststart "${tmpOut}"`,
+              await execFileAsync(
+                ffmpegBin,
+                ['-y', '-i', resolved.sourcePath, '-c', 'copy', '-movflags', '+faststart', tmpOut],
                 { timeout: 45000 }
               );
             } else if (variant === '480p' && isAlreadyWebH264 && maxDim > 0 && maxDim <= 854 && info.bitRate <= 950_000) {
-              await execAsync(
-                `ffmpeg -y -i "${resolved.sourcePath}" -c copy -movflags +faststart "${tmpOut}"`,
+              await execFileAsync(
+                ffmpegBin,
+                ['-y', '-i', resolved.sourcePath, '-c', 'copy', '-movflags', '+faststart', tmpOut],
                 { timeout: 45000 }
               );
             } else {
@@ -1169,14 +1265,47 @@ export class VideoTrimmerService {
               const scaleFilter =
                 `${fpsClampPrefix}scale='if(gte(iw,ih),min(${targetLongEdge},iw),-2)':'if(gte(iw,ih),-2,min(${targetLongEdge},ih))',` +
                 `scale=trunc(iw/2)*2:trunc(ih/2)*2`;
-              const audioArgs = info.hasAudio ? `-c:a aac -b:a ${audioBitrate} -ac 2` : '-an';
+              const audioArgs = info.hasAudio ? ['-c:a', 'aac', '-b:a', audioBitrate, '-ac', '2'] : ['-an'];
 
-              await execAsync(
-                `ffmpeg -y -i "${resolved.sourcePath}" -map 0:v:0 -map 0:a:0? ` +
-                  `-c:v libx264 -profile:v main -level 3.1 -pix_fmt yuv420p ` +
-                  `-vf "${scaleFilter}" -b:v ${videoBitrate} -maxrate ${maxRate} -bufsize ${bufSize} ` +
-                  `-g 48 -keyint_min 48 -sc_threshold 0 -preset superfast ` +
-                  `${audioArgs} -movflags +faststart "${tmpOut}"`,
+              await execFileAsync(
+                ffmpegBin,
+                [
+                  '-y',
+                  '-i',
+                  resolved.sourcePath,
+                  '-map',
+                  '0:v:0',
+                  '-map',
+                  '0:a:0?',
+                  '-c:v',
+                  'libx264',
+                  '-profile:v',
+                  'main',
+                  '-level',
+                  '3.1',
+                  '-pix_fmt',
+                  'yuv420p',
+                  '-vf',
+                  scaleFilter,
+                  '-b:v',
+                  videoBitrate,
+                  '-maxrate',
+                  maxRate,
+                  '-bufsize',
+                  bufSize,
+                  '-g',
+                  '48',
+                  '-keyint_min',
+                  '48',
+                  '-sc_threshold',
+                  '0',
+                  '-preset',
+                  'superfast',
+                  ...audioArgs,
+                  '-movflags',
+                  '+faststart',
+                  tmpOut
+                ],
                 { timeout: 120000 }
               );
             }
@@ -1260,16 +1389,53 @@ export class VideoTrimmerService {
         const m480 = path.join(hlsDir, '480p.m3u8');
         const m720 = path.join(hlsDir, '720p.m3u8');
 
-        await execAsync(
-          `ffmpeg -y -i "${r480.filePath}" -c copy -bsf:v h264_mp4toannexb ` +
-            `-hls_time 2 -hls_list_size 0 -hls_playlist_type vod -hls_flags independent_segments ` +
-            `-hls_segment_filename "${path.join(hlsDir, 'v480_%03d.ts')}" "${m480}"`,
+        const ffmpegBin = getFfmpegPath();
+        await execFileAsync(
+          ffmpegBin,
+          [
+            '-y',
+            '-i',
+            r480.filePath,
+            '-c',
+            'copy',
+            '-bsf:v',
+            'h264_mp4toannexb',
+            '-hls_time',
+            '2',
+            '-hls_list_size',
+            '0',
+            '-hls_playlist_type',
+            'vod',
+            '-hls_flags',
+            'independent_segments',
+            '-hls_segment_filename',
+            path.join(hlsDir, 'v480_%03d.ts'),
+            m480
+          ],
           { timeout: 60000 }
         );
-        await execAsync(
-          `ffmpeg -y -i "${r720.filePath}" -c copy -bsf:v h264_mp4toannexb ` +
-            `-hls_time 2 -hls_list_size 0 -hls_playlist_type vod -hls_flags independent_segments ` +
-            `-hls_segment_filename "${path.join(hlsDir, 'v720_%03d.ts')}" "${m720}"`,
+        await execFileAsync(
+          ffmpegBin,
+          [
+            '-y',
+            '-i',
+            r720.filePath,
+            '-c',
+            'copy',
+            '-bsf:v',
+            'h264_mp4toannexb',
+            '-hls_time',
+            '2',
+            '-hls_list_size',
+            '0',
+            '-hls_playlist_type',
+            'vod',
+            '-hls_flags',
+            'independent_segments',
+            '-hls_segment_filename',
+            path.join(hlsDir, 'v720_%03d.ts'),
+            m720
+          ],
           { timeout: 60000 }
         );
 

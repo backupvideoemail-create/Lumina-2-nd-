@@ -23,6 +23,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Resvg } from '@resvg/resvg-js';
 import { mediaStorage, extractMediaFileIdFromRef } from '../storage/mediaStorage.ts';
+import { getFfmpegPath } from '../video/ffmpegBinary.ts';
 import type { ProviderResult } from '../types.ts';
 
 const execFileAsync = promisify(execFile);
@@ -459,7 +460,7 @@ export class SmartCanvasAdapter {
         `[base]drawgrid=w=64:h=64:t=1:c=0x00F0FF@0.12,eq=contrast=1.06:saturation=1.18[vout]`
       ].join(';');
 
-      await execFileAsync('ffmpeg', [
+      await execFileAsync(getFfmpegPath(), [
         '-y',
         '-loop', '1',
         '-i', inputPngPath,

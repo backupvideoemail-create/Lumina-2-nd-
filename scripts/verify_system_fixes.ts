@@ -7040,6 +7040,105 @@ async function runSystemVerification() {
     await mediaStorage58.deleteMedia(storedVid58.fileId);
   }
 
+  // =========================================================================
+  // SUITE 60: Cloud Run FFmpeg/FFprobe Dual-Layer Delivery & No-PATH Fallback
+  // =========================================================================
+  console.log('\n--- SUITE 60: FFmpeg/FFprobe Dockerfile + Static Binary Fallback (No PATH) ---');
+  const fs60 = await import('fs');
+  const path60 = await import('path');
+  const { execFileSync: execFileSync60 } = await import('child_process');
+  const {
+    getFfmpegPath: getFfmpeg60,
+    getFfprobePath: getFfprobe60,
+    getMediaBinaryDiagnostics: getBinDiag60,
+    resetMediaBinaryCacheForTest: resetBin60
+  } = await import('../src/services/video/ffmpegBinary.ts');
+  const { smartCanvasAdapter: smartCanvas60 } = await import('../src/services/ai/smartCanvasAdapter.ts');
+
+  const dockerfilePath60 = path60.resolve(process.cwd(), 'Dockerfile');
+  const dockerignorePath60 = path60.resolve(process.cwd(), '.dockerignore');
+  const dockerfileSrc60 = fs60.existsSync(dockerfilePath60) ? fs60.readFileSync(dockerfilePath60, 'utf8') : '';
+  const dockerignoreSrc60 = fs60.existsSync(dockerignorePath60) ? fs60.readFileSync(dockerignorePath60, 'utf8') : '';
+  const lockfileSrc60 = fs60.readFileSync(path60.resolve(process.cwd(), 'package-lock.json'), 'utf8');
+
+  assert(
+    dockerfileSrc60.includes('FROM node:22-bookworm-slim') &&
+      dockerfileSrc60.includes('apt-get install -y --no-install-recommends ffmpeg') &&
+      dockerfileSrc60.includes('ffprobe -version') &&
+      dockerfileSrc60.includes('PORT=8080') &&
+      dockerignoreSrc60.includes('.data') &&
+      dockerignoreSrc60.includes('.env') &&
+      lockfileSrc60.includes('"ffmpeg-static"') &&
+      lockfileSrc60.includes('"@ffprobe-installer/ffprobe"'),
+    '60.1 Dockerfile installs system ffmpeg+ffprobe on Node 22, .dockerignore excludes secrets/.data, and package-lock.json syncs static binaries'
+  );
+
+  const origPath60 = process.env.PATH;
+  const tempDir60 = path60.resolve(process.cwd(), '.data', 'temp_trim');
+  fs60.mkdirSync(tempDir60, { recursive: true });
+  const sampleMp460 = path60.join(tempDir60, `suite60_src_${Date.now()}.mp4`);
+  let trimmedPath60 = '';
+  let smartFileId60: string | null = null;
+  try {
+    process.env.PATH = '';
+    resetBin60();
+    const diagNoPath60 = getBinDiag60();
+
+    execFileSync60(getFfmpeg60(), [
+      '-y', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'color=c=navy:s=320x240:d=5.1',
+      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '5.1',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+      sampleMp460
+    ]);
+
+    const streamInfo60 = await vt58.probeVideoStreamInfo(sampleMp460);
+    const trim60 = await vt58.trimVideoRangeFrameAccurate(sampleMp460, {
+      startSeconds: 0,
+      endSeconds: 4.1,
+      maxSegmentSeconds: 15
+    });
+    trimmedPath60 = trim60.trimmedFilePath;
+
+    const smartVideo60 = await smartCanvas60.processSmartTemplate({
+      templateId: 'tpl_cyber_synthwave_horizon',
+      templateTitle: 'Suite 60 Synthwave',
+      templateType: 'video',
+      workflow: 'synthwave-grid-animation',
+      inputMediaUrls: [
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFElEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC'
+      ],
+      durationSeconds: 4,
+      resolution: '480p'
+    });
+    smartFileId60 = smartVideo60.resultUrl?.split('/').pop()?.split('?')[0] || null;
+
+    assert(
+      diagNoPath60.ffmpegAvailable === true &&
+        diagNoPath60.ffprobeAvailable === true &&
+        diagNoPath60.ffmpegSource === 'ffmpeg-static' &&
+        diagNoPath60.ffprobeSource === 'ffprobe-installer' &&
+        Boolean(getFfprobe60()) &&
+        streamInfo60.durationSeconds >= 4.5 &&
+        streamInfo60.hasAudio === true &&
+        trim60.trimmedDurationSeconds >= 3.8 &&
+        smartVideo60.success === true &&
+        smartVideo60.diagnostics?.output?.mimeType === 'video/mp4',
+      `60.2 With empty PATH, ffmpegBinary resolves ffmpeg-static + ffprobe-installer and executes FaceSwap VideoTrimmer + SmartCanvas video cleanly`
+    );
+  } finally {
+    process.env.PATH = origPath60;
+    resetBin60();
+    for (const f of [sampleMp460, trimmedPath60]) {
+      if (f && fs60.existsSync(f)) {
+        try { fs60.unlinkSync(f); } catch {}
+      }
+    }
+    if (smartFileId60) {
+      try { await mediaStorage58.deleteMedia(smartFileId60); } catch {}
+    }
+  }
+
   console.log('\n====================================================');
   console.log(`SYSTEM VERIFICATION SUMMARY: ${passed} PASSED, ${failed} FAILED`);
   console.log('====================================================');
