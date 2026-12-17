@@ -51,7 +51,7 @@ import {
   calculateModeBAggregateCustomerQuote,
   calculateExactModeBTotalCredits
 } from './src/services/pricing/pricingService.ts';
-import { CURATED_HINDI_FIRST_PRESET_VOICES } from './src/config/avatarVoiceCatalog.ts';
+import { CURATED_HINDI_FIRST_PRESET_VOICES, type GeminiPresetVoiceId } from './src/config/avatarVoiceCatalog.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
 import {
   processRazorpayWebhookEvent,
@@ -605,7 +605,7 @@ let testAvatarAudioDurationProbe: ((buf: Buffer) => Promise<number | null>) | nu
 let testAvatarGeminiTtsOverride:
   | ((params: {
       spokenScript: string;
-      voiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+      voiceId: GeminiPresetVoiceId;
       voiceLanguage: 'hi-IN' | 'en-IN';
       modelId?: string;
     }) => Promise<{ audioBuffer: Buffer; mimeType: string; ext: 'wav' | 'mp3'; modelUsed: string }>)
@@ -700,7 +700,7 @@ export function __setServerTestDeps(overrides?: {
   avatarGeminiTtsImpl?:
     | ((params: {
         spokenScript: string;
-        voiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+        voiceId: GeminiPresetVoiceId;
         voiceLanguage: 'hi-IN' | 'en-IN';
         modelId?: string;
       }) => Promise<{ audioBuffer: Buffer; mimeType: string; ext: 'wav' | 'mp3'; modelUsed: string }>)
@@ -4255,7 +4255,7 @@ interface CachedAvatarQuoteEntry {
   waveSpeedVoiceRefUrl?: string;
   voiceMode?: 'preset_ai' | 'my_voice';
   voiceLanguage?: 'hi-IN' | 'en-IN';
-  presetVoiceId?: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+  presetVoiceId?: GeminiPresetVoiceId;
   spokenScript?: string;
   voiceSpeed?: number;
   voiceMediaVersion?: number;
@@ -5156,7 +5156,7 @@ interface ParsedModeBInput {
   spokenScript: string;
   voiceMode: 'preset_ai' | 'my_voice';
   voiceLanguage: 'hi-IN' | 'en-IN';
-  presetVoiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+  presetVoiceId: GeminiPresetVoiceId;
   presetVoiceLabel: string;
   voiceSpeed: number;
   visualDirection?: string;
@@ -5214,7 +5214,7 @@ function validateModeBRequestInput(body: Record<string, any>):
       ok: false,
       status: 400,
       code: 'INVALID_PRESET_VOICE',
-      error: `Unsupported presetVoiceId '${requestedVoiceId}'. Supported voices: Kore, Aoede, Puck, Charon.`
+      error: `Unsupported presetVoiceId '${requestedVoiceId}'. Supported voices: ${CURATED_HINDI_FIRST_PRESET_VOICES.map((v) => v.voiceId).join(', ')}.`
     };
   }
 
@@ -5253,7 +5253,7 @@ function validateModeBRequestInput(body: Record<string, any>):
       spokenScript: rawScript,
       voiceMode,
       voiceLanguage: rawLang,
-      presetVoiceId: (voiceItem?.voiceId || 'Kore') as 'Kore' | 'Aoede' | 'Puck' | 'Charon',
+      presetVoiceId: (voiceItem?.voiceId || 'Kore') as GeminiPresetVoiceId,
       presetVoiceLabel: voiceItem?.customerLabel || 'Priya · Clear Studio Host',
       voiceSpeed,
       visualDirection,
@@ -5651,11 +5651,11 @@ async function executeModeBQuoteWithProviders(params: {
 //  - The text is ALWAYS the fixed catalogue sample sentence. Customer text is never accepted here, so this route
 //    cannot be used as a free text-to-speech service.
 //  - Order of resolution: (1) pre-made static file in public/avatar-voices (zero provider cost),
-//    (2) in-memory / temp-disk cache, (3) ONE paid Gemini TTS call, then cached. At most 4 voices x 2 languages = 8 clips.
+//    (2) in-memory / temp-disk cache, (3) ONE paid Gemini TTS call, then cached. At most 20 voices x 2 languages = 40 clips.
 //  - Hard hourly cap on fresh generations per server instance, per-user rate limit, login required, gate required.
 //  - No wallet, ledger, R2 or Firestore access.
 // ---------------------------------------------------------------------------------------------------------
-const AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR = 16;
+const AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR = 48;
 const AVATAR_VOICE_SAMPLE_LANGS = new Set(['hi-IN', 'en-IN']);
 const avatarVoiceSampleCache = new Map<string, { buffer: Buffer; mimeType: string }>();
 const avatarVoiceSampleInFlight = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
