@@ -145,6 +145,61 @@ async function run() {
     await stat.arrayBuffer();
     assert(stat.status === 200 && stat.headers.get('x-voice-sample-source') === 'static' && ttsCalls.length === 3, 'Pre-made static sample is served with zero provider cost');
 
+    // A newly added MALE and FEMALE voice work through the same route: fixed catalogue text, one paid call each, then cached.
+    const before = ttsCalls.length;
+    const fenrir = CURATED_HINDI_FIRST_PRESET_VOICES.find((v) => v.voiceId === 'Fenrir')!;
+    const gacrux = CURATED_HINDI_FIRST_PRESET_VOICES.find((v) => v.voiceId === 'Gacrux')!;
+    const m1 = await fetch(`${baseUrl}/api/ai-avatar/voice-samples/Fenrir?lang=hi-IN`, { headers: auth });
+    await m1.arrayBuffer();
+    const f1 = await fetch(`${baseUrl}/api/ai-avatar/voice-samples/Gacrux?lang=en-IN`, { headers: auth });
+    await f1.arrayBuffer();
+    const m2 = await fetch(`${baseUrl}/api/ai-avatar/voice-samples/Fenrir?lang=hi-IN`, { headers: auth });
+    await m2.arrayBuffer();
+    assert(
+      m1.status === 200 && f1.status === 200 && m2.status === 200 &&
+        ttsCalls.length === before + 2 &&
+        ttsCalls[before].voiceId === 'Fenrir' && ttsCalls[before].spokenScript === fenrir.sampleScriptHi &&
+        ttsCalls[before + 1].voiceId === 'Gacrux' && ttsCalls[before + 1].spokenScript === gacrux.sampleScriptEn &&
+        m2.headers.get('x-voice-sample-source') === 'cache',
+      'New male (Fenrir) and female (Gacrux) voices play real samples: fixed text, one paid call each, then cached'
+    );
+    const unknown = await fetch(`${baseUrl}/api/ai-avatar/voice-samples/NotAVoice?lang=hi-IN`, { headers: auth });
+    await unknown.arrayBuffer();
+    assert(unknown.status === 400, 'A voice that is not in the catalogue is rejected (400)');
+
+    // Catalogue integrity: 12 male + 8 female, gender matches Google's official voice table, unique, usable in both languages.
+    const { GEMINI_PRESET_VOICE_IDS, DEFAULT_PRESET_VOICE_ID } = await import('../src/config/avatarVoiceCatalog.ts');
+    const GOOGLE_GENDER: Record<string, 'male' | 'female'> = {
+      Achernar: 'female', Achird: 'male', Algenib: 'male', Algieba: 'male', Alnilam: 'male', Aoede: 'female',
+      Autonoe: 'female', Callirrhoe: 'female', Charon: 'male', Despina: 'female', Enceladus: 'male', Erinome: 'female',
+      Fenrir: 'male', Gacrux: 'female', Iapetus: 'male', Kore: 'female', Laomedeia: 'female', Leda: 'female',
+      Orus: 'male', Puck: 'male', Pulcherrima: 'female', Rasalgethi: 'male', Sadachbia: 'male', Sadaltager: 'male',
+      Schedar: 'male', Sulafat: 'female', Umbriel: 'male', Vindemiatrix: 'female', Zephyr: 'female', Zubenelgenubi: 'male'
+    };
+    const cat = CURATED_HINDI_FIRST_PRESET_VOICES;
+    const maleCount = cat.filter((v) => v.genderHint === 'male').length;
+    const femaleCount = cat.filter((v) => v.genderHint === 'female').length;
+    assert(cat.length === 20 && maleCount === 12 && femaleCount === 8, 'Catalogue has 20 voices: 12 male + 8 female', `total=${cat.length} male=${maleCount} female=${femaleCount}`);
+    assert(
+      new Set(cat.map((v) => v.voiceId)).size === cat.length &&
+        new Set(cat.map((v) => v.customerLabel)).size === cat.length &&
+        cat.map((v) => v.voiceId).sort().join(',') === [...GEMINI_PRESET_VOICE_IDS].sort().join(','),
+      'Every voice id and customer name is unique and the id list matches the catalogue exactly'
+    );
+    assert(cat.every((v) => GOOGLE_GENDER[v.voiceId] === v.genderHint), 'Every voice gender label matches the Google Chirp 3 HD voice table');
+    assert(
+      cat.every((v) => v.supportedLanguages.includes('hi-IN') && v.supportedLanguages.includes('en-IN') && v.sampleScriptHi.length > 10 && v.sampleScriptEn.length > 10),
+      'Every voice supports Hindi + English with a fixed sample sentence'
+    );
+    assert(cat.find((v) => v.voiceId === DEFAULT_PRESET_VOICE_ID)?.genderHint === 'male', 'Default voice shown first is a male voice');
+    const origTone: Record<string, string> = { Kore: 'Firm & Clear', Aoede: 'Breezy & Warm', Puck: 'Upbeat & Energetic', Charon: 'Informative & Steady' };
+    assert(
+      Object.entries(origTone).every(([id, tone]) => cat.find((v) => v.voiceId === id)?.toneTag === tone),
+      'The 4 original voices keep their exact provider style hints (existing customers hear no change)'
+    );
+    const capMatch = /AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR\s*=\s*(\d+)/.exec(fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8'));
+    assert(!!capMatch && Number(capMatch[1]) >= cat.length * 2 && Number(capMatch[1]) <= 100, 'Hourly cap covers all voice x language clips but stays small', `cap=${capMatch?.[1]}`);
+
     const src = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
     assert(/AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR\s*=\s*\d+/.test(src), 'Hard hourly cap on fresh voice generations exists');
   } finally {

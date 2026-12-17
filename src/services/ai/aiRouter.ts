@@ -33,7 +33,7 @@ import {
   resolveTemplateCapability
 } from '../pricing/pricingService.ts';
 import { GoogleGenAI } from '@google/genai';
-import { CURATED_HINDI_FIRST_PRESET_VOICES } from '../../config/avatarVoiceCatalog.ts';
+import { CURATED_HINDI_FIRST_PRESET_VOICES, type GeminiPresetVoiceId } from '../../config/avatarVoiceCatalog.ts';
 import {
   requestModelQuote,
   submitInfiniteTalkFast,
@@ -951,7 +951,7 @@ export class AIRouter {
 
   async generateGeminiPresetSpeech(params: {
     spokenScript: string;
-    voiceId: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+    voiceId: GeminiPresetVoiceId;
     voiceLanguage: 'hi-IN' | 'en-IN';
     modelId?: string;
     apiKeyOverride?: string;

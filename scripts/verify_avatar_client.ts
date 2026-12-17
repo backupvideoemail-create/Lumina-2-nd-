@@ -203,6 +203,26 @@ async function runSuite() {
     'Item 11c: Voice sample route uses fixed catalogue text only, has an hourly cap and ignores customer text'
   );
 
+  // 11d. Many real AI voices, male first, one shared list for screen + server
+  {
+    const aiRouterSrc = readSrc('src/services/ai/aiRouter.ts');
+    const appCtxSrc = readSrc('src/context/AppContext.tsx');
+    const fourVoiceUnion = "'Kore' | 'Aoede' | 'Puck' | 'Charon'";
+    assert(
+      speakSrc.includes('CURATED_HINDI_FIRST_PRESET_VOICES') &&
+        speakSrc.includes('DEFAULT_PRESET_VOICE_ID') &&
+        speakSrc.includes("useState<VoiceGenderFilter>('male')") &&
+        speakSrc.includes('handleVoiceFilterChange') &&
+        speakSrc.includes('data-testid="preset-voice-list"') &&
+        !speakSrc.includes(fourVoiceUnion) &&
+        !serverSrc.includes(fourVoiceUnion) &&
+        !aiRouterSrc.includes(fourVoiceUnion) &&
+        !appCtxSrc.includes(fourVoiceUnion) &&
+        !serverSrc.includes('Supported voices: Kore, Aoede, Puck, Charon'),
+      'Item 11d: Voice list comes from ONE shared catalogue (screen + server + router), male voices shown first with a Male/Female/All switch, no hard-coded 4-voice lists'
+    );
+  }
+
   // 12. Mode C Coming Soon Behavior
   assert(
     homeSrc.includes('Cinematic Avatar Reels') &&
