@@ -479,3 +479,17 @@
     animation: none !important;
   }
 }
+
+
+/* Bigger touch area (about 44px tall) for small controls, WITHOUT changing how they look. */
+.hit-44 {
+  position: relative;
+}
+.hit-44::before {
+  content: '';
+  position: absolute;
+  top: -9px;
+  bottom: -9px;
+  left: -4px;
+  right: -4px;
+}

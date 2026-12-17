@@ -38,8 +38,7 @@ export const TemplatesView: React.FC = () => {
     filterType,
     setFilterType,
     faceSwapScenes,
-    setSelectedFaceSwapScene,
-    setFaceSwapModalOpen,
+    openFaceSwapModal,
     setTemplateManagerOpen,
     isAdmin,
     serverAdminVerified
@@ -276,7 +275,7 @@ export const TemplatesView: React.FC = () => {
             {Boolean(serverAdminVerified && isAdmin) && (
               <button
                 onClick={() => setTemplateManagerOpen(true)}
-                className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-sm"
+                className="hit-44 px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-sm"
                 title="Add or Manage Templates from Phone"
               >
                 <Plus className="w-3.5 h-3.5 text-amber-400" />
@@ -289,7 +288,7 @@ export const TemplatesView: React.FC = () => {
               <div className={`flex items-center p-1 rounded-xl ${NEON_VIOLET_PANEL_SURFACE}`}>
                 <button
                   onClick={() => setFilterType('all')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`hit-44 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     filterType === 'all'
                       ? 'bg-gradient-to-r from-[#d4af37] to-amber-500 text-stone-950 shadow'
                       : 'text-stone-400 hover:text-white'
@@ -299,7 +298,7 @@ export const TemplatesView: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setFilterType('photo')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`hit-44 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     filterType === 'photo'
                       ? 'bg-gradient-to-r from-[#d4af37] to-amber-500 text-stone-950 shadow'
                       : 'text-stone-400 hover:text-white'
@@ -309,7 +308,7 @@ export const TemplatesView: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setFilterType('video')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`hit-44 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     filterType === 'video'
                       ? 'bg-gradient-to-r from-[#d4af37] to-amber-500 text-stone-950 shadow'
                       : 'text-stone-400 hover:text-white'
@@ -353,7 +352,7 @@ export const TemplatesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setVideoSubFilter('all_videos')}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`hit-44 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 videoSubFilter === 'all_videos'
                   ? 'bg-amber-400/20 text-amber-200 border border-amber-400/50'
                   : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
@@ -364,7 +363,7 @@ export const TemplatesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setVideoSubFilter('faceswap')}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+              className={`hit-44 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
                 videoSubFilter === 'faceswap'
                   ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold shadow'
                   : `${NEON_VIOLET_OPTION_SURFACE} text-amber-200 hover:text-amber-100`
@@ -378,10 +377,10 @@ export const TemplatesView: React.FC = () => {
 
         {/* Horizontally scrollable Category Chips (Only shown when 2+ usable categories exist) */}
         {activeCategories.length > 1 && (
-          <div className="max-w-4xl mx-auto flex items-center gap-2 overflow-x-auto no-scrollbar pt-3">
+          <div className="max-w-4xl mx-auto flex items-center gap-2 overflow-x-auto no-scrollbar pt-3 pb-[9px] -mb-[9px]">
             <button
               onClick={() => handleToggleCategory('All')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
+              className={`hit-44 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                 effectiveSelectedCategories.length === 0
                   ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold shadow-[0_0_15px_rgba(212,175,55,0.4)]'
                   : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
@@ -396,7 +395,7 @@ export const TemplatesView: React.FC = () => {
                 <button
                   key={cat}
                   onClick={() => handleToggleCategory(cat)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
+                  className={`hit-44 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                     isSelected
                       ? 'bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold shadow-[0_0_15px_rgba(212,175,55,0.4)]'
                       : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`
@@ -444,13 +443,21 @@ export const TemplatesView: React.FC = () => {
             <button
               onClick={() => {
                 const danceScene = faceSwapScenes.find((s) => s.id === 'fsv_trending_dance_stage') || faceSwapScenes[0];
-                setSelectedFaceSwapScene(danceScene);
-                setFaceSwapModalOpen(true);
+                if (danceScene) {
+                  openFaceSwapModal('preset', danceScene);
+                } else {
+                  openFaceSwapModal('upload', null);
+                }
               }}
               className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 font-bold text-xs shrink-0 flex items-center justify-center gap-1.5 shadow-[0_4px_16px_rgba(212,175,55,0.4)] hover:brightness-105 active:scale-95 transition-all cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 fill-stone-950" />
-              <span>Face Swap Dance (45 ✦)</span>
+              <span>
+                {(() => {
+                  const dance = faceSwapScenes.find((s) => s.id === 'fsv_trending_dance_stage') || faceSwapScenes[0];
+                  return dance?.creditCost ? `Face Swap Dance (${dance.creditCost} ✦)` : 'Face Swap Dance';
+                })()}
+              </span>
             </button>
           </motion.div>
         )}

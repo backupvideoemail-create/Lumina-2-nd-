@@ -37,6 +37,10 @@ const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
   'ai_avatar_speak_script'
 ];
 
+// Last REAL public Face Swap catalogue received on this device (used instead of any built-in demo scenes).
+const FACESWAP_SCENES_CACHE_KEY = 'lumina_public_faceswap_scenes_cache';
+const FACESWAP_CATEGORIES_CACHE_KEY = 'lumina_public_faceswap_categories_cache';
+
 const EMPTY_TUTORIALS_BY_PLACEMENT: TutorialsByPlacement = {
   faceswap_create_own: [],
   faceswap_reference_photos: [],
@@ -122,7 +126,11 @@ const DEFAULT_GUIDES_BY_PLACEMENT: TutorialGuidesByPlacement = {
     guideTextEn: '1) Select an Avatar and type your Spoken Script in Hindi or English.\n2) Pick AI Preset Voice or your own My Voice reference (attached per request).\n3) Visual Direction controls motion only and is never spoken in TTS audio.'
   }
 };
-import { SEED_FACE_SWAP_SCENES } from '../data/faceSwapData';
+import {
+  polishFaceSwapCategories,
+  polishFaceSwapScenes,
+  polishTemplates
+} from '../utils/catalogDisplayPolish';
 import { SEED_TEMPLATES, INITIAL_PLANS, INITIAL_TOP_UPS } from '../data/templatesData';
 import { isAuthorizedAdminEmail } from '../config/adminConfig';
 import { AUTH_POLICY } from '../config/authConfig';
@@ -675,8 +683,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [likedTemplates, setLikedTemplates] = useState<string[]>([]);
 
   // Face Swap Video state
-  const [faceSwapScenes, setFaceSwapScenes] = useState<FaceSwapScene[]>(SEED_FACE_SWAP_SCENES);
-  const [faceSwapCategories, setFaceSwapCategories] = useState<string[]>([]);
+  // Customers must only ever see the REAL live catalogue. We start from the last real catalogue this device
+  // received (cached below) and never from built-in demo scenes. First launch + API down => empty list
+  // (Home shows a neutral "Scenes loading…" card) instead of fake demo scenes.
+  const [faceSwapScenes, setFaceSwapScenes] = useState<FaceSwapScene[]>(() => {
+    try {
+      const raw = localStorage.getItem(FACESWAP_SCENES_CACHE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) && parsed.length > 0 ? polishFaceSwapScenes<FaceSwapScene>(parsed) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [faceSwapCategories, setFaceSwapCategories] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(FACESWAP_CATEGORIES_CACHE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) ? polishFaceSwapCategories(parsed) : [];
+    } catch {
+      return [];
+    }
+  });
   const [selectedFaceSwapScene, setSelectedFaceSwapScene] = useState<FaceSwapScene | null>(null);
   const [faceSwapModalOpen, setFaceSwapModalOpen] = useState(false);
   const [faceSwapInitialMode, setFaceSwapInitialMode] = useState<FaceSwapEntryMode>('upload');
@@ -884,7 +911,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          setTemplates((prev) => (prev.length === 0 ? parsed : prev));
+          setTemplates((prev) => (prev.length === 0 ? polishTemplates<Template>(parsed) : prev));
           setCatalogueStatus('ready');
         }
       }
@@ -914,7 +941,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
-        setTemplates(incoming);
+        const polishedIncoming = polishTemplates<Template>(incoming);
+        setTemplates(polishedIncoming);
         setCatalogueStatus(incoming.length > 0 ? 'ready' : 'empty');
         if (incoming.length > 0) {
           try {
@@ -964,12 +992,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (parsed.ok && parsed.data) {
         if (Array.isArray(parsed.data.categories)) {
-          setFaceSwapCategories(
-            parsed.data.categories.filter((c: any) => typeof c === 'string' && c.trim().length > 0)
+          const liveCategories = parsed.data.categories.filter(
+            (c: any) => typeof c === 'string' && c.trim().length > 0
           );
+          setFaceSwapCategories(polishFaceSwapCategories(liveCategories));
+          try {
+            localStorage.setItem(FACESWAP_CATEGORIES_CACHE_KEY, JSON.stringify(liveCategories));
+          } catch {}
         }
         if (parsed.data.scenes && Array.isArray(parsed.data.scenes) && parsed.data.scenes.length > 0) {
-          setFaceSwapScenes(parsed.data.scenes);
+          setFaceSwapScenes(polishFaceSwapScenes<FaceSwapScene>(parsed.data.scenes));
+          // Remember the last REAL catalogue so a slow/offline start still shows real scenes (never demo ones).
+          try {
+            localStorage.setItem(FACESWAP_SCENES_CACHE_KEY, JSON.stringify(parsed.data.scenes));
+          } catch {}
         }
       }
     } catch (err) {

@@ -20,7 +20,9 @@
     "test:rules": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_firestore_rules.ts",
     "test:deletion": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_account_deletion_cascade.ts",
     "test:googleplay": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_google_play_billing.ts",
-    "test:android-avatar": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_android_avatar_mode_a.ts"
+    "test:android-avatar": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_android_avatar_mode_a.ts",
+    "test:customer-polish": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_customer_polish.ts",
+    "test:avatar-voice-samples": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_voice_samples.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1146.0",

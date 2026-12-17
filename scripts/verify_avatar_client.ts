@@ -93,7 +93,7 @@ async function runSuite() {
     lipSyncSrc.includes('Available Balance') &&
       lipSyncSrc.includes('isQuoteExpired') &&
       lipSyncSrc.includes('hasInsufficientCredits') &&
-      lipSyncSrc.includes('Refresh Expired Quote Above'),
+      lipSyncSrc.includes('Updating price…'),
     'Item 5: LipSync shows Available Balance vs Quoted Credits, tracks quote.expiresAt expiry, and flags insufficient balance inline'
   );
 
@@ -104,7 +104,7 @@ async function runSuite() {
       lipSyncSrc.includes('!isQuoteExpired') &&
       lipSyncSrc.includes('!hasInsufficientCredits') &&
       lipSyncSrc.includes('confirmedCreditCost: confirmedOverrideCredits ?? quote?.creditsRequired') &&
-      lipSyncSrc.includes('Preview Price Required First'),
+      lipSyncSrc.includes('Calculating price…'),
     'Item 6: Live submit requires active unexpired quote and sends confirmedCreditCost cleanly'
   );
 
@@ -168,13 +168,39 @@ async function runSuite() {
       speakSrc.includes("'my_voice'") &&
       speakSrc.includes('AI Preset Voice') &&
       speakSrc.includes('My Voice') &&
-      speakSrc.includes('Preview Sample Voice (0 Credits)') &&
+      speakSrc.includes('loadAvatarVoiceSample') &&
+      !speakSrc.includes('speechSynthesis') &&
+      !speakSrc.includes('SpeechSynthesisUtterance') &&
       speakSrc.includes('Visual Direction (Optional)') &&
       speakSrc.includes('never spoken') &&
       speakSrc.includes('Script & Voice Rights Confirmation (Required)') &&
       !speakSrc.includes('MODE_B_NOT_READY') &&
       !speakSrc.includes('Coming Soon'),
-    'Item 11: Mode B SpeakScriptScreen wires live quote/generate, preset_ai & my_voice, Hindi/English, 0-credit preview, and visualDirection speech isolation'
+    'Item 11: Mode B SpeakScriptScreen wires live quote/generate, preset_ai & my_voice, Hindi/English, REAL AI voice sample preview (no phone/computer voice), and visualDirection speech isolation'
+  );
+
+  // 11b. Easy flow: price is fetched automatically (no separate "Preview Price" step) but billing safety is unchanged
+  assert(
+    lipSyncSrc.includes('autoQuoteSigRef') &&
+      speakSrc.includes('autoQuoteSigRef') &&
+      !lipSyncSrc.includes('<span>{quote ? \'Refresh Price\' : \'Preview Price\'}</span>') &&
+      !speakSrc.includes('<span>{quote ? \'Refresh Price\' : \'Preview Price\'}</span>') &&
+      lipSyncSrc.includes('audioRightsAcknowledged: audioRightsAccepted') &&
+      speakSrc.includes('audioRightsAcknowledged: audioRightsAccepted') &&
+      lipSyncSrc.includes('canSubmitLiveGeneration') &&
+      speakSrc.includes('canSubmitLiveGeneration') &&
+      speakSrc.includes('confirmedCreditCost: confirmedOverrideCredits ?? quote?.creditsRequired'),
+    'Item 11b: Price loads automatically in both Avatar screens; rights tick, live quote, expiry and confirmedCreditCost are still enforced before Generate'
+  );
+
+  // 11c. Server voice-sample route never takes customer text and is capped
+  const serverSrc = readSrc('server.ts');
+  assert(
+    serverSrc.includes("'/api/ai-avatar/voice-samples/:voiceId'") &&
+      serverSrc.includes('AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR') &&
+      serverSrc.includes('voice.sampleScriptHi') &&
+      !/voice-samples[\s\S]{0,2500}req\.query\.text/.test(serverSrc),
+    'Item 11c: Voice sample route uses fixed catalogue text only, has an hourly cap and ignores customer text'
   );
 
   // 12. Mode C Coming Soon Behavior

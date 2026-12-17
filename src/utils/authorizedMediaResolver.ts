@@ -178,8 +178,8 @@ export async function resolveAuthorizedMedia(
         mimeType: '',
         statusCode: res.status,
         error: data?.error || (res.status === 401 || res.status === 403
-          ? 'Authorization required to view this private media.'
-          : `Failed to authorize media access (HTTP ${res.status}).`)
+          ? 'Please sign in again to view this file.'
+          : 'We could not open this file right now. Please check your internet and tap Retry.')
       };
     }
 
@@ -207,7 +207,8 @@ export async function resolveAuthorizedMedia(
       downloadUrl: '',
       mimeType: '',
       statusCode: 0,
-      error: err?.message || 'Network error while authorizing media access.'
+      // Raw browser errors ("Failed to fetch" etc.) are not customer-friendly; the status code stays 0 for diagnostics.
+      error: 'We could not open this file right now. Please check your internet and tap Retry.'
     };
   }
 }

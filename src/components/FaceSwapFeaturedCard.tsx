@@ -25,18 +25,19 @@ import {
 } from '../services/media/mediaPlaybackManager';
 import { HowItWorksControls } from './FaceSwapHelpModal';
 
+// Neutral placeholder used ONLY while no real published scene is available yet (first launch + API down).
+// It deliberately carries no demo imagery, no fake scene name and no fake price, so a customer never sees
+// stock/demo content that does not exist in the live catalogue. Real scenes replace it as soon as they load.
 const FALLBACK_FEATURED_SCENE: FaceSwapScene = {
-  id: 'fsv_trending_dance_stage',
-  title: 'Viral Instagram Reels Sequence',
-  description: 'Electrifying neon stage choreography with fluid hip-hop footwork.',
-  sourceVideoPreview: 'https://images.unsplash.com/photo-1547153760-18fc86324498?auto=format&fit=crop&w=900&q=80',
-  resultVideoPreview: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?auto=format&fit=crop&w=900&q=80',
-  sampleFace: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
-  creditCost: 45,
-  durationSeconds: 9,
+  id: 'fsv_placeholder_loading',
+  title: 'Scenes loading…',
+  description: '',
+  sourceVideoPreview: '',
+  creditCost: 0,
+  durationSeconds: 0,
   aspectRatio: '9:16' as const,
-  category: 'Dance & Viral',
-  tags: ['Face Swap', 'Dance', 'Instagram Reels']
+  category: 'Face Swap',
+  tags: []
 };
 
 export const isDeadExternalVideo = (url?: string): boolean =>
@@ -669,13 +670,20 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               </div>
             ) : (
               <div className="relative w-full h-full flex items-center justify-center bg-[#16141d] overflow-hidden">
-                <img
-                  src={currentMediaUrl}
-                  alt={activeScene.title}
-                  onContextMenu={(e) => e.preventDefault()}
-                  draggable={false}
-                  className="relative z-10 w-full h-full object-cover object-center select-none"
-                />
+                {currentMediaUrl ? (
+                  <img
+                    src={currentMediaUrl}
+                    alt={activeScene.title}
+                    onContextMenu={(e) => e.preventDefault()}
+                    draggable={false}
+                    className="relative z-10 w-full h-full object-cover object-center select-none"
+                  />
+                ) : (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(212,175,55,0.22),rgba(22,20,29,0.95))] pointer-events-none"
+                  />
+                )}
               </div>
             )}
 
@@ -733,7 +741,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
               <div className="flex items-center gap-1.5 mb-0.5">
                 <Sparkles className="w-3 h-3 text-[#d4af37] shrink-0" />
                 <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#f5d77f] truncate">
-                  {(activeScene.title || 'VIRAL INSTAGRAM REELS SEQUENCE').toUpperCase()}
+                  {(activeScene.title || 'FACE SWAP').toUpperCase()}
                 </span>
               </div>
               <h2 className="text-base sm:text-lg font-black font-display text-white tracking-tight leading-tight">

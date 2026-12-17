@@ -37,6 +37,7 @@ export const ProfileView: React.FC = () => {
     wallet,
     activeSubscription,
     cancelSubscription,
+    logout,
     setPlansModalOpen,
     setTransactionsModalOpen,
     setSupportModalOpen,
@@ -75,11 +76,27 @@ export const ProfileView: React.FC = () => {
     setIsEditing(false);
   };
 
+  // In-app confirmation dialog (window.confirm is unreliable inside the Android WebView / Play app).
+  const [confirmAction, setConfirmAction] = useState<'cancel_subscription' | 'sign_out' | null>(null);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
   const handleCancelSubscription = async () => {
-    if (confirm('Are you sure you want to cancel your Double Bonanza subscription (₹499/week)? You will retain all your current unexpired credits.')) {
-      setCancellingSub(true);
+    setConfirmAction(null);
+    setCancellingSub(true);
+    try {
       await cancelSubscription();
+    } finally {
       setCancellingSub(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setIsSigningOut(true);
+    try {
+      await logout();
+    } finally {
+      setIsSigningOut(false);
+      setConfirmAction(null);
     }
   };
 
@@ -92,7 +109,7 @@ export const ProfileView: React.FC = () => {
           {hasActivePlan ? (
             <button
               onClick={() => setTopUpModalOpen(true)}
-              className="px-3 py-1.5 rounded-full gold-button text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="hit-44 px-3 py-1.5 rounded-full gold-button text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Zap className="w-3.5 h-3.5 fill-black" />
               <span>Buy More Credits</span>
@@ -100,7 +117,7 @@ export const ProfileView: React.FC = () => {
           ) : (
             <button
               onClick={() => setPlansModalOpen(true)}
-              className="px-3 py-1.5 rounded-full gold-button text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="hit-44 px-3 py-1.5 rounded-full gold-button text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>
@@ -339,7 +356,7 @@ export const ProfileView: React.FC = () => {
 
               {/* Manage / Cancel Subscription Button */}
               <button
-                onClick={handleCancelSubscription}
+                onClick={() => setConfirmAction('cancel_subscription')}
                 disabled={cancellingSub}
                 className="w-full py-2.5 px-3 rounded-xl border border-red-500/30 bg-red-950/20 hover:bg-red-950/40 text-red-300 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
               >
@@ -362,7 +379,7 @@ export const ProfileView: React.FC = () => {
               </div>
               <button
                 onClick={() => setPlansModalOpen(true)}
-                className="px-3 py-1.5 rounded-xl gold-button text-xs font-semibold"
+                className="hit-44 px-3 py-1.5 rounded-xl gold-button text-xs font-semibold"
               >
                 {introOfferState === 'pending_reconciliation'
                   ? 'Verify ₹1'
@@ -529,24 +546,82 @@ export const ProfileView: React.FC = () => {
               <ChevronRight className="w-4 h-4 text-red-500/60" />
             </button>
 
-            <button
-              onClick={() => setAuthModalOpen(true)}
-              className="w-full p-3 rounded-2xl hover:bg-white/5 flex items-center justify-between text-xs text-stone-400 hover:text-white transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <LogOut className="w-4 h-4 text-stone-500" />
-                <span>Switch / Setup Profile</span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-stone-500" />
-            </button>
+            {user ? (
+              <button
+                type="button"
+                onClick={() => setConfirmAction('sign_out')}
+                className="w-full p-3 rounded-2xl hover:bg-white/5 flex items-center justify-between text-xs text-stone-300 hover:text-white transition-colors min-h-[44px]"
+              >
+                <div className="flex items-center gap-3">
+                  <LogOut className="w-4 h-4 text-stone-400" />
+                  <span>Sign out</span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-stone-500" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="w-full p-3 rounded-2xl hover:bg-white/5 flex items-center justify-between text-xs text-stone-300 hover:text-white transition-colors min-h-[44px]"
+              >
+                <div className="flex items-center gap-3">
+                  <LogOut className="w-4 h-4 text-stone-400" />
+                  <span>Sign in</span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-stone-500" />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Footer info */}
         <div className="text-center text-[11px] text-stone-600 pt-2 pb-6">
-          AI Prime Studio v2.4 · 256-Bit SSL Protected
+          AI Prime Studio · Secure HTTPS connection
         </div>
       </div>
+      {confirmAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmAction === 'sign_out' ? 'Sign out' : 'Cancel subscription'}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 px-5"
+          onClick={() => !isSigningOut && setConfirmAction(null)}
+        >
+          <div
+            className={`w-full max-w-sm rounded-3xl ${NEON_VIOLET_PANEL_SURFACE} p-5 space-y-4 shadow-2xl`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-extrabold text-white">
+              {confirmAction === 'sign_out' ? 'Sign out?' : 'Cancel subscription?'}
+            </h3>
+            <p className="text-sm text-stone-300 leading-relaxed">
+              {confirmAction === 'sign_out'
+                ? 'You will be signed out on this device. Your creations and credits stay safe in your account — sign in again anytime.'
+                : 'Are you sure you want to cancel your Double Bonanza subscription (₹499/week)? You will retain all your current unexpired credits.'}
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                disabled={isSigningOut}
+                className="min-h-[44px] rounded-2xl bg-white/10 text-sm font-bold text-white hover:bg-white/15 transition-colors"
+              >
+                {confirmAction === 'sign_out' ? 'Stay signed in' : 'Keep plan'}
+              </button>
+              <button
+                type="button"
+                onClick={confirmAction === 'sign_out' ? handleSignOut : handleCancelSubscription}
+                disabled={isSigningOut}
+                className="min-h-[44px] rounded-2xl gold-button text-sm font-extrabold"
+              >
+                {confirmAction === 'sign_out'
+                  ? (isSigningOut ? 'Signing out…' : 'Sign out')
+                  : 'Yes, cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
