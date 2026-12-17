@@ -28,6 +28,11 @@ import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 import { AuthorizedAvatarAudio, AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
 import { shouldPreserveAvatarIdempotencyKey } from './LipSyncScreen';
 import { loadAvatarVoiceSample } from './avatarVoiceSamples';
+import {
+  CURATED_HINDI_FIRST_PRESET_VOICES,
+  DEFAULT_PRESET_VOICE_ID,
+  type GeminiPresetVoiceId
+} from '../../config/avatarVoiceCatalog';
 import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
 import {
   AvatarPageHeader,
@@ -45,48 +50,15 @@ import {
   PURPLE_OFF
 } from './avatarUi';
 
-type PresetVoiceId = 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+type PresetVoiceId = GeminiPresetVoiceId;
+type VoiceGenderFilter = 'male' | 'female' | 'all';
 
-const PRESET_VOICES: Array<{
-  voiceId: PresetVoiceId;
-  customerLabel: string;
-  gender: 'Female' | 'Male';
-  tone: string;
-  sampleHindi: string;
-  sampleEnglish: string;
-}> = [
-  {
-    voiceId: 'Kore',
-    customerLabel: 'Priya · Clear Studio Host',
-    gender: 'Female',
-    tone: 'Warm & Natural',
-    sampleHindi: 'नमस्ते! AI Prime Studio में आपका स्वागत है।',
-    sampleEnglish: 'Hello! Welcome to AI Prime Studio.'
-  },
-  {
-    voiceId: 'Aoede',
-    customerLabel: 'Kavya · Storyteller',
-    gender: 'Female',
-    tone: 'Expressive & Soft',
-    sampleHindi: 'आज हम आपके विचारों को एक जीवंत कहानी में बदलेंगे।',
-    sampleEnglish: 'Today we turn your words into a lively story.'
-  },
-  {
-    voiceId: 'Puck',
-    customerLabel: 'Aarav · Youthful Creator',
-    gender: 'Male',
-    tone: 'Crisp & Friendly',
-    sampleHindi: 'दोस्तों, चलिए कुछ नया और शानदार बनाते हैं!',
-    sampleEnglish: 'Hey everyone, let us create something awesome today!'
-  },
-  {
-    voiceId: 'Charon',
-    customerLabel: 'Vikram · Authoritative Host',
-    gender: 'Male',
-    tone: 'Deep & Clear',
-    sampleHindi: 'स्पष्ट और प्रभावशाली प्रस्तुति के लिए यह आवाज़ चुनें।',
-    sampleEnglish: 'Choose this voice for a confident studio delivery.'
-  }
+// One shared list (src/config/avatarVoiceCatalog.ts) is used by the screen AND the server, so they can never differ.
+const PRESET_VOICES = CURATED_HINDI_FIRST_PRESET_VOICES;
+const VOICE_FILTERS: Array<{ id: VoiceGenderFilter; label: string }> = [
+  { id: 'male', label: 'Male' },
+  { id: 'female', label: 'Female' },
+  { id: 'all', label: 'All' }
 ];
 
 const SPEED_OPTIONS: Array<{ value: number; label: string }> = [
@@ -141,7 +113,8 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   const [spokenScript, setSpokenScript] = useState<string>('');
   const [voiceMode, setVoiceMode] = useState<AiAvatarVoiceMode>('preset_ai');
   const [voiceLanguage, setVoiceLanguage] = useState<AiAvatarVoiceLanguage>('hi-IN');
-  const [presetVoiceId, setPresetVoiceId] = useState<PresetVoiceId>('Kore');
+  const [presetVoiceId, setPresetVoiceId] = useState<PresetVoiceId>(DEFAULT_PRESET_VOICE_ID);
+  const [voiceFilter, setVoiceFilter] = useState<VoiceGenderFilter>('male');
   const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
   const [visualDirection, setVisualDirection] = useState<string>('');
   const [directionOpen, setDirectionOpen] = useState<boolean>(false);
@@ -204,6 +177,10 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
 
   const selectedAvatar = avatars.find((a) => a.id === selectedAvatarId) || avatars[0];
   const selectedPresetVoice = PRESET_VOICES.find((v) => v.voiceId === presetVoiceId) || PRESET_VOICES[0];
+  const visibleVoices = PRESET_VOICES.filter((v) => voiceFilter === 'all' || v.genderHint === voiceFilter);
+  const voiceCount = (f: VoiceGenderFilter) =>
+    PRESET_VOICES.filter((v) => f === 'all' || v.genderHint === f).length;
+
   const hasSavedVoiceSample = Boolean(selectedAvatar?.voiceSampleFileId && selectedAvatar?.voiceConsentAccepted);
   const isSelectedVoicePathReady =
     voiceMode === 'preset_ai' ? isModeBPresetReady : isModeBMyVoiceReady;
@@ -234,6 +211,21 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
     }
     voiceAudioRef.current = null;
     setPlayingVoiceId(null);
+  };
+
+  // Male / Female / All switch. If the chosen voice would be hidden by the new filter, the first voice of that
+  // gender is selected so the customer never generates with a voice they cannot see.
+  const handleVoiceFilterChange = (next: VoiceGenderFilter) => {
+    stopVoiceSample();
+    setPreviewNotice(null);
+    setVoiceFilter(next);
+    if (next !== 'all' && selectedPresetVoice.genderHint !== next) {
+      const first = PRESET_VOICES.find((v) => v.genderHint === next);
+      if (first) {
+        setPresetVoiceId(first.voiceId);
+        invalidateQuoteOnInputChange();
+      }
+    }
   };
 
   // Real AI voice sample (same Gemini voice that is used in the final video). 0 credits for the customer.
@@ -754,8 +746,29 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           <p className="text-[11.5px] leading-snug text-stone-400">
             Tap ▶ to hear the real AI voice. This is the same voice your video will use — samples are free.
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {PRESET_VOICES.map((voice) => {
+          <div role="group" aria-label="Voice type" className="flex gap-1.5">
+            {VOICE_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                disabled={isBusy}
+                aria-pressed={voiceFilter === f.id}
+                onClick={() => handleVoiceFilterChange(f.id)}
+                className={`min-h-11 flex-1 cursor-pointer rounded-xl px-2 text-xs font-bold transition-colors ${
+                  voiceFilter === f.id
+                    ? 'bg-[#d4af37] text-black'
+                    : 'bg-white/5 text-stone-300 border border-white/10 hover:bg-white/10'
+                } ${FOCUS}`}
+              >
+                {f.label} ({voiceCount(f.id)})
+              </button>
+            ))}
+          </div>
+          <div
+            data-testid="preset-voice-list"
+            className="grid max-h-[23rem] grid-cols-1 gap-2 overflow-y-auto overscroll-contain pr-0.5 sm:grid-cols-2"
+          >
+            {visibleVoices.map((voice) => {
               const selected = voice.voiceId === presetVoiceId;
               const isPlaying = playingVoiceId === voice.voiceId;
               const isLoadingSample = loadingVoiceId === voice.voiceId;
@@ -780,7 +793,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                   >
                     <p className="truncate text-xs font-bold text-white">{voice.customerLabel}</p>
                     <p className="mt-0.5 text-[11px] text-stone-400">
-                      {voice.gender} · {voice.tone}
+                      {voice.genderHint === 'male' ? 'Male' : 'Female'} · {voice.displayTone ?? voice.toneTag}
                     </p>
                   </button>
                   <button

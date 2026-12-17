@@ -145,6 +145,7 @@ import {
 import { SEED_TEMPLATES, INITIAL_PLANS, INITIAL_TOP_UPS } from '../data/templatesData';
 import { isAuthorizedAdminEmail } from '../config/adminConfig';
 import { AUTH_POLICY } from '../config/authConfig';
+import type { GeminiPresetVoiceId } from '../config/avatarVoiceCatalog';
 import { mediaPlaybackCoordinator } from '../services/media/mediaPlaybackManager';
 import {
   auth,
@@ -456,7 +457,7 @@ interface AppContextType {
     jobSessionId: string;
     voiceMode: 'preset_ai' | 'my_voice';
     voiceLanguage: 'hi-IN' | 'en-IN';
-    presetVoiceId?: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+    presetVoiceId?: GeminiPresetVoiceId;
     spokenScript: string;
     voiceSpeed?: number;
     visualDirection?: string;
@@ -474,7 +475,7 @@ interface AppContextType {
     quoteId?: string;
     voiceMode: 'preset_ai' | 'my_voice';
     voiceLanguage: 'hi-IN' | 'en-IN';
-    presetVoiceId?: 'Kore' | 'Aoede' | 'Puck' | 'Charon';
+    presetVoiceId?: GeminiPresetVoiceId;
     spokenScript: string;
     voiceSpeed?: number;
     visualDirection?: string;
