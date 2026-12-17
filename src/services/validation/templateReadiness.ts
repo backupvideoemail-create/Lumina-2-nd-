@@ -1811,12 +1811,14 @@ export function getBilingualCustomizationChips(
     });
   }
 
-  chips.push({
-    id: 'outfit_color',
-    labelEn: 'Change outfit colour',
-    labelHi: 'कपड़ों का रंग बदलें',
-    promptDirective: 'Change outfit colour to royal black and gold'
-  });
+  if (!isVideo && cap.workflow !== 'MOTION_TRANSFER' && cap.workflow !== 'VIDEO_FACE_REPLACEMENT') {
+    chips.push({
+      id: 'outfit_color',
+      labelEn: 'Change outfit colour',
+      labelHi: 'कपड़ों का रंग बदलें',
+      promptDirective: 'Change outfit colour to royal black and gold'
+    });
+  }
 
   if (category.includes('royal') || category.includes('festival') || category.includes('devotional') || category.includes('fashion') || category.includes('luxury') || isCouple) {
     chips.push({

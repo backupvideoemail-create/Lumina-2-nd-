@@ -12,7 +12,10 @@ import {
   ShieldCheck,
   Film,
   RefreshCw,
-  Edit3
+  Edit3,
+  Minimize2,
+  Bell,
+  CheckCircle2
 } from 'lucide-react';
 import { useApp, safeParseJsonResponse } from '../context/AppContext';
 import { Generation, Template, GenerationResult, FxRateStatus } from '../types';
@@ -57,6 +60,10 @@ interface GenerationViewerContentProps {
   ) => Promise<GenerationResult>;
   walletBalance?: number;
   setInsufficientCreditsModal: (val: { open: boolean; requiredCredits: number; availableCredits: number } | null) => void;
+  onMinimize: () => void;
+  notifyWhenReadyEnabled: boolean;
+  notifyPermissionState: 'default' | 'granted' | 'denied' | 'unsupported';
+  onEnableNotify: () => Promise<boolean>;
 }
 
 const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
@@ -69,7 +76,11 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
   refreshGenerations,
   createGeneration,
   walletBalance,
-  setInsufficientCreditsModal
+  setInsufficientCreditsModal,
+  onMinimize,
+  notifyWhenReadyEnabled,
+  notifyPermissionState,
+  onEnableNotify
 }) => {
   const [copied, setCopied] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -306,30 +317,44 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-[#08080a] flex flex-col justify-between overflow-y-auto no-scrollbar">
       {/* Top Header */}
-      <div className="sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[#08080a]/80 backdrop-blur-md border-b border-white/5">
-        <div className="flex items-center gap-2">
-          <div className="w-2.5 h-2.5 rounded-full bg-[#d4af37] animate-pulse" />
-          <span className="text-xs font-semibold text-white tracking-wide uppercase">
+      <div className="sticky top-0 z-30 flex items-center justify-between gap-2 px-4 py-3 bg-[#08080a]/85 backdrop-blur-md border-b border-white/5">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className={`w-2.5 h-2.5 rounded-full bg-[#d4af37] ${isProcessing ? 'animate-pulse' : ''} shrink-0`} />
+          <span className="text-xs font-semibold text-white tracking-wide uppercase truncate">
             {isProcessing ? 'Rendering Studio' : 'Generation Result'}
           </span>
         </div>
 
-        <button
-          onClick={() => setActiveGeneration(null)}
-          className="p-2 text-stone-400 hover:text-white rounded-full bg-white/5 hover:bg-white/10 transition-colors"
-          aria-label="Close"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {isProcessing && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              className="min-h-[40px] px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-stone-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              aria-label="Minimize to background"
+            >
+              <Minimize2 className="w-3.5 h-3.5 text-[#f5d77f]" />
+              <span>Minimize</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => (isProcessing ? onMinimize() : setActiveGeneration(null))}
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-stone-400 hover:text-white rounded-full bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
+            aria-label={isProcessing ? 'Minimize rendering window' : 'Close'}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </div>
 
       {/* Main Content Area */}
       <div className="max-w-xl w-full mx-auto px-4 py-6 flex-1 flex flex-col items-center justify-center">
         {isProcessing ? (
-          /* CINEMATIC INDETERMINATE PROCESSING UI (NEVER INVENT FAKE PERCENTAGES) */
-          <div className="w-full flex flex-col items-center text-center space-y-8 py-12">
+          /* TRUTHFUL PROGRESSIVE STAGE & BACKGROUND-SAFE PROCESSING UI */
+          <div className="w-full flex flex-col items-center text-center space-y-6 py-8">
             {/* Pulsating Metallic Ring */}
-            <div className="relative w-40 h-40 flex items-center justify-center">
+            <div className="relative w-36 h-36 flex items-center justify-center">
               <motion.div
                 animate={{ rotate: 360 }}
                 transition={{ duration: 6, repeat: Infinity, ease: 'linear' }}
@@ -340,34 +365,127 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
                 transition={{ duration: 2.5, repeat: Infinity, ease: 'easeInOut' }}
                 className="absolute inset-4 rounded-full bg-gradient-to-tr from-[#d4af37]/30 to-amber-500/10 blur-xl"
               />
-              <div className="relative z-10 w-24 h-24 rounded-2xl bg-stone-900/90 border border-white/15 flex items-center justify-center shadow-2xl">
-                <Sparkles className="w-10 h-10 text-[#f5d77f] fill-[#f5d77f] animate-pulse" />
+              <div className="relative z-10 w-20 h-20 rounded-2xl bg-stone-900/90 border border-white/15 flex items-center justify-center shadow-2xl">
+                <Sparkles className="w-9 h-9 text-[#f5d77f] fill-[#f5d77f] animate-pulse" />
               </div>
             </div>
 
-            {/* Processing Stage Indicators */}
-            <div className="space-y-2">
-              <h3 className="text-2xl font-bold font-display text-white tracking-tight">
-                Synthesizing Template
-              </h3>
-              <p className="text-sm text-stone-400 max-w-sm mx-auto">
-                Applying neural illumination, cinematic color grading, and lens effects for {gen.templateTitle}...
+            {(() => {
+              const pStat = String(gen.providerStatus || '').toLowerCase();
+              const activeStageIdx =
+                gen.status === 'preparing' || gen.status === 'uploading'
+                  ? 0
+                  : gen.status === 'finalizing'
+                  ? 3
+                  : pStat.includes('queue') || pStat === 'submitted' || pStat === 'pending'
+                  ? 1
+                  : 2;
+              const stageHeadline =
+                activeStageIdx === 0
+                  ? 'Preparing Inputs'
+                  : activeStageIdx === 1
+                  ? 'In AI Queue'
+                  : activeStageIdx === 2
+                  ? 'Rendering Frames'
+                  : 'Saving Private Output';
+              const typicalEta = gen.templateType === 'video' ? 'Usually takes 2–5 minutes' : 'Usually takes 15–45 seconds';
+              const steps = [
+                { label: 'Upload' },
+                { label: 'Queue' },
+                { label: 'Render' },
+                { label: 'Save' }
+              ];
+
+              return (
+                <>
+                  <div className="space-y-2">
+                    <h3 className="text-2xl font-bold font-display text-white tracking-tight">
+                      {stageHeadline}
+                    </h3>
+                    <p className="text-sm text-stone-300 max-w-sm mx-auto leading-relaxed">
+                      {gen.templateTitle} · {typicalEta}
+                    </p>
+                    {elapsedSeconds >= 90 && (
+                      <p className="text-xs text-amber-300/90 max-w-xs mx-auto">
+                        Taking a little longer than average — high-detail frames are still actively rendering in the cloud.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Live Elapsed Counter (Truthful seconds, zero fake percentage) */}
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-stone-900/90 border border-[#d4af37]/30 text-xs font-mono tabular-nums text-[#f5d77f] shadow-lg">
+                    <span className="w-2 h-2 rounded-full bg-[#d4af37] animate-pulse" />
+                    <span>
+                      Elapsed: {elapsedSeconds >= 60 ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s` : `${elapsedSeconds}s`}
+                    </span>
+                  </div>
+
+                  {/* Real 4-Stage Pipeline Tracker */}
+                  <div className="w-full max-w-sm grid grid-cols-4 gap-2 text-center">
+                    {steps.map((step, idx) => {
+                      const done = idx < activeStageIdx;
+                      const current = idx === activeStageIdx;
+                      return (
+                        <div
+                          key={step.label}
+                          className={`py-2 px-1 rounded-xl border text-[11px] font-semibold transition-colors ${
+                            current
+                              ? 'bg-[#d4af37]/15 border-[#d4af37]/60 text-[#f5d77f]'
+                              : done
+                              ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                              : 'bg-white/[0.03] border-white/10 text-stone-500'
+                          }`}
+                        >
+                          {step.label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
+
+            {/* Background Safety Notice + Minimize & Notify Controls */}
+            <div className="w-full max-w-sm rounded-2xl bg-[#121218] border border-white/10 p-4 space-y-3 text-left">
+              <p className="text-xs text-stone-300 leading-relaxed">
+                You can tap <strong className="text-white">Minimize</strong>, switch to another app, or close the app anytime — your video continues rendering in the cloud and saves automatically in <strong className="text-[#f5d77f]">My Creations</strong>.
               </p>
-            </div>
 
-            {/* Live Elapsed Counter (Truthful seconds, zero fake percentage) */}
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-stone-900/90 border border-[#d4af37]/30 text-xs font-mono text-[#f5d77f] shadow-lg">
-              <span className="w-2 h-2 rounded-full bg-[#d4af37] animate-pulse" />
-              <span>Elapsed: {elapsedSeconds}s</span>
-            </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  onClick={onMinimize}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl gold-button text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>Minimize & Continue</span>
+                </button>
 
-            {/* Non-linear Cinematic Pipeline Steps */}
-            <div className="flex items-center gap-2 text-xs font-semibold text-stone-400">
-              <span className="text-[#d4af37]">Neural Grading</span>
-              <span aria-hidden="true" className="text-stone-600">→</span>
-              <span className="text-[#d4af37]">Micro Contrast</span>
-              <span aria-hidden="true" className="text-stone-600">→</span>
-              <span className="text-stone-300 animate-pulse">Final Render</span>
+                {notifyPermissionState !== 'unsupported' && notifyPermissionState !== 'denied' && (
+                  <button
+                    type="button"
+                    onClick={onEnableNotify}
+                    disabled={notifyWhenReadyEnabled}
+                    className={`min-h-[44px] py-2.5 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      notifyWhenReadyEnabled
+                        ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300 cursor-default'
+                        : 'bg-white/5 hover:bg-white/10 border-white/15 text-stone-200'
+                    }`}
+                  >
+                    {notifyWhenReadyEnabled ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Alerts On</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bell className="w-4 h-4 text-[#f5d77f]" />
+                        <span>Notify When Ready</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : gen.status === 'submission_unknown' ? (
@@ -824,7 +942,11 @@ export const GenerationViewerModal: React.FC = () => {
     refreshGenerations,
     createGeneration,
     wallet,
-    setInsufficientCreditsModal
+    setInsufficientCreditsModal,
+    minimizeActiveGeneration,
+    notifyWhenReadyEnabled,
+    notifyPermissionState,
+    enableNotifyWhenReady
   } = useApp();
 
   if (!activeGeneration) return null;
@@ -841,6 +963,10 @@ export const GenerationViewerModal: React.FC = () => {
       createGeneration={createGeneration}
       walletBalance={wallet?.balance}
       setInsufficientCreditsModal={setInsufficientCreditsModal}
+      onMinimize={minimizeActiveGeneration}
+      notifyWhenReadyEnabled={notifyWhenReadyEnabled}
+      notifyPermissionState={notifyPermissionState}
+      onEnableNotify={enableNotifyWhenReady}
     />
   );
 };

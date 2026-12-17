@@ -3732,6 +3732,158 @@ async function runSuite() {
           (await testDb.getWalletAuthoritative(custB.user.id)).balance === balBeforeRejectB,
         '17.11 Mode B Stage 1 OmniVoice definitive rejection issues 100% automatic refund'
       );
+
+      // 17.12 - 17.14 Admin 0-Credit Free Testing across Mode A, Mode B Preset AI, and Mode B My Voice (Stage 2)
+      const adminProf = (
+        await (
+          await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+            method: 'POST',
+            headers: authAdmin,
+            body: JSON.stringify({
+              name: 'Admin Free Test Avatar',
+              photoBase64: TINY_PNG_BASE64,
+              photoConsentAccepted: true,
+              voiceSampleBase64: WAV_AUDIO_1,
+              voiceSampleName: 'admin_voice.wav',
+              voiceConsentAccepted: true
+            })
+          })
+        ).json()
+      ).profile;
+
+      const adminBalBefore = (await testDb.getWalletAuthoritative(adminSession.user.id)).balance;
+
+      // 17.12 Admin Mode A Lip-Sync (0 credits charged)
+      resetMockWaveSpeedCounters();
+      submitBehavior = 'ok';
+      pollBehavior = 'completed_now';
+      const adminQuoteA = (
+        await (
+          await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+            method: 'POST',
+            headers: authAdmin,
+            body: JSON.stringify({
+              mode: 'lip_sync',
+              profileId: adminProf.id,
+              jobSessionId: 'job_admin_a',
+              audioBase64: WAV_AUDIO_1,
+              audioFileName: 'admin_song.wav',
+              audioRightsAcknowledged: true
+            })
+          })
+        ).json()
+      ).quote;
+      const adminGenARes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authAdmin,
+        body: JSON.stringify({
+          mode: 'lip_sync',
+          profileId: adminProf.id,
+          jobSessionId: 'job_admin_a',
+          quoteId: adminQuoteA.quoteId,
+          audioFileId: adminQuoteA.audioFileId,
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: adminQuoteA.creditsRequired,
+          idempotencyKey: 'idem_admin_mode_a_free'
+        })
+      });
+      const adminGenAJson = await adminGenARes.json();
+      assert(
+        adminGenARes.status === 200 &&
+          adminGenAJson.generation?.creditCost === 0 &&
+          adminGenAJson.generation?.chargeStatus === 'admin_free' &&
+          (await testDb.getWalletAuthoritative(adminSession.user.id)).balance === adminBalBefore,
+        '17.12 Admin Mode A Lip-Sync executes free test (creditCost=0, chargeStatus=admin_free, wallet unchanged)'
+      );
+
+      // 17.13 Admin Mode B Preset AI (0 credits charged, skips QUOTE_EXCEEDED_RESERVE)
+      resetMockWaveSpeedCounters();
+      priceBehavior = { price: 0.25, discounted_price: 0.2, currency: 'USD' };
+      const adminQuotePreset = (
+        await (
+          await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+            method: 'POST',
+            headers: authAdmin,
+            body: JSON.stringify({
+              mode: 'speak_script',
+              profileId: adminProf.id,
+              jobSessionId: 'job_admin_preset',
+              voiceMode: 'preset_ai',
+              voiceLanguage: 'hi-IN',
+              presetVoiceId: 'Kore',
+              spokenScript: 'नमस्ते एडमिन टेस्ट',
+              audioRightsAcknowledged: true
+            })
+          })
+        ).json()
+      ).quote;
+      const adminGenPresetRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authAdmin,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: adminProf.id,
+          jobSessionId: 'job_admin_preset',
+          quoteId: adminQuotePreset.quoteId,
+          voiceMode: 'preset_ai',
+          voiceLanguage: 'hi-IN',
+          presetVoiceId: 'Kore',
+          spokenScript: 'नमस्ते एडमिन टेस्ट',
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: adminQuotePreset.creditsRequired,
+          idempotencyKey: 'idem_admin_mode_b_preset_free'
+        })
+      });
+      const adminGenPresetJson = await adminGenPresetRes.json();
+      assert(
+        adminGenPresetRes.status === 200 &&
+          adminGenPresetJson.generation?.creditCost === 0 &&
+          adminGenPresetJson.generation?.chargeStatus === 'admin_free' &&
+          (await testDb.getWalletAuthoritative(adminSession.user.id)).balance === adminBalBefore,
+        '17.13 Admin Mode B Preset AI executes free test without QUOTE_EXCEEDED_RESERVE & leaves wallet untouched'
+      );
+
+      // 17.14 Admin Mode B My Voice Stage 1 -> Stage 2 transition (0 credits charged, no QUOTE_EXCEEDED_RESERVE)
+      resetMockWaveSpeedCounters();
+      omniSubmitBehavior = 'ok';
+      omniPollBehavior = 'completed';
+      submitBehavior = 'ok';
+      pollBehavior = 'completed_now';
+      const adminGenOmniRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: authAdmin,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId: adminProf.id,
+          jobSessionId: 'job_admin_omni',
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'नमस्ते मेरी आवाज एडमिन टेस्ट',
+          audioRightsAcknowledged: true,
+          idempotencyKey: 'idem_admin_mode_b_omni_free'
+        })
+      });
+      const adminGenOmniJson = await adminGenOmniRes.json();
+      const adminOmniId = adminGenOmniJson.generation?.id;
+      await new Promise((r) => setTimeout(r, 1600));
+      const adminOmniPoll1 = await (
+        await fetch(`${baseUrl}/api/ai-avatar/jobs/${adminOmniId}`, { headers: authAdmin })
+      ).json();
+      await new Promise((r) => setTimeout(r, 1600));
+      const adminOmniPoll2 = await (
+        await fetch(`${baseUrl}/api/ai-avatar/jobs/${adminOmniId}`, { headers: authAdmin })
+      ).json();
+      assert(
+        adminGenOmniRes.status === 200 &&
+          Boolean(adminOmniId) &&
+          adminOmniPoll1.generation?.speechStatus === 'completed' &&
+          Boolean(adminOmniPoll1.generation?.providerRequestId) &&
+          adminOmniPoll2.generation?.status === 'completed' &&
+          adminOmniPoll2.generation?.creditCost === 0 &&
+          adminOmniPoll2.generation?.chargeStatus === 'admin_free' &&
+          (await testDb.getWalletAuthoritative(adminSession.user.id)).balance === adminBalBefore,
+        '17.14 Admin Mode B My Voice Stage 1->2 completes private R2 MP4 with 0 credits & wallet unchanged'
+      );
     }
   } finally {
     // Restore env + test hooks + cleanup isolated test disk files

@@ -21,8 +21,19 @@ import {
   AiAvatarGateState,
   AiAvatarProfile,
   AiAvatarQuoteResponse,
-  AiAvatarJobStage
+  AiAvatarJobStage,
+  AiAvatarDemoResult
 } from '../types';
+
+export type AvatarScreenId = 'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'result';
+
+export interface BackgroundJobToast {
+  id: string;
+  title: string;
+  status: 'completed' | 'failed';
+  creditCost?: number;
+  updatedAt: number;
+}
 
 const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
   'faceswap_create_own',
@@ -198,9 +209,21 @@ interface AppContextType {
   setActiveTab: (tab: 'home' | 'templates' | 'studio' | 'creations' | 'profile') => void;
   studioSubView: 'hub' | 'avatar';
   setStudioSubView: (view: 'hub' | 'avatar') => void;
+  avatarScreen: AvatarScreenId;
+  setAvatarScreen: (screen: AvatarScreenId) => void;
+  activeAvatarResult: AiAvatarDemoResult | null;
+  setActiveAvatarResult: React.Dispatch<React.SetStateAction<AiAvatarDemoResult | null>>;
   avatarPreviewDemoMode: boolean;
   setAvatarPreviewDemoMode: (demo: boolean) => void;
   openAvatarStudio: (previewDemo?: boolean) => void;
+  minimizeActiveGeneration: () => void;
+  minimizeAvatarResult: () => void;
+  openBackgroundJob: (gen: Generation) => void;
+  backgroundJobToast: BackgroundJobToast | null;
+  dismissBackgroundToast: () => void;
+  notifyWhenReadyEnabled: boolean;
+  notifyPermissionState: 'default' | 'granted' | 'denied' | 'unsupported';
+  enableNotifyWhenReady: () => Promise<boolean>;
 
   // Face Swap Video
   faceSwapScenes: FaceSwapScene[];
@@ -641,7 +664,22 @@ export async function safeParseJsonResponse<T = any>(
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeTab, setActiveTab] = useState<'home' | 'templates' | 'studio' | 'creations' | 'profile'>('home');
   const [studioSubView, setStudioSubView] = useState<'hub' | 'avatar'>('hub');
+  const [avatarScreen, setAvatarScreen] = useState<AvatarScreenId>('home');
+  const [activeAvatarResult, setActiveAvatarResult] = useState<AiAvatarDemoResult | null>(null);
   const [avatarPreviewDemoMode, setAvatarPreviewDemoMode] = useState<boolean>(false);
+  const [backgroundJobToast, setBackgroundJobToast] = useState<BackgroundJobToast | null>(null);
+  const [notifyPermissionState, setNotifyPermissionState] = useState<'default' | 'granted' | 'denied' | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+  const [notifyWhenReadyEnabled, setNotifyWhenReadyEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    try {
+      return Notification.permission === 'granted' && localStorage.getItem('ai_prime_notify_ready') !== '0';
+    } catch {
+      return Notification.permission === 'granted';
+    }
+  });
   const openAvatarStudio = useCallback((previewDemo: boolean = false) => {
     setAvatarPreviewDemoMode(previewDemo);
     setStudioSubView('avatar');
@@ -1499,17 +1537,217 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [user, refreshGenerations, refreshAiAvatarProfiles]);
 
-  // Background recovery polling for My Creations when user returns after closing browser mid-generation
-  const hasProcessingGenerations = generations.some(
-    (g) => g.status === 'processing' && !g.resultMediaUrl
+  // Background recovery polling & cross-app foreground catch-up for processing jobs (FaceSwap, Templates, AI Avatar)
+  const isGenerationInFlight = useCallback(
+    (g: Generation) =>
+      g.status === 'preparing' ||
+      g.status === 'uploading' ||
+      g.status === 'processing' ||
+      g.status === 'finalizing',
+    []
   );
+  const hasProcessingGenerations = generations.some(isGenerationInFlight);
+
+  const prevGenerationsStatusRef = useRef<Map<string, Generation['status']>>(new Map());
+  const activeGenerationRef = useRef<Generation | null>(null);
+  const activeTabRef = useRef(activeTab);
+  const studioSubViewRef = useRef(studioSubView);
+  const avatarScreenRef = useRef(avatarScreen);
+  const activeAvatarResultRef = useRef(activeAvatarResult);
+  const notifyWhenReadyEnabledRef = useRef(notifyWhenReadyEnabled);
+  const lastForegroundSyncRef = useRef<number>(0);
+
+  activeGenerationRef.current = activeGeneration;
+  activeTabRef.current = activeTab;
+  studioSubViewRef.current = studioSubView;
+  avatarScreenRef.current = avatarScreen;
+  activeAvatarResultRef.current = activeAvatarResult;
+  notifyWhenReadyEnabledRef.current = notifyWhenReadyEnabled;
+
+  const dismissBackgroundToast = useCallback(() => {
+    setBackgroundJobToast(null);
+  }, []);
+
+  const minimizeActiveGeneration = useCallback(() => {
+    setActiveGeneration(null);
+  }, []);
+
+  const minimizeAvatarResult = useCallback(() => {
+    setAvatarScreen('home');
+  }, []);
+
+  const enableNotifyWhenReady = useCallback(async (): Promise<boolean> => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifyPermissionState('unsupported');
+      return false;
+    }
+    try {
+      const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+      setNotifyPermissionState(perm);
+      const granted = perm === 'granted';
+      setNotifyWhenReadyEnabled(granted);
+      if (granted) {
+        try {
+          localStorage.setItem('ai_prime_notify_ready', '1');
+        } catch {}
+      }
+      return granted;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const openBackgroundJob = useCallback((gen: Generation) => {
+    setBackgroundJobToast((prev) => (prev?.id === gen.id ? null : prev));
+    const currentAvatarRes = activeAvatarResultRef.current;
+    if (currentAvatarRes && currentAvatarRes.generationId === gen.id) {
+      setActiveAvatarResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: gen.status,
+              providerStatus: gen.providerStatus,
+              resultVideoUrl: gen.resultMediaUrl || prev.resultVideoUrl,
+              errorMessage: gen.error || prev.errorMessage,
+              refundStatus: gen.refundStatus || prev.refundStatus,
+              creditCost: gen.creditCost,
+              completedAt: gen.completedAt || prev.completedAt,
+              stage:
+                gen.status === 'completed'
+                  ? 'completed'
+                  : gen.status === 'failed'
+                  ? 'failed'
+                  : gen.status === 'finalizing'
+                  ? 'saving_result'
+                  : gen.status === 'preparing'
+                  ? 'preparing_audio'
+                  : 'creating_video'
+            }
+          : prev
+      );
+      setStudioSubView('avatar');
+      setActiveTab('studio');
+      setAvatarScreen('result');
+      return;
+    }
+    setActiveGeneration(gen);
+  }, []);
+
+  // Detect background completions/failures & keep activeAvatarResult synced from My Creations polling
+  useEffect(() => {
+    const prevMap = prevGenerationsStatusRef.current;
+    const nextMap = new Map<string, Generation['status']>();
+
+    for (const g of generations) {
+      nextMap.set(g.id, g.status);
+      const prevStatus = prevMap.get(g.id);
+      if (prevStatus && (prevStatus === 'preparing' || prevStatus === 'uploading' || prevStatus === 'processing' || prevStatus === 'finalizing') && (g.status === 'completed' || g.status === 'failed')) {
+        const viewingModal = activeGenerationRef.current?.id === g.id;
+        const viewingAvatarResult =
+          activeTabRef.current === 'studio' &&
+          studioSubViewRef.current === 'avatar' &&
+          avatarScreenRef.current === 'result' &&
+          activeAvatarResultRef.current?.generationId === g.id;
+
+        if (!viewingModal && !viewingAvatarResult) {
+          setBackgroundJobToast({
+            id: g.id,
+            title: g.templateTitle,
+            status: g.status,
+            creditCost: g.creditCost,
+            updatedAt: Date.now()
+          });
+          if (
+            notifyWhenReadyEnabledRef.current &&
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification(
+                g.status === 'completed' ? 'AI Prime Studio · Creation Ready!' : 'AI Prime Studio · Generation Update',
+                {
+                  body:
+                    g.status === 'completed'
+                      ? `${g.templateTitle} is ready in My Creations.`
+                      : `${g.templateTitle} could not finish. Any used credits were handled automatically.`,
+                  tag: g.id
+                }
+              );
+            } catch {
+              // Ignore restricted WebView Notification constructors
+            }
+          }
+        }
+      }
+
+      const curAv = activeAvatarResultRef.current;
+      if (curAv && curAv.generationId === g.id) {
+        const mappedStage: AiAvatarJobStage =
+          g.status === 'completed'
+            ? 'completed'
+            : g.status === 'failed'
+            ? 'failed'
+            : g.status === 'finalizing'
+            ? 'saving_result'
+            : g.speechStatus === 'submitted' || g.status === 'preparing'
+            ? 'preparing_audio'
+            : 'creating_video';
+        if (
+          curAv.status !== g.status ||
+          curAv.stage !== mappedStage ||
+          (g.resultMediaUrl && curAv.resultVideoUrl !== g.resultMediaUrl)
+        ) {
+          setActiveAvatarResult((prev) =>
+            prev && prev.generationId === g.id
+              ? {
+                  ...prev,
+                  status: g.status,
+                  stage: mappedStage,
+                  providerStatus: g.providerStatus,
+                  resultVideoUrl: g.resultMediaUrl || prev.resultVideoUrl,
+                  errorMessage: g.error || prev.errorMessage,
+                  refundStatus: g.refundStatus || prev.refundStatus,
+                  creditCost: g.creditCost,
+                  completedAt: g.completedAt || prev.completedAt
+                }
+              : prev
+          );
+        }
+      }
+    }
+
+    prevGenerationsStatusRef.current = nextMap;
+  }, [generations]);
+
   useEffect(() => {
     if (!user || !hasProcessingGenerations) return;
     const interval = setInterval(() => {
       refreshGenerations();
-    }, 5000);
+    }, 4500);
     return () => clearInterval(interval);
   }, [user, hasProcessingGenerations, refreshGenerations]);
+
+  // Immediate catch-up when returning from another app / unlocking phone / regaining network
+  useEffect(() => {
+    if (!user) return;
+    const syncOnForeground = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastForegroundSyncRef.current < 2000) return;
+      lastForegroundSyncRef.current = now;
+      refreshGenerations();
+      refreshUserData();
+    };
+    document.addEventListener('visibilitychange', syncOnForeground);
+    window.addEventListener('focus', syncOnForeground);
+    window.addEventListener('online', syncOnForeground);
+    return () => {
+      document.removeEventListener('visibilitychange', syncOnForeground);
+      window.removeEventListener('focus', syncOnForeground);
+      window.removeEventListener('online', syncOnForeground);
+    };
+  }, [user, refreshGenerations, refreshUserData]);
 
   // Real Interactive Like Toggle on Templates
   const toggleLikeTemplate = async (templateId: string) => {
@@ -2647,9 +2885,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab,
         studioSubView,
         setStudioSubView,
+        avatarScreen,
+        setAvatarScreen,
+        activeAvatarResult,
+        setActiveAvatarResult,
         avatarPreviewDemoMode,
         setAvatarPreviewDemoMode,
         openAvatarStudio,
+        minimizeActiveGeneration,
+        minimizeAvatarResult,
+        openBackgroundJob,
+        backgroundJobToast,
+        dismissBackgroundToast,
+        notifyWhenReadyEnabled,
+        notifyPermissionState,
+        enableNotifyWhenReady,
         faceSwapScenes,
         faceSwapCategories,
         setFaceSwapScenes,

@@ -4,6 +4,7 @@ import { ShieldAlert, RotateCw } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { HomeView } from './views/HomeView';
 import { BottomNav } from './components/BottomNav';
+import { BackgroundGenerationPill } from './components/BackgroundGenerationPill';
 import { FaceSwapHelpModal } from './components/FaceSwapHelpModal';
 
 interface LazyBoundaryState {
@@ -294,7 +295,8 @@ const AppContent: React.FC = () => {
         </LazyViewErrorBoundary>
       </main>
 
-      {/* Floating Bottom Navigation Bar */}
+      {/* Floating Background Job Status Pill & Bottom Navigation Bar */}
+      <BackgroundGenerationPill />
       <BottomNav />
 
       {/* Lazy-Loaded Side Drawer, Overlay Modals & Admin Tools */}

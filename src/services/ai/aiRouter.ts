@@ -1021,7 +1021,10 @@ export class AIRouter {
       const isModelNotFound =
         !params.modelId &&
         primaryModel === 'gemini-3.8-flash-lite-tts' &&
-        (status === 404 || /not found|unsupported model|404/i.test(msg));
+        (status === 404 ||
+          status === 400 ||
+          status === 403 ||
+          /not found|unsupported|not available|permission|404/i.test(msg));
       if (isModelNotFound) {
         modelUsed = 'gemini-2.5-flash-preview-tts';
         interaction = await invokeTts(modelUsed, false);

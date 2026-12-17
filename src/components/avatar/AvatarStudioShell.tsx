@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ArrowLeft } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { AiAvatarProfile, AiAvatarDemoResult } from '../../types';
+import { AiAvatarProfile } from '../../types';
 import { AvatarHomeScreen } from './AvatarHomeScreen';
 import { CreateAvatarScreen } from './CreateAvatarScreen';
 import { SpeakScriptScreen } from './SpeakScriptScreen';
@@ -35,6 +35,11 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     isAdmin,
     serverAdminVerified,
     avatarPreviewDemoMode,
+    avatarScreen,
+    setAvatarScreen,
+    activeAvatarResult,
+    setActiveAvatarResult,
+    minimizeAvatarResult,
     aiAvatarProfiles,
     loadingAiAvatarProfiles,
     createAiAvatarProfile,
@@ -44,11 +49,13 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     setActiveTab
   } = useApp();
 
-  const [screen, setScreen] = useState<'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'result'>('home');
+  const screen = avatarScreen;
+  const setScreen = setAvatarScreen;
   const [createReturnScreen, setCreateReturnScreen] = useState<'home' | 'speak_script' | 'lip_sync'>('home');
   const [editingProfile, setEditingProfile] = useState<AiAvatarProfile | null>(null);
   const [demoAvatars, setDemoAvatars] = useState<AiAvatarProfile[]>(INITIAL_DEMO_AVATARS);
-  const [activeResult, setActiveResult] = useState<AiAvatarDemoResult | null>(null);
+  const activeResult = activeAvatarResult;
+  const setActiveResult = setActiveAvatarResult;
 
   const isAuthenticated = Boolean(user);
   const isDemoMode = !isAuthenticated && avatarPreviewDemoMode;
@@ -209,6 +216,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       <AvatarResultScreen
         result={activeResult}
         onBack={() => setScreen(activeResult.mode === 'lip_sync' ? 'lip_sync' : 'speak_script')}
+        onMinimize={minimizeAvatarResult}
         onOpenCreations={() => setActiveTab('creations')}
       />
     );

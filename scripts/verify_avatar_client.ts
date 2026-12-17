@@ -496,6 +496,25 @@ async function runSuite() {
     );
   }
 
+  // 16. Admin Free Testing UI + Minimize & Background Generation Tracker
+  {
+    const viewerSrc = readSrc('src/components/GenerationViewerModal.tsx');
+    const bgPillSrc = readSrc('src/components/BackgroundGenerationPill.tsx');
+    const appSrc = readSrc('src/App.tsx');
+    const readinessSrc = readSrc('src/services/validation/templateReadiness.ts');
+    assert(
+      lipSyncSrc.includes('isAdminFreeTest') &&
+        speakSrc.includes('isAdminFreeTest') &&
+        viewerSrc.includes('onMinimize') &&
+        resultSrc.includes('onMinimize') &&
+        bgPillSrc.includes('openBackgroundJob') &&
+        appSrc.includes('BackgroundGenerationPill') &&
+        appCtx.includes('visibilitychange') &&
+        readinessSrc.includes("cap.workflow !== 'MOTION_TRANSFER'"),
+      'Item 16: Admin 0-credit Avatar UI, Minimize + Background Pill, foreground visibility sync, and FaceSwap chip hygiene verified'
+    );
+  }
+
   // Runtime Express Server Contract Smoke Check (AI_AVATAR_ENABLED=false & Mode B 501 — 0 WaveSpeed calls)
   const prevAvatarEnabled = process.env.AI_AVATAR_ENABLED;
   delete process.env.AI_AVATAR_ENABLED;

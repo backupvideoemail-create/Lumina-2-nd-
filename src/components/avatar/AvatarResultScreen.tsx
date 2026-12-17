@@ -12,7 +12,9 @@ import {
   ShieldCheck,
   X,
   Clock,
-  FolderHeart
+  FolderHeart,
+  Minimize2,
+  Bell
 } from 'lucide-react';
 import { AiAvatarDemoResult, AiAvatarJobStage, GenerationState } from '../../types';
 import { useApp } from '../../context/AppContext';
@@ -27,6 +29,7 @@ import {
 interface AvatarResultScreenProps {
   result: AiAvatarDemoResult;
   onBack: () => void;
+  onMinimize?: () => void;
   onOpenCreations?: () => void;
 }
 
@@ -40,9 +43,19 @@ const STAGE_STEPS: Array<{ id: AiAvatarJobStage; label: string }> = [
 export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   result,
   onBack,
+  onMinimize,
   onOpenCreations
 }) => {
-  const { pollAiAvatarJob, refreshGenerations, refreshUserData, reportAiAvatarGeneration, setActiveTab } = useApp();
+  const {
+    pollAiAvatarJob,
+    refreshGenerations,
+    refreshUserData,
+    reportAiAvatarGeneration,
+    setActiveTab,
+    notifyWhenReadyEnabled,
+    notifyPermissionState,
+    enableNotifyWhenReady
+  } = useApp();
 
   const [stage, setStage] = useState<AiAvatarJobStage>(result.stage);
   const [status, setStatus] = useState<GenerationState | undefined>(result.status);
@@ -52,6 +65,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   const [creditCost, setCreditCost] = useState<number | undefined>(result.creditCost);
   const [pollError, setPollError] = useState<string | null>(null);
   const [isManualPolling, setIsManualPolling] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
 
   const pollGuardRef = useRef<AvatarPollGuardState>(createAvatarPollGuardState());
   const isMountedRef = useRef(true);
@@ -167,6 +181,20 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
       clearInterval(interval);
     };
   }, [isLiveJobActive, pollOnce]);
+
+  // Live elapsed timer for active Avatar jobs
+  useEffect(() => {
+    if (stage === 'completed' || stage === 'failed' || status === 'submission_unknown') return;
+    const baseMs = result.createdAt ? Date.parse(result.createdAt) : Date.now();
+    const updateElapsed = () => {
+      if (Number.isFinite(baseMs)) {
+        setElapsedSeconds(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
+      }
+    };
+    updateElapsed();
+    const timer = setInterval(updateElapsed, 1000);
+    return () => clearInterval(timer);
+  }, [result.createdAt, stage, status]);
 
   const handleManualStatusRefresh = async () => {
     if (!result.generationId || isManualPolling) return;
@@ -297,14 +325,27 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setReportOpen(true)}
-            className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-rose-950/50 border border-white/10 hover:border-rose-500/40 text-xs font-semibold text-stone-200 hover:text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <Flag className="w-4 h-4 text-rose-400" />
-            <span>Report / Flag</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onMinimize && stage !== 'completed' && stage !== 'failed' && !result.isDemoPreview && (
+              <button
+                type="button"
+                onClick={onMinimize}
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                aria-label="Minimize to background"
+              >
+                <Minimize2 className="w-4 h-4 text-[#f5d77f]" />
+                <span>Minimize</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setReportOpen(true)}
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-rose-950/50 border border-white/10 hover:border-rose-500/40 text-xs font-semibold text-stone-200 hover:text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Flag className="w-4 h-4 text-rose-400" />
+              <span>Report / Flag</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -502,6 +543,59 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
             })}
           </div>
         </section>
+
+        {/* Background-Safe Minimize & Patience Banner during Live Avatar Render */}
+        {isLiveJobActive && (
+          <section className="rounded-2xl bg-[#12151D] border border-white/10 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-stone-200">
+                Cloud rendering · Usually takes 2–4 minutes
+              </span>
+              <span className="text-xs font-mono tabular-nums text-[#f5d77f]">
+                Elapsed: {elapsedSeconds >= 60 ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s` : `${elapsedSeconds}s`}
+              </span>
+            </div>
+            <p className="text-xs text-stone-400 leading-relaxed">
+              You can tap <strong className="text-white">Minimize</strong>, switch to other apps, or close the app — your video keeps rendering safely in the cloud and saves automatically in <strong className="text-[#f5d77f]">My Creations</strong>.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              {onMinimize && (
+                <button
+                  type="button"
+                  onClick={onMinimize}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl gold-button text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>Minimize & Continue in Background</span>
+                </button>
+              )}
+              {notifyPermissionState !== 'unsupported' && notifyPermissionState !== 'denied' && (
+                <button
+                  type="button"
+                  onClick={enableNotifyWhenReady}
+                  disabled={notifyWhenReadyEnabled}
+                  className={`min-h-[44px] py-2.5 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    notifyWhenReadyEnabled
+                      ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300 cursor-default'
+                      : 'bg-white/5 hover:bg-white/10 border-white/15 text-stone-200'
+                  }`}
+                >
+                  {notifyWhenReadyEnabled ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Alerts On</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4 text-[#f5d77f]" />
+                      <span>Notify When Ready</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Download, My Creations & Share (with WhatsApp destination) */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

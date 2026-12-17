@@ -5944,6 +5944,7 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
 // POST /api/ai-avatar/generate — Mode A & Mode B Video Generation (Live Quote Revalidation + Atomic Credits + Creations Persistence)
 app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (req, res) => {
   const user = (req as any).user as UserProfile;
+  const isAuthorizedAdmin = isServerVerifiedAdmin(user);
   const {
     mode,
     model,
@@ -6583,6 +6584,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
 
     // Repricing protection: fail cleanly with HTTP 409 if credits increased beyond customer-confirmed cost
     const confirmedExceeded =
+      !isAuthorizedAdmin &&
       confirmedCreditCost !== undefined &&
       confirmedCreditCost !== null &&
       Number.isFinite(Number(confirmedCreditCost)) &&
@@ -6655,7 +6657,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       });
     }
 
-    let requiredCredits = authoritativeQuote.creditsRequired;
+    let requiredCredits = isAuthorizedAdmin ? 0 : authoritativeQuote.creditsRequired;
     const leaderLockSnapshotReserved = (await prodDb.getAvatarLockById(leader.lockId))?.reservedCredits;
     if (priorReservation.reservation) {
       // An earlier leader of THIS attempt already reserved. Reuse it ONLY if it equals the fresh authoritative quote.
@@ -6712,7 +6714,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           }
         });
       }
-    } else {
+    } else if (!isAuthorizedAdmin) {
       const walletCheck = await prodDb.getWalletAuthoritative(user.id);
       if (walletCheck.balance < requiredCredits) {
         const insuffMsg = `Insufficient credits. Need ${requiredCredits} credits, balance is ${walletCheck.balance}.`;
@@ -6814,7 +6816,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           : [profile.photoFileId!, authoritativeQuote.audioFileId],
       creditCost: requiredCredits,
       reservedCredits: requiredCredits,
-      chargeStatus: requiredCredits > 0 ? 'reserved' : 'admin_free',
+      chargeStatus: isAuthorizedAdmin ? 'admin_free' : requiredCredits > 0 ? 'reserved' : 'admin_free',
       engine: 'AI_GENERATION',
       model: INFINITETALK_FAST_MODEL_ID,
       workflow: isModeB ? 'AVATAR_SPEAK_SCRIPT' : 'AVATAR_LIP_SYNC',
@@ -6875,7 +6877,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         markupPercent: authoritativeQuote.markupPercent,
         creditsPerInr: 1,
         estimatedProviderCostUsd: authoritativeQuote.providerDiscountedPriceUsd,
-        estimatedCredits: requiredCredits,
+        estimatedCredits: authoritativeQuote.creditsRequired,
         actualCostBasis: 'provider_pre_quote'
       },
       ...(idempotencyKey ? { idempotencyKey } : {})
@@ -6909,6 +6911,21 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       });
     }
     leader.boundGenerationId = genId;
+    if (isAuthorizedAdmin) {
+      console.log(
+        `[Admin AI Avatar Zero-Credit Test] Authorized Admin '${user.email}' testing ${isModeB ? 'Speak My Script' : 'Lip-Sync'} (genId: ${genId}, estCustomerCredits: ${authoritativeQuote.creditsRequired}, estProviderCostUsd: $${authoritativeQuote.providerDiscountedPriceUsd}).`
+      );
+      prodDb.recordAdminTestRun({
+        genId,
+        adminEmail: user.email || 'admin',
+        templateId: genRecord.templateId,
+        templateTitle: genRecord.templateTitle,
+        model: INFINITETALK_FAST_MODEL_ID,
+        estimatedCostUsd: authoritativeQuote.providerDiscountedPriceUsd,
+        providerCostUsd: authoritativeQuote.providerDiscountedPriceUsd,
+        status: 'submitted'
+      });
+    }
     await avatarFaultPoint('after_bind_before_authorize');
 
     // ---- T4: the ONLY transition that authorizes a provider POST ----
@@ -7242,7 +7259,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         videoCostUsd: exactVideoQuote.discountedPrice,
         fxRateOverride: authoritativeQuote.usdToInrRate
       });
-      if (exactTotal.credits > requiredCredits) {
+      if (!isAuthorizedAdmin && exactTotal.credits > requiredCredits) {
         const overMsg = `Actual speech video cost (${exactTotal.credits} credits) exceeded upfront reserve (${requiredCredits} credits). Full reserve refunded — please regenerate.`;
         const overIntent = await prodDb.recordAvatarDispatchOutcome({
           lockId: leader.lockId,
@@ -7267,8 +7284,8 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         });
       }
 
-      presetReconciledCredits = exactTotal.credits;
-      presetExcessRefundCredits = Math.max(0, requiredCredits - exactTotal.credits);
+      presetReconciledCredits = isAuthorizedAdmin ? 0 : exactTotal.credits;
+      presetExcessRefundCredits = isAuthorizedAdmin ? 0 : Math.max(0, requiredCredits - exactTotal.credits);
       presetExactTotalUsd = exactTotal.totalUsd;
       waveSpeedAudioUrl = speechUpload.downloadUrl;
     }
@@ -15467,13 +15484,14 @@ async function advanceGenerationIfNeeded(
               return r.generation || (await prodDb.getGenerationAuthoritative(genId));
             }
 
+            const isAdminFreeJob = leasedGen.chargeStatus === 'admin_free';
             const reserved = leasedGen.reservedCredits ?? leasedGen.creditCost;
             const exactTotal = calculateExactModeBTotalCredits({
               speechCostUsd: leasedGen.speechProviderCostUsd || 0,
               videoCostUsd: stage2Quote.discountedPrice,
               fxRateOverride: leasedGen.pricingSnapshot?.usdToInrRate
             });
-            if (exactTotal.credits > reserved) {
+            if (!isAdminFreeJob && exactTotal.credits > reserved) {
               const overMsg = `Actual Mode B video cost (${exactTotal.credits} credits) exceeded upfront reserve (${reserved} credits). Reserve refunded.`;
               await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
                 status: 'failed',
@@ -15494,7 +15512,7 @@ async function advanceGenerationIfNeeded(
               return r.generation || (await prodDb.getGenerationAuthoritative(genId));
             }
 
-            const excessRefundCredits = Math.max(0, reserved - exactTotal.credits);
+            const excessRefundCredits = isAdminFreeJob ? 0 : Math.max(0, reserved - exactTotal.credits);
             const stage2Submit = await aiRouter.submitWaveSpeedLipSync(
               {
                 modelId: INFINITETALK_FAST_MODEL_ID,
@@ -15515,7 +15533,7 @@ async function advanceGenerationIfNeeded(
                 providerStatus: stage2Submit.providerStatus,
                 providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/infinitetalk-fast',
                 providerSubmittedAt: new Date().toISOString(),
-                reconciledCostCredits: exactTotal.credits,
+                reconciledCostCredits: isAdminFreeJob ? 0 : exactTotal.credits,
                 ...(excessRefundCredits > 0 ? { excessRefundCredits } : {}),
                 actualProviderCostUsd: exactTotal.totalUsd
               });
