@@ -1246,7 +1246,15 @@ export const TemplateDetailModal: React.FC = () => {
   // Related Templates logic: Photo + Video both, same-category prioritized, no duplicates, max 8
   const relatedTemplates = selectRelatedTemplates(tpl, discoverableCatalog, 8);
 
-  const hasActualSample = Boolean(tpl.sampleResult || tpl.sampleAfter || matchingScene?.resultVideoPreview);
+  // Stock/demo pictures (for example Unsplash) are style references, never real AI results, so they must not be
+  // labelled "AI Sample Result".
+  const isStockSampleUrl = (u: unknown) =>
+    typeof u === 'string' && /images\.unsplash\.com|assets\.mixkit\.co/i.test(u);
+  const hasActualSample = Boolean(
+    (tpl.sampleResult && !isStockSampleUrl(tpl.sampleResult)) ||
+      (tpl.sampleAfter && !isStockSampleUrl(tpl.sampleAfter)) ||
+      matchingScene?.resultVideoPreview
+  );
   const hasBeforeAfterComparison = Boolean(sampleBeforeThumb && displayResult && sampleBeforeThumb !== displayResult);
 
   return (
@@ -2810,7 +2818,7 @@ export const TemplateDetailModal: React.FC = () => {
                             ? (isVerifiedAdminUser ? 'Verification Pending' : 'Temporarily Unavailable')
                             : isSinglePersonFaceSwap
                             ? (!isReadyForSubmit
-                                ? 'Add Face Photos (4–5 Recommended)'
+                                ? 'Add 4–5 Face Photos'
                                 : 'Swap Face Now')
                             : tpl.isFaceSwap
                             ? (!isAllInputsReady

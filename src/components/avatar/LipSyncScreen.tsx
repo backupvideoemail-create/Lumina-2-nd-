@@ -224,7 +224,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       return;
     }
     if (!audioRightsAccepted) {
-      setFormError('Please check the Audio Rights Confirmation box before requesting a live price quote.');
+      setFormError('Please tick the confirmation box below to continue.');
       return;
     }
     if (quoteInFlightRef.current || submitInFlightRef.current || isQuoting || isSubmitting) return;
@@ -306,11 +306,11 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
 
     if (confirmedOverrideCredits === undefined) {
       if (!quote) {
-        setFormError('Please tap Preview Price first to view and confirm the live credit cost.');
+        setFormError('Your price is still being calculated. Please wait a moment and tap Generate again.');
         return;
       }
       if (isQuoteExpired) {
-        setFormError('Your live price quote expired. Please tap Refresh Price before generating.');
+        setFormError('Your price is being refreshed. Please wait a moment and tap Generate again.');
         return;
       }
     }
@@ -427,6 +427,36 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   const generateDisabled = isDemoMode
     ? isSubmitting || isQuoting || !selectedAvatar || !audioPreviewUrl || !audioRightsAccepted
     : !canSubmitLiveGeneration;
+
+  // AUTO PRICE (no separate "Preview Price" step): once the audio is added and the one rights tick is done, the
+  // live price is fetched automatically from the same server quote. The server still re-validates the quote,
+  // credits and rights at Generate time, so billing safety is unchanged.
+  const autoQuoteSigRef = useRef<string>('');
+  const autoQuoteSignature = [
+    selectedAvatar?.id || '',
+    jobSessionId,
+    audioName,
+    audioBase64.length,
+    audioRightsAccepted ? 1 : 0,
+    quote?.quoteId || (quote ? 'q' : 'noquote')
+  ].join('|');
+  useEffect(() => {
+    if (isDemoMode || !isAuthenticated || !canPreviewLivePrice) return;
+    if (priceIncreasePrompt) return;
+    if (quote && !isQuoteExpired) return;
+    const sig = `${autoQuoteSignature}|${isQuoteExpired ? 'expired' : 'fresh'}`;
+    if (autoQuoteSigRef.current === sig) return; // this exact input set was already tried (prevents error loops)
+    const timer = setTimeout(() => {
+      autoQuoteSigRef.current = sig;
+      void handlePreviewPrice();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [autoQuoteSignature, canPreviewLivePrice, isQuoteExpired, priceIncreasePrompt, isDemoMode, isAuthenticated]);
+
+  const retryPrice = () => {
+    autoQuoteSigRef.current = '';
+    void handlePreviewPrice();
+  };
 
   return (
     <AvatarScreenShell>
@@ -589,7 +619,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <InfoChip
           icon={<Layers className="h-5 w-5" aria-hidden="true" />}
           label="Required Credits"
-          sub={quote ? (isQuoteExpired ? `${quote.creditsRequired} Credits (expired)` : `${quote.creditsRequired} Credits`) : '(Live Quote)'}
+          sub={quote ? (isQuoteExpired ? `${quote.creditsRequired} Credits (updating…)` : `${quote.creditsRequired} Credits`) : isQuoting ? 'Calculating…' : '(Shown automatically)'}
         />
         <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
       </div>
@@ -653,18 +683,14 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <p className="mt-2 truncate text-center font-mono text-[11px] text-stone-400">Rights Audit Ref: {quote.audioRightsAuditRef}</p>
       )}
 
-      {!isDemoMode && (
+      {!isDemoMode && isAuthenticated && canPreviewLivePrice && !quote && !isQuoting && autoQuoteSigRef.current !== '' && (
         <button
           type="button"
-          disabled={!canPreviewLivePrice}
-          onClick={handlePreviewPrice}
-          className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-lg disabled:cursor-not-allowed ${
-            canPreviewLivePrice ? PURPLE_CTA : PURPLE_OFF
-          } ${FOCUS}`}
+          onClick={retryPrice}
+          className={`mt-3 flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-sm ${PURPLE_CTA} ${FOCUS}`}
         >
-          {isQuoting ? <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
-          <span>{quote ? 'Refresh Price' : 'Preview Price'}</span>
-          {!isQuoting && <ArrowRight className="h-5 w-5" aria-hidden="true" />}
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          <span>Retry price</span>
         </button>
       )}
 
@@ -688,12 +714,15 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
               <Lock className="h-5 w-5" aria-hidden="true" />
               <span>Not Available Right Now</span>
             </>
-          ) : !quote ? (
-            <span>Preview Price Required First</span>
+          ) : !quote || isQuoting ? (
+            <>
+              {isQuoting && <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />}
+              <span>{isQuoting ? 'Calculating price…' : 'Generate Video'}</span>
+            </>
           ) : isQuoteExpired ? (
             <>
-              <RefreshCw className="h-5 w-5" aria-hidden="true" />
-              <span>Refresh Expired Quote Above</span>
+              <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+              <span>Updating price…</span>
             </>
           ) : hasInsufficientCredits ? (
             <>

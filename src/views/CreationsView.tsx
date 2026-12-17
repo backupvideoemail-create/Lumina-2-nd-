@@ -85,6 +85,12 @@ const CreationMediaThumbnail: React.FC<{
     );
   }
 
+  // While a generation is still rendering, the card already shows "Neural Rendering" in the centre.
+  // Never stack a "Preview Unavailable / Retry" message on top of it (they used to overlap).
+  if ((error || !resolvedUrl) && isProcessing) {
+    return <div className="w-full h-full bg-gradient-to-br from-[#141122] via-[#0c0d16] to-stone-950" />;
+  }
+
   if (error || !resolvedUrl) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-stone-950 p-4 text-center gap-2">
@@ -352,7 +358,13 @@ export const CreationsView: React.FC = () => {
                       ) : (
                         <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-950/80 border border-red-500/40 text-[10px] font-bold text-red-300">
                           <AlertCircle className="w-3 h-3" />
-                          <span>Failed (Refunded)</span>
+                          <span>
+                            {gen.refundStatus === 'refunded' || gen.chargeStatus === 'refunded'
+                              ? 'Failed · Credits refunded'
+                              : gen.refundStatus === 'refund_pending'
+                              ? 'Failed · Refund in progress'
+                              : 'Failed'}
+                          </span>
                         </div>
                       )}
                       {gen.partCount && gen.partCount > 1 && gen.partIndex && (

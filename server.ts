@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import os from 'os';
 import { Readable } from 'stream';
 import firebaseConfig from './firebase-applet-config.json';
 import { SEED_FACE_SWAP_SCENES } from './src/data/faceSwapData.ts';
@@ -5640,6 +5641,155 @@ async function executeModeBQuoteWithProviders(params: {
     audioRightsRecord: consentResult.record
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// GET /api/ai-avatar/voice-samples/:voiceId?lang=hi-IN|en-IN
+// Real AI voice sample for the Speak My Script voice list (HeyGen-style: tap a voice, hear the real voice).
+//
+// COST + SAFETY RULES
+//  - Uses the SAME engine as the final video (Gemini TTS preset voice), so what the customer hears is what they get.
+//  - The text is ALWAYS the fixed catalogue sample sentence. Customer text is never accepted here, so this route
+//    cannot be used as a free text-to-speech service.
+//  - Order of resolution: (1) pre-made static file in public/avatar-voices (zero provider cost),
+//    (2) in-memory / temp-disk cache, (3) ONE paid Gemini TTS call, then cached. At most 4 voices x 2 languages = 8 clips.
+//  - Hard hourly cap on fresh generations per server instance, per-user rate limit, login required, gate required.
+//  - No wallet, ledger, R2 or Firestore access.
+// ---------------------------------------------------------------------------------------------------------
+const AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR = 16;
+const AVATAR_VOICE_SAMPLE_LANGS = new Set(['hi-IN', 'en-IN']);
+const avatarVoiceSampleCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+const avatarVoiceSampleInFlight = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
+let avatarVoiceSampleBudget = { windowStart: Date.now(), used: 0 };
+
+function avatarVoiceSampleTempDir(): string {
+  return path.join(os.tmpdir(), 'lumina-avatar-voice-samples');
+}
+
+function readStaticAvatarVoiceSample(voiceId: string, lang: string): { buffer: Buffer; mimeType: string } | null {
+  const roots = [path.resolve(process.cwd(), 'dist', 'avatar-voices'), path.resolve(process.cwd(), 'public', 'avatar-voices')];
+  for (const root of roots) {
+    for (const [ext, mimeType] of [['mp3', 'audio/mpeg'], ['wav', 'audio/wav']] as const) {
+      try {
+        const file = path.join(root, `${voiceId}-${lang}.${ext}`);
+        if (fs.existsSync(file)) {
+          const buffer = fs.readFileSync(file);
+          if (buffer.length > 0) return { buffer, mimeType };
+        }
+      } catch {
+        // try next location
+      }
+    }
+  }
+  return null;
+}
+
+app.get('/api/ai-avatar/voice-samples/:voiceId', requireAuth, rateLimit(60000, 40), async (req, res) => {
+  const voiceId = String(req.params.voiceId || '');
+  const lang = String(req.query.lang || 'hi-IN');
+  const voice = CURATED_HINDI_FIRST_PRESET_VOICES.find((v) => v.voiceId === voiceId);
+  if (!voice || !AVATAR_VOICE_SAMPLE_LANGS.has(lang)) {
+    return res.status(400).json({ error: 'Unknown voice or language.', code: 'VOICE_SAMPLE_INVALID' });
+  }
+
+  const gate = getAiAvatarGateState();
+  if (!gate.enabled) {
+    return res.status(503).json({ error: gate.reason, code: 'AI_AVATAR_DISABLED' });
+  }
+
+  const sendClip = (clip: { buffer: Buffer; mimeType: string }, source: string) => {
+    res.setHeader('Content-Type', clip.mimeType);
+    res.setHeader('Content-Length', String(clip.buffer.length));
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('X-Voice-Sample-Source', source);
+    return res.status(200).end(clip.buffer);
+  };
+
+  const cacheKey = `${voiceId}|${lang}`;
+  const staticClip = readStaticAvatarVoiceSample(voiceId, lang);
+  if (staticClip) return sendClip(staticClip, 'static');
+
+  const cached = avatarVoiceSampleCache.get(cacheKey);
+  if (cached) return sendClip(cached, 'cache');
+
+  // Temp-disk cache survives an app restart on the same machine (no paid call needed again).
+  try {
+    const tempFile = path.join(avatarVoiceSampleTempDir(), `${voiceId}-${lang}.bin`);
+    const tempMime = path.join(avatarVoiceSampleTempDir(), `${voiceId}-${lang}.mime`);
+    if (fs.existsSync(tempFile) && fs.existsSync(tempMime)) {
+      const buffer = fs.readFileSync(tempFile);
+      const mimeType = fs.readFileSync(tempMime, 'utf8').trim() || 'audio/wav';
+      if (buffer.length > 0) {
+        const clip = { buffer, mimeType };
+        avatarVoiceSampleCache.set(cacheKey, clip);
+        return sendClip(clip, 'cache');
+      }
+    }
+  } catch {
+    // fall through to generation
+  }
+
+  if (!gate.modeBPresetReady) {
+    return res.status(503).json({
+      error: 'AI voice samples are not available right now.',
+      code: 'GEMINI_TTS_NOT_CONFIGURED'
+    });
+  }
+
+  const now = Date.now();
+  if (now - avatarVoiceSampleBudget.windowStart > 3600_000) {
+    avatarVoiceSampleBudget = { windowStart: now, used: 0 };
+  }
+  let pending = avatarVoiceSampleInFlight.get(cacheKey);
+  if (!pending) {
+    if (avatarVoiceSampleBudget.used >= AVATAR_VOICE_SAMPLE_MAX_FRESH_PER_HOUR) {
+      return res.status(429).json({
+        error: 'Voice samples are busy right now. Please try again in a few minutes.',
+        code: 'VOICE_SAMPLE_BUDGET_REACHED'
+      });
+    }
+    avatarVoiceSampleBudget.used += 1;
+    const spokenScript = lang === 'hi-IN' ? voice.sampleScriptHi : voice.sampleScriptEn;
+    pending = (async () => {
+      const tts =
+        isIsolatedTestEnv && testAvatarGeminiTtsOverride
+          ? await testAvatarGeminiTtsOverride({
+              spokenScript,
+              voiceId: voice.voiceId,
+              voiceLanguage: lang as 'hi-IN' | 'en-IN',
+              modelId: 'gemini-3.8-flash-lite-tts'
+            })
+          : await aiRouter.generateGeminiPresetSpeech({
+              spokenScript,
+              voiceId: voice.voiceId,
+              voiceLanguage: lang as 'hi-IN' | 'en-IN',
+              modelId: 'gemini-3.8-flash-lite-tts'
+            });
+      return { buffer: tts.audioBuffer, mimeType: tts.mimeType };
+    })();
+    avatarVoiceSampleInFlight.set(cacheKey, pending);
+  }
+
+  try {
+    const clip = await pending;
+    avatarVoiceSampleCache.set(cacheKey, clip);
+    try {
+      fs.mkdirSync(avatarVoiceSampleTempDir(), { recursive: true });
+      fs.writeFileSync(path.join(avatarVoiceSampleTempDir(), `${voiceId}-${lang}.bin`), clip.buffer);
+      fs.writeFileSync(path.join(avatarVoiceSampleTempDir(), `${voiceId}-${lang}.mime`), clip.mimeType);
+    } catch {
+      // cache write is best-effort
+    }
+    return sendClip(clip, 'generated');
+  } catch (err: any) {
+    console.warn('[AIAvatar] voice sample generation failed:', String(err?.message || err).slice(0, 200));
+    return res.status(502).json({
+      error: 'Could not load this voice sample right now. Please try again.',
+      code: 'VOICE_SAMPLE_FAILED'
+    });
+  } finally {
+    avatarVoiceSampleInFlight.delete(cacheKey);
+  }
+});
 
 // POST /api/ai-avatar/quote — Mode A & Mode B Preview Price + Rights Audit
 app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, res) => {

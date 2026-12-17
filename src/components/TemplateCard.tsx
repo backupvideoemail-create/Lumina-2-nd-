@@ -27,8 +27,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
 }) => {
   const {
     setSelectedTemplate,
-    setSelectedFaceSwapScene,
-    setFaceSwapModalOpen,
+    openFaceSwapModal,
     faceSwapScenes
   } = useApp();
 
@@ -284,8 +283,9 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         faceSwapScenes.find((s) => s.id === 'fsv_trending_dance_stage') ||
         faceSwapScenes[0];
       if (scene) {
-        setSelectedFaceSwapScene(scene);
-        setFaceSwapModalOpen(true);
+        // Open the Face Swap studio on the tapped scene (preset mode), exactly like Home scene cards.
+        // "Create Own" entry points keep calling openFaceSwapModal('upload', null).
+        openFaceSwapModal('preset', scene);
         return;
       }
     }
@@ -529,10 +529,10 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         <div className="relative z-20 mx-2 mb-2 p-2.5 rounded-2xl bg-black/80 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.5)] flex flex-col gap-1">
           {/* Top micro metadata row */}
           <div className="flex items-center justify-between gap-1">
-            <div className="flex items-center gap-1.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-300/90 truncate">
-              <span>{template.category}</span>
-              <span className="text-stone-500">·</span>
-              <span className="text-stone-300 font-mono text-[9px] bg-white/10 px-1 py-0.2 rounded border border-white/10">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-300/90">
+              <span className="min-w-0 truncate">{template.category}</span>
+              <span className="shrink-0 text-stone-500">·</span>
+              <span className="shrink-0 text-stone-300 font-mono text-[9px] bg-white/10 px-1 py-0.2 rounded border border-white/10">
                 {template.resolutionLabel || '1080p'}
               </span>
             </div>
@@ -555,8 +555,9 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
 
           {/* Action & Uses micro row */}
           <div className="pt-1 border-t border-white/10 flex items-center justify-between text-[10px]">
+            {/* Honest label only: no usage counters are tracked, so none are shown. */}
             <span className="text-stone-400 font-medium">
-              {template.likesCount ? `${(template.likesCount / 1000).toFixed(1)}k uses` : 'Viral'}
+              {template.isFaceSwap || template.type === 'video' ? 'AI Video' : 'AI Photo'}
             </span>
 
             <span className="inline-flex items-center gap-0.5 font-bold text-[#f5d77f] group-hover:text-amber-200 transition-colors">

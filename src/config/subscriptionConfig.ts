@@ -40,8 +40,8 @@ export interface CentralSubscriptionPlan {
 export const CENTRAL_SUBSCRIPTION_PLANS: CentralSubscriptionPlan[] = [
   {
     id: 'plan_intro_daily',
-    name: 'Trail Offer',
-    cardTitle: 'Trail Offer',
+    name: 'Trial Offer',
+    cardTitle: 'Trial Offer',
     validityLabel: '24 Hours Validity',
     price: 1,
     periodLabel: '24 hours',

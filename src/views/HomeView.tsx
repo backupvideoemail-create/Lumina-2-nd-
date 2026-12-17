@@ -767,7 +767,7 @@ export const HomeView: React.FC = () => {
         {/* Pro / Credits Entry Button */}
         <button
           onClick={() => setPlansModalOpen(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] border border-[#ff9f00]/50 shadow-[0_0_15px_rgba(255,159,0,0.25)] hover:border-[#ff9f00] transition-all cursor-pointer"
+          className="hit-44 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] border border-[#ff9f00]/50 shadow-[0_0_15px_rgba(255,159,0,0.25)] hover:border-[#ff9f00] transition-all cursor-pointer"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703]" />
           <span className="text-xs font-black text-[#ffb703]">
@@ -1159,7 +1159,7 @@ export const HomeView: React.FC = () => {
       {/* 5. QUICK PILL TAGS UNDER SEARCH BAR (Only Active Categories when 2+ exist) */}
       {sortedCategories.length > 1 && (
         <section className="px-3 pt-1 pb-0.5 max-w-4xl mx-auto">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-[9px] -my-[8px]">
             {sortedCategories.map((cat) => {
               const isSelected = cat === 'All' ? selectedCategories.length === 0 : selectedCategories.includes(cat);
               return (
@@ -1180,7 +1180,7 @@ export const HomeView: React.FC = () => {
                       );
                     }
                   }}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 cursor-pointer ${
+                  className={`hit-44 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 cursor-pointer ${
                     isSelected
                       ? 'bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black font-bold shadow-[0_0_12px_rgba(255,159,0,0.35)]'
                       : `${NEON_VIOLET_OPTION_SURFACE} text-stone-200 hover:text-white`

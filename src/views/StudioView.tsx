@@ -145,7 +145,7 @@ export const StudioView: React.FC = () => {
         <button
           type="button"
           onClick={() => setPlansModalOpen(true)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#ff9f00]/50 bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] px-3 py-1.5 shadow-[0_0_15px_rgba(255,159,0,0.25)] transition-all hover:border-[#ff9f00]"
+          className="hit-44 flex cursor-pointer items-center gap-1.5 rounded-full border border-[#ff9f00]/50 bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] px-3 py-1.5 shadow-[0_0_15px_rgba(255,159,0,0.25)] transition-all hover:border-[#ff9f00]"
         >
           <Sparkles className="h-3.5 w-3.5 fill-[#ffb703] text-[#ffb703]" />
           <span className="text-xs font-black text-[#ffb703]">

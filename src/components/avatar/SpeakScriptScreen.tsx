@@ -27,6 +27,7 @@ import { useApp } from '../../context/AppContext';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 import { AuthorizedAvatarAudio, AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
 import { shouldPreserveAvatarIdempotencyKey } from './LipSyncScreen';
+import { loadAvatarVoiceSample } from './avatarVoiceSamples';
 import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
 import {
   AvatarPageHeader,
@@ -160,7 +161,9 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
 
   const [formError, setFormError] = useState<string | null>(null);
   const [previewNotice, setPreviewNotice] = useState<string | null>(null);
-  const [isPreviewSpeaking, setIsPreviewSpeaking] = useState<boolean>(false);
+  const [playingVoiceId, setPlayingVoiceId] = useState<PresetVoiceId | null>(null);
+  const [loadingVoiceId, setLoadingVoiceId] = useState<PresetVoiceId | null>(null);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const [imgError, setImgError] = useState<boolean>(false);
   const [tutorialOpen, setTutorialOpen] = useState<boolean>(false);
 
@@ -189,13 +192,13 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
 
   useEffect(() => {
     return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
+      // Stop any playing voice sample when leaving the screen.
+      try {
+        voiceAudioRef.current?.pause();
+      } catch {
+        // ignore
       }
+      voiceAudioRef.current = null;
     };
   }, []);
 
@@ -223,39 +226,59 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
     setFormError(null);
   };
 
-  // Zero-credit local preview using Web Speech API (never calls Gemini TTS or OmniVoice APIs)
-  const handlePreviewVoice = () => {
+  const stopVoiceSample = () => {
+    try {
+      voiceAudioRef.current?.pause();
+    } catch {
+      // ignore
+    }
+    voiceAudioRef.current = null;
+    setPlayingVoiceId(null);
+  };
+
+  // Real AI voice sample (same Gemini voice that is used in the final video). 0 credits for the customer.
+  // Never uses the phone/computer voice: if the real sample cannot load, a clear message is shown instead.
+  const handlePlayVoiceSample = async (voice: (typeof PRESET_VOICES)[number]) => {
     setPreviewNotice(null);
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setPreviewNotice('Browser voice preview unavailable here — Studio voice synthesis runs accurately when you Generate.');
+    if (playingVoiceId === voice.voiceId) {
+      stopVoiceSample();
+      return;
+    }
+    stopVoiceSample();
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
+    if (!isModeBPresetReady || isGateOff) {
+      setPreviewNotice('AI voice samples are not available right now.');
+      return;
+    }
+    if (presetVoiceId !== voice.voiceId) {
+      setPresetVoiceId(voice.voiceId);
+      invalidateQuoteOnInputChange();
+    }
+    setLoadingVoiceId(voice.voiceId);
+    const result = await loadAvatarVoiceSample(voice.voiceId, voiceLanguage);
+    setLoadingVoiceId((cur) => (cur === voice.voiceId ? null : cur));
+    if (!result.ok) {
+      setPreviewNotice(result.message);
+      if (result.needsSignIn) onRequireAuth();
       return;
     }
     try {
-      if (isPreviewSpeaking) {
-        window.speechSynthesis.cancel();
-        setIsPreviewSpeaking(false);
-        return;
-      }
-      window.speechSynthesis.cancel();
-      const trimmedScript = spokenScript.trim();
-      const sampleText =
-        trimmedScript.length > 0
-          ? trimmedScript.slice(0, 140)
-          : voiceLanguage === 'hi-IN'
-          ? selectedPresetVoice.sampleHindi
-          : selectedPresetVoice.sampleEnglish;
-      const utterance = new SpeechSynthesisUtterance(sampleText);
-      utterance.lang = voiceLanguage;
-      utterance.rate = voiceSpeed;
-      utterance.pitch = selectedPresetVoice.gender === 'Female' ? 1.08 : 0.92;
-      utterance.onend = () => setIsPreviewSpeaking(false);
-      utterance.onerror = () => setIsPreviewSpeaking(false);
-      setIsPreviewSpeaking(true);
-      window.speechSynthesis.speak(utterance);
-      setPreviewNotice(`Sample preview · 0 credits (${selectedPresetVoice.customerLabel})`);
+      const audio = new Audio(result.url);
+      voiceAudioRef.current = audio;
+      audio.onended = () => setPlayingVoiceId((cur) => (cur === voice.voiceId ? null : cur));
+      audio.onerror = () => {
+        setPlayingVoiceId(null);
+        setPreviewNotice('Could not play this voice sample on your device.');
+      };
+      setPlayingVoiceId(voice.voiceId);
+      await audio.play();
+      setPreviewNotice(`${voice.customerLabel} · real AI voice sample · 0 credits`);
     } catch {
-      setIsPreviewSpeaking(false);
-      setPreviewNotice('Browser sample preview unavailable — 0 credits used.');
+      setPlayingVoiceId(null);
+      setPreviewNotice('Could not play this voice sample on your device.');
     }
   };
 
@@ -282,7 +305,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       return;
     }
     if (!audioRightsAccepted) {
-      setFormError('Please check the Rights & Voice Confirmation box before requesting a live quote.');
+      setFormError('Please tick the confirmation box below to continue.');
       return;
     }
     if (quoteInFlightRef.current || submitInFlightRef.current || isQuoting || isSubmitting) return;
@@ -380,11 +403,11 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
 
     if (confirmedOverrideCredits === undefined) {
       if (!quote) {
-        setFormError('Please tap Preview Price first to inspect the estimated cost and max credit reserve.');
+        setFormError('Your price is still being calculated. Please wait a moment and tap Generate again.');
         return;
       }
       if (isQuoteExpired) {
-        setFormError('Your live price quote expired. Please tap Refresh Price before generating.');
+        setFormError('Your price is being refreshed. Please wait a moment and tap Generate again.');
         return;
       }
     }
@@ -512,6 +535,39 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   const generateDisabled = isDemoMode
     ? isSubmitting || isQuoting || !selectedAvatar || trimmedLength === 0 || !audioRightsAccepted
     : !canSubmitLiveGeneration;
+
+  // AUTO PRICE (no separate "Preview Price" step): as soon as the script, voice and the one rights tick are ready,
+  // the live price is fetched automatically from the same server quote. The server still re-validates the quote,
+  // credits and rights at Generate time, so billing safety is unchanged.
+  const autoQuoteSigRef = useRef<string>('');
+  const autoQuoteSignature = [
+    selectedAvatar?.id || '',
+    voiceMode,
+    voiceLanguage,
+    presetVoiceId,
+    voiceSpeed,
+    trimmedLength,
+    spokenScript.trim().slice(0, 64),
+    audioRightsAccepted ? 1 : 0,
+    quote?.quoteId || (quote ? 'q' : 'noquote')
+  ].join('|');
+  useEffect(() => {
+    if (isDemoMode || !isAuthenticated || !canPreviewLivePrice) return;
+    if (priceIncreasePrompt) return;
+    if (quote && !isQuoteExpired) return;
+    const sig = `${autoQuoteSignature}|${isQuoteExpired ? 'expired' : 'fresh'}`;
+    if (autoQuoteSigRef.current === sig) return; // this exact input set was already tried (prevents error loops)
+    const timer = setTimeout(() => {
+      autoQuoteSigRef.current = sig;
+      void handlePreviewPrice();
+    }, 1100);
+    return () => clearTimeout(timer);
+  }, [autoQuoteSignature, canPreviewLivePrice, isQuoteExpired, priceIncreasePrompt, isDemoMode, isAuthenticated]);
+
+  const retryPrice = () => {
+    autoQuoteSigRef.current = '';
+    void handlePreviewPrice();
+  };
 
   return (
     <AvatarScreenShell>
@@ -679,10 +735,11 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                   type="button"
                   disabled={isBusy}
                   onClick={() => {
+                    stopVoiceSample();
                     setVoiceLanguage(lang.id);
                     invalidateQuoteOnInputChange();
                   }}
-                  className={`min-h-9 cursor-pointer rounded-xl px-3 text-xs font-bold transition-colors ${
+                  className={`min-h-11 cursor-pointer rounded-xl px-3 text-xs font-bold transition-colors ${
                     voiceLanguage === lang.id
                       ? 'bg-[#d4af37] text-black'
                       : 'bg-white/5 text-stone-300 border border-white/10 hover:bg-white/10'
@@ -694,43 +751,62 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             </div>
           </div>
 
+          <p className="text-[11.5px] leading-snug text-stone-400">
+            Tap ▶ to hear the real AI voice. This is the same voice your video will use — samples are free.
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {PRESET_VOICES.map((voice) => {
               const selected = voice.voiceId === presetVoiceId;
+              const isPlaying = playingVoiceId === voice.voiceId;
+              const isLoadingSample = loadingVoiceId === voice.voiceId;
               return (
-                <button
+                <div
                   key={voice.voiceId}
-                  type="button"
-                  disabled={isBusy}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    setPresetVoiceId(voice.voiceId);
-                    invalidateQuoteOnInputChange();
-                  }}
-                  className={`cursor-pointer rounded-xl border p-2.5 text-left transition-colors ${
+                  className={`flex items-center gap-1 rounded-xl border pr-1 transition-colors ${
                     selected
                       ? 'border-fuchsia-400 bg-fuchsia-950/40 text-white'
                       : 'border-white/10 bg-[#0b0814] text-stone-300 hover:border-white/25'
-                  } ${FOCUS}`}
+                  }`}
                 >
-                  <p className="text-xs font-bold text-white truncate">{voice.customerLabel}</p>
-                  <p className="mt-0.5 text-[11px] text-stone-400">
-                    {voice.gender} · {voice.tone}
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setPresetVoiceId(voice.voiceId);
+                      invalidateQuoteOnInputChange();
+                    }}
+                    className={`min-h-[52px] min-w-0 flex-1 cursor-pointer rounded-xl p-2.5 text-left ${FOCUS}`}
+                  >
+                    <p className="truncate text-xs font-bold text-white">{voice.customerLabel}</p>
+                    <p className="mt-0.5 text-[11px] text-stone-400">
+                      {voice.gender} · {voice.tone}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy || isLoadingSample}
+                    aria-label={isPlaying ? `Stop ${voice.customerLabel} sample` : `Play ${voice.customerLabel} sample`}
+                    onClick={() => handlePlayVoiceSample(voice)}
+                    className={`flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#d4af37] text-black hover:bg-[#f5d77f] disabled:opacity-60 ${FOCUS}`}
+                  >
+                    {isLoadingSample ? (
+                      <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : isPlaying ? (
+                      <Square className="h-4 w-4 fill-black" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-4 w-4 fill-black" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               );
             })}
           </div>
-
-          <button
-            type="button"
-            onClick={handlePreviewVoice}
-            className={`flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-sm ${PURPLE_CTA} ${FOCUS}`}
-          >
-            {isPreviewSpeaking ? <Square className="h-4 w-4" aria-hidden="true" /> : <Volume2 className="h-4 w-4" aria-hidden="true" />}
-            <span>{isPreviewSpeaking ? 'Stop Sample Preview' : 'Preview Sample Voice (0 Credits)'}</span>
-          </button>
-          {previewNotice && <p className="text-center text-[11px] text-cyan-300">{previewNotice}</p>}
+          {previewNotice && (
+            <p role="status" className="text-center text-[11px] text-cyan-300">
+              {previewNotice}
+            </p>
+          )}
         </div>
       ) : (
         <div className="mt-3 space-y-2.5 rounded-2xl border border-white/10 bg-[#110d1c] p-3">
@@ -745,7 +821,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                   type="button"
                   disabled={isBusy}
                   onClick={() => onEditAvatar(selectedAvatar)}
-                  className={`min-h-9 shrink-0 cursor-pointer rounded-xl bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15 ${FOCUS}`}
+                  className={`min-h-11 shrink-0 cursor-pointer rounded-xl bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15 ${FOCUS}`}
                 >
                   Change Sample
                 </button>
@@ -768,7 +844,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                   type="button"
                   disabled={isBusy}
                   onClick={() => onEditAvatar(selectedAvatar)}
-                  className={`inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs ${PURPLE_CTA} ${FOCUS}`}
+                  className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs ${PURPLE_CTA} ${FOCUS}`}
                 >
                   <Mic className="h-3.5 w-3.5" aria-hidden="true" />
                   Add Voice Sample to "{selectedAvatar.name}"
@@ -777,7 +853,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 <button
                   type="button"
                   onClick={onCreateNewAvatar}
-                  className={`inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs ${PURPLE_CTA} ${FOCUS}`}
+                  className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs ${PURPLE_CTA} ${FOCUS}`}
                 >
                   Create Avatar with Voice Sample
                 </button>
@@ -800,7 +876,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                     setVoiceLanguage(lang.id);
                     invalidateQuoteOnInputChange();
                   }}
-                  className={`min-h-9 cursor-pointer rounded-xl px-3 text-xs font-bold ${
+                  className={`min-h-11 cursor-pointer rounded-xl px-3 text-xs font-bold ${
                     voiceLanguage === lang.id
                       ? 'bg-[#d4af37] text-black'
                       : 'bg-white/5 text-stone-300 border border-white/10'
@@ -827,7 +903,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 setVoiceSpeed(opt.value);
                 invalidateQuoteOnInputChange();
               }}
-              className={`min-h-9 cursor-pointer rounded-xl px-2.5 text-xs font-bold ${
+              className={`min-h-11 cursor-pointer rounded-xl px-2.5 text-xs font-bold ${
                 voiceSpeed === opt.value
                   ? 'bg-fuchsia-500 text-white'
                   : 'bg-white/5 text-stone-300 border border-white/10 hover:bg-white/10'
@@ -893,13 +969,15 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       <div className="mt-3 grid grid-cols-2 gap-2.5">
         <InfoChip
           icon={<Layers className="h-5 w-5" aria-hidden="true" />}
-          label={quote ? `Est. ~${quote.estimatedCredits ?? quote.creditsRequired} Credits` : 'Required Reserve'}
+          label={quote ? `Est. ~${quote.estimatedCredits ?? quote.creditsRequired} Credits` : 'Required Credits'}
           sub={
             quote
               ? isQuoteExpired
                 ? `Max ${quote.creditsRequired} Credits (expired)`
                 : `Reserve max ${quote.creditsRequired} Credits`
-              : '(Tap Preview Price)'
+              : isQuoting
+              ? 'Calculating…'
+              : '(Shown automatically)'
           }
         />
         <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
@@ -974,18 +1052,14 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             </p>
           )}
 
-          {!isDemoMode && (
+          {!isDemoMode && isAuthenticated && canPreviewLivePrice && !quote && !isQuoting && autoQuoteSigRef.current !== '' && (
             <button
               type="button"
-              disabled={!canPreviewLivePrice}
-              onClick={handlePreviewPrice}
-              className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-lg disabled:cursor-not-allowed ${
-                canPreviewLivePrice ? PURPLE_CTA : PURPLE_OFF
-              } ${FOCUS}`}
+              onClick={retryPrice}
+              className={`mt-3 flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-sm ${PURPLE_CTA} ${FOCUS}`}
             >
-              {isQuoting ? <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
-              <span>{quote ? 'Refresh Price' : 'Preview Price'}</span>
-              {!isQuoting && <ArrowRight className="h-5 w-5" aria-hidden="true" />}
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Retry price</span>
             </button>
           )}
 
@@ -1009,12 +1083,15 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 <Lock className="h-5 w-5" aria-hidden="true" />
                 <span>Not Available Right Now</span>
               </>
-            ) : !quote ? (
-              <span>Preview Price Required First</span>
+            ) : !quote || isQuoting ? (
+              <>
+                {isQuoting && <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />}
+                <span>{isQuoting ? 'Calculating price…' : 'Generate Video'}</span>
+              </>
             ) : isQuoteExpired ? (
               <>
-                <RefreshCw className="h-5 w-5" aria-hidden="true" />
-                <span>Refresh Expired Quote Above</span>
+                <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+                <span>Updating price…</span>
               </>
             ) : hasInsufficientCredits ? (
               <>
@@ -1026,7 +1103,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
                   <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
                 </span>
-                <span>{`Generate Video (Reserve ${quote.creditsRequired} Credits)`}</span>
+                <span>{`Generate Video (${quote.creditsRequired} Credits)`}</span>
               </>
             )}
           </button>
