@@ -69,10 +69,10 @@ const SPEED_OPTIONS: Array<{ value: number; label: string }> = [
 ];
 
 export const AI_PRIME_STUDIO_INTRO_SCRIPTS: Record<AiAvatarVoiceLanguage, string> = {
-  'hi-IN':
-    'नमस्कार! मैं AI Prime Studio द्वारा बनाया गया आपका AI अवतार हूँ। मैं आपकी चुनी हुई आवाज़ और अंदाज़ में आपका संदेश प्रस्तुत करने के लिए तैयार हूँ। बताइए, आज मैं क्या कहलवाऊँ?',
   'en-IN':
-    'Namaste! I am your AI avatar created with AI Prime Studio. I am ready to present your message in your chosen voice and style. Tell me, what should I say today?'
+    'Hello! I am your AI avatar created with AI Prime Studio. I am ready to present your message in your chosen voice and style. Tell me, what should I say today?',
+  'hi-IN':
+    'नमस्कार! मैं AI Prime Studio द्वारा बनाया गया आपका AI अवतार हूँ। मैं आपकी चुनी हुई आवाज़ और अंदाज़ में आपका संदेश प्रस्तुत करने के लिए तैयार हूँ। बताइए, आज मैं क्या कहलवाऊँ?'
 };
 
 function createJobSessionId(): string {
@@ -120,7 +120,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   const [selectedAvatarId, setSelectedAvatarId] = useState<string>(avatars[0]?.id || '');
   const [spokenScript, setSpokenScript] = useState<string>('');
   const [voiceMode, setVoiceMode] = useState<AiAvatarVoiceMode>('preset_ai');
-  const [voiceLanguage, setVoiceLanguage] = useState<AiAvatarVoiceLanguage>('hi-IN');
+  const [voiceLanguage, setVoiceLanguage] = useState<AiAvatarVoiceLanguage>('en-IN');
   const [presetVoiceId, setPresetVoiceId] = useState<PresetVoiceId>(DEFAULT_PRESET_VOICE_ID);
   const [voiceFilter, setVoiceFilter] = useState<VoiceGenderFilter>('male');
   const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
@@ -652,7 +652,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
         <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-2 text-xs">
           <span className="font-bold text-white">AI Preset Voice or Your Voice (OmniVoice)</span>
           <span className="rounded-full bg-emerald-950/80 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
-            Hindi & English
+            English &amp; Hindi
           </span>
         </div>
       </div>
@@ -699,7 +699,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 setJobSessionId(createJobSessionId());
                 invalidateQuoteOnInputChange();
               }}
-              placeholder="नमस्ते! यहाँ हिंदी (देवनागरी) या English में लिखें — आपका Avatar यही शब्द बोलेगा..."
+              placeholder="Type your script in English or हिंदी (Devanagari) — your Avatar will speak these exact words..."
               className="w-full resize-y bg-transparent text-[15px] leading-relaxed text-white placeholder-stone-500 focus:outline-none"
             />
           </div>
@@ -756,8 +756,8 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             <span className="text-xs font-bold text-stone-300">Language</span>
             <div className="flex gap-1.5">
               {[
-                { id: 'hi-IN' as AiAvatarVoiceLanguage, label: 'हिंदी (Hindi)' },
-                { id: 'en-IN' as AiAvatarVoiceLanguage, label: 'English' }
+                { id: 'en-IN' as AiAvatarVoiceLanguage, label: 'English' },
+                { id: 'hi-IN' as AiAvatarVoiceLanguage, label: 'हिंदी (Hindi)' }
               ].map((lang) => (
                 <button
                   key={lang.id}
@@ -915,8 +915,8 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
             <span className="text-xs font-bold text-stone-300">Script Language</span>
             <div className="flex gap-1.5">
               {[
-                { id: 'hi-IN' as AiAvatarVoiceLanguage, label: 'हिंदी (Hindi)' },
-                { id: 'en-IN' as AiAvatarVoiceLanguage, label: 'English' }
+                { id: 'en-IN' as AiAvatarVoiceLanguage, label: 'English' },
+                { id: 'hi-IN' as AiAvatarVoiceLanguage, label: 'हिंदी (Hindi)' }
               ].map((lang) => (
                 <button
                   key={lang.id}

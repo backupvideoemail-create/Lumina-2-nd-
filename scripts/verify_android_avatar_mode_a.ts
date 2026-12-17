@@ -154,6 +154,30 @@ async function runAndroidAvatarVerification() {
     'AvatarScreen.kt enforces 5-profile cap, media limits, separate conditional consents, Mode A & Mode B (Preset AI + My Voice) flows, live quote & reprice, idempotency, polling, R2 playback, and Mode C Coming Soon without exposing API keys'
   );
 
+  const filePathsXmlExists = fs.existsSync(
+    path.resolve(process.cwd(), 'android/app/src/main/res/xml/file_paths.xml')
+  );
+  assert(
+    manifestSrc.includes('android.permission.CAMERA') &&
+      manifestSrc.includes('android.permission.RECORD_AUDIO') &&
+      manifestSrc.includes('android.hardware.camera') &&
+      manifestSrc.includes('FileProvider') &&
+      filePathsXmlExists &&
+      avatarScreenSrc.includes('Manifest.permission.CAMERA') &&
+      avatarScreenSrc.includes('Manifest.permission.RECORD_AUDIO') &&
+      avatarScreenSrc.includes('ActivityResultContracts.RequestPermission()') &&
+      avatarScreenSrc.includes('buildFrontCameraCaptureIntent') &&
+      avatarScreenSrc.includes('AvatarAudioRecorderCard') &&
+      avatarScreenSrc.includes('MediaRecorder') &&
+      avatarScreenSrc.includes('MediaPlayer') &&
+      avatarScreenSrc.includes('Upload / From Library') &&
+      avatarScreenSrc.includes('var voiceLanguage by remember { mutableStateOf("en-IN") }') &&
+      avatarScreenSrc.includes('AVATAR_INTRO_EN') &&
+      avatarScreenSrc.includes('AVATAR_INTRO_HI') &&
+      !avatarScreenSrc.includes('Use My Video Clip'),
+    'Android Manifest, FileProvider, and AvatarScreen.kt wire on-demand Camera selfie & Mic recording (Mode A + Profile Voice), consolidated device picker, 20 voices, and en-IN primary default with Hindi preserved'
+  );
+
   assert(
     subScreenSrc.includes('resolvePlaySubscriptionDisplay') &&
       subScreenSrc.includes('subscriptionOfferDetails') &&

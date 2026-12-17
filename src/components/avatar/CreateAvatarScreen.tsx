@@ -9,23 +9,27 @@ import {
   Check,
   Pencil,
   RefreshCw,
-  Video
+  Upload
 } from 'lucide-react';
 import { AiAvatarProfile } from '../../types';
 import { AuthorizedAvatarImage, AuthorizedAvatarAudio } from './AuthorizedAvatarMedia';
+import { AvatarAudioRecorderCard } from './AvatarAudioRecorderCard';
+import { AvatarFrontCameraModal } from './AvatarFrontCameraModal';
+import {
+  ConvertedRecordedAudio,
+  requestFrontCameraStream,
+  stopMediaStream
+} from './avatarMediaCapture';
 import {
   AvatarPageHeader,
   AvatarScreenShell,
   FOCUS,
   FRAME,
-  FRAME_OFF,
   GOLD_CTA,
   GOLD_OFF,
   IconTile,
   INNER,
-  INNER_OFF,
-  PermissionRow,
-  SoonPill
+  PermissionRow
 } from './avatarUi';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -103,9 +107,16 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [isStartingCamera, setIsStartingCamera] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [voiceRecorderOpen, setVoiceRecorderOpen] = useState(false);
+
   const photoInputRef = useRef<HTMLInputElement>(null);
   const voiceInputRef = useRef<HTMLInputElement>(null);
   const blobUrlsRef = useRef<{ photo?: string; voice?: string }>({});
+  const cameraStreamRef = useRef<MediaStream | null>(null);
   const submitInFlightRef = useRef(false);
   const atCreateLimit = !isEditing && activeCount >= maxProfiles;
 
@@ -113,6 +124,8 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
     return () => {
       if (blobUrlsRef.current.photo) URL.revokeObjectURL(blobUrlsRef.current.photo);
       if (blobUrlsRef.current.voice) URL.revokeObjectURL(blobUrlsRef.current.voice);
+      stopMediaStream(cameraStreamRef.current);
+      cameraStreamRef.current = null;
     };
   }, []);
 
@@ -185,9 +198,76 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
       setVoiceReplacedOrAdded(true);
       setVoiceRemoved(false);
       setVoiceConsentAccepted(false); // Fresh explicit consent required on new/replaced voice
+      setVoiceRecorderOpen(false);
     } catch {
       setFormError('Could not read the selected voice sample.');
     }
+  };
+
+  const handleCloseFrontCamera = () => {
+    stopMediaStream(cameraStreamRef.current);
+    cameraStreamRef.current = null;
+    setCameraStream(null);
+    setCameraError(null);
+    setIsStartingCamera(false);
+    setCameraOpen(false);
+  };
+
+  // Requested ONLY on explicit Take Photo / Retake / Retry click (never on screen mount)
+  const handleTakePhotoClick = async () => {
+    setFormError(null);
+    setCameraError(null);
+    stopMediaStream(cameraStreamRef.current);
+    cameraStreamRef.current = null;
+    setCameraStream(null);
+    setCameraOpen(true);
+    setIsStartingCamera(true);
+    try {
+      const stream = await requestFrontCameraStream();
+      cameraStreamRef.current = stream;
+      setCameraStream(stream);
+    } catch (err: unknown) {
+      const domName = err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
+      if (domName === 'NotAllowedError' || domName === 'PermissionDeniedError') {
+        setCameraError('Camera permission was denied. Please allow camera access and tap Retry Camera, or choose a photo from Gallery.');
+      } else if (domName === 'NotFoundError' || domName === 'DevicesNotFoundError') {
+        setCameraError('No front camera found on this device. Please choose a photo from your Gallery.');
+      } else {
+        setCameraError(err instanceof Error ? err.message : 'Unable to start front camera. Please retry or use Gallery.');
+      }
+    } finally {
+      setIsStartingCamera(false);
+    }
+  };
+
+  const handleUseCameraPhoto = (capture: { blob: Blob; dataUrl: string }) => {
+    if (blobUrlsRef.current.photo) {
+      URL.revokeObjectURL(blobUrlsRef.current.photo);
+    }
+    const localUrl = URL.createObjectURL(capture.blob);
+    blobUrlsRef.current.photo = localUrl;
+    setPhotoPreviewUrl(localUrl);
+    setNewPhotoBase64(capture.dataUrl);
+    setPhotoReplaced(true);
+    setPhotoConsentAccepted(false); // Fresh explicit consent required on camera photo capture
+    setFormError(null);
+    handleCloseFrontCamera();
+  };
+
+  const handleUseRecordedVoice = (recording: ConvertedRecordedAudio) => {
+    if (blobUrlsRef.current.voice) {
+      URL.revokeObjectURL(blobUrlsRef.current.voice);
+    }
+    const localUrl = URL.createObjectURL(recording.blob);
+    blobUrlsRef.current.voice = localUrl;
+    setVoiceSampleName(recording.fileName);
+    setVoiceSamplePreviewUrl(localUrl);
+    setNewVoiceBase64(recording.dataUrl);
+    setVoiceReplacedOrAdded(true);
+    setVoiceRemoved(false);
+    setVoiceConsentAccepted(false); // Fresh explicit voice consent required on new/re-recorded sample
+    setVoiceRecorderOpen(false);
+    setFormError(null);
   };
 
   const handleRemoveVoice = () => {
@@ -201,6 +281,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
     setVoiceReplacedOrAdded(false);
     setVoiceRemoved(Boolean(isEditing && existingProfile?.voiceSamplePreviewUrl));
     setVoiceConsentAccepted(false);
+    setVoiceRecorderOpen(false);
     setFormError(null);
   };
 
@@ -398,19 +479,31 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
         ))}
       </ul>
 
-      <button
-        type="button"
-        onClick={() => photoInputRef.current?.click()}
-        className={`mt-4 flex min-h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl text-lg active:scale-[0.98] ${GOLD_CTA} ${FOCUS}`}
-      >
-        <Camera className="h-5 w-5" aria-hidden="true" />
-        {hasPhoto ? (isEditing ? 'Replace Photo' : 'Change Photo') : 'Choose Photo'}
-      </button>
+      <div className="mt-4 grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={() => photoInputRef.current?.click()}
+          className={`flex min-h-14 cursor-pointer items-center justify-center gap-2 rounded-xl px-3 text-sm font-extrabold active:scale-[0.98] ${GOLD_CTA} ${FOCUS}`}
+        >
+          <ImageIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <span>{hasPhoto ? 'Gallery Photo' : 'Choose from Gallery'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleTakePhotoClick}
+          className={`${FRAME} flex min-h-14 cursor-pointer items-center justify-center active:scale-[0.98] ${FOCUS}`}
+        >
+          <span className={`${INNER} flex h-full w-full items-center justify-center gap-2 px-3 text-sm font-extrabold text-white`}>
+            <Camera className="h-5 w-5 shrink-0 text-[#f5d77f]" aria-hidden="true" />
+            <span>{hasPhoto ? 'Retake Selfie' : 'Take Photo'}</span>
+          </span>
+        </button>
+      </div>
 
-      {/* Optional */}
+      {/* Optional Private Voice Sample (Mode B · My Voice / OmniVoice) */}
       <p className="mb-2 mt-4 text-[15px]">
-        <span className="font-bold text-white">Optional </span>
-        <span className="font-semibold text-violet-300">(Subject to Availability)</span>
+        <span className="font-bold text-white">Optional Voice Sample </span>
+        <span className="font-semibold text-violet-300">(Mode B · My Voice)</span>
       </p>
 
       <div className="space-y-2.5">
@@ -422,23 +515,30 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                   <Mic className="h-5 w-5" aria-hidden="true" />
                 </IconTile>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-base font-bold leading-tight text-white">My Voice</span>
+                  <span className="block text-base font-bold leading-tight text-white">My Voice Sample</span>
                   <span className="block truncate text-[12.5px] text-stone-300">{voiceSampleName || 'Voice sample'}</span>
                 </span>
               </div>
               <AuthorizedAvatarAudio src={voiceSamplePreviewUrl} />
-              <div className="flex gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => voiceInputRef.current?.click()}
-                  className={`min-h-11 flex-1 cursor-pointer rounded-xl bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 ${FOCUS}`}
+                  className={`min-h-11 cursor-pointer rounded-xl bg-white/10 px-2 text-xs font-semibold text-white hover:bg-white/15 ${FOCUS}`}
                 >
-                  Replace
+                  Upload File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceRecorderOpen(true)}
+                  className={`min-h-11 cursor-pointer rounded-xl bg-white/10 px-2 text-xs font-semibold text-[#f5d77f] hover:bg-white/15 ${FOCUS}`}
+                >
+                  Re-record
                 </button>
                 <button
                   type="button"
                   onClick={handleRemoveVoice}
-                  className={`min-h-11 flex-1 cursor-pointer rounded-xl bg-rose-950/50 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-900/50 ${FOCUS}`}
+                  className={`min-h-11 cursor-pointer rounded-xl bg-rose-950/50 px-2 text-xs font-semibold text-rose-200 hover:bg-rose-900/50 ${FOCUS}`}
                 >
                   Remove
                 </button>
@@ -446,32 +546,43 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
             </div>
           </div>
         ) : (
-          <button type="button" onClick={() => voiceInputRef.current?.click()} className={`${FRAME} block w-full cursor-pointer text-left ${FOCUS}`}>
-            <span className={`${INNER} flex min-h-[68px] items-center gap-3 px-3 py-2`}>
-              <IconTile>
-                <Mic className="h-5 w-5" aria-hidden="true" />
-              </IconTile>
-              <span className="min-w-0 flex-1">
-                <span className="block text-base font-bold leading-tight text-white">Add My Voice</span>
-                <span className="mt-0.5 block text-[12.5px] leading-snug text-stone-300">Add a voice sample (MP3, WAV or M4A).</span>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => voiceInputRef.current?.click()}
+              className={`${FRAME} block w-full cursor-pointer text-left ${FOCUS}`}
+            >
+              <span className={`${INNER} flex min-h-[86px] flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 text-center`}>
+                <Upload className="h-5 w-5 text-fuchsia-300" aria-hidden="true" />
+                <span className="text-sm font-bold leading-tight text-white">Upload Voice</span>
+                <span className="text-[11px] leading-tight text-stone-300">MP3, WAV or M4A</span>
               </span>
-              <ChevronRight className="h-5 w-5 shrink-0 text-white" aria-hidden="true" />
-            </span>
-          </button>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceRecorderOpen((prev) => !prev)}
+              className={`${FRAME} block w-full cursor-pointer text-left ${FOCUS}`}
+            >
+              <span className={`${INNER} flex min-h-[86px] flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 text-center`}>
+                <Mic className="h-5 w-5 text-[#f5d77f]" aria-hidden="true" />
+                <span className="text-sm font-bold leading-tight text-white">Record My Voice</span>
+                <span className="text-[11px] leading-tight text-stone-300">Mic preview &amp; re-record</span>
+              </span>
+            </button>
+          </div>
         )}
 
-        <div aria-disabled="true" className={`${FRAME_OFF} cursor-not-allowed`}>
-          <div className={`${INNER_OFF} flex min-h-[68px] items-center gap-3 px-3 py-2 opacity-90`}>
-            <IconTile tone="off">
-              <Video className="h-5 w-5" aria-hidden="true" />
-            </IconTile>
-            <span className="min-w-0 flex-1">
-              <span className="block text-base font-bold leading-tight text-white/80">Use My Video Clip</span>
-              <span className="mt-0.5 block text-[12.5px] leading-snug text-stone-400">Use an existing clip for this video.</span>
-            </span>
-            <SoonPill />
-          </div>
-        </div>
+        {voiceRecorderOpen && (
+          <AvatarAudioRecorderCard
+            title="Record Voice Sample for My Voice"
+            subtitle="Speak naturally for 5–30 seconds. Saved only for Mode B (OmniVoice)."
+            filePrefix="My_Voice_Sample"
+            useLabel="Use Voice Sample"
+            disabled={isSaving}
+            onUseRecording={handleUseRecordedVoice}
+            onClose={() => setVoiceRecorderOpen(false)}
+          />
+        )}
       </div>
 
       {/* Permissions (existing rules: photo permission on new/replaced photo; voice permission only when a voice is attached) */}
@@ -524,6 +635,20 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
           : `Saved privately to your account. Up to ${maxProfiles} profiles (${Math.min(activeCount, maxProfiles)} used).`}
       </p>
       <p className="mt-1 text-center text-[11px] text-stone-500">A saved profile is not a provider-trained Digital Twin.</p>
+
+      <AvatarFrontCameraModal
+        isOpen={cameraOpen}
+        stream={cameraStream}
+        isInitializing={isStartingCamera}
+        error={cameraError}
+        onRetryCamera={handleTakePhotoClick}
+        onFallbackGallery={() => {
+          handleCloseFrontCamera();
+          photoInputRef.current?.click();
+        }}
+        onUseCapturedPhoto={handleUseCameraPhoto}
+        onClose={handleCloseFrontCamera}
+      />
     </AvatarScreenShell>
   );
 };

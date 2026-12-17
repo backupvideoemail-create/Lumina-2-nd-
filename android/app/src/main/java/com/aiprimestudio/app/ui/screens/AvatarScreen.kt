@@ -1,9 +1,16 @@
 package com.aiprimestudio.app.ui.screens
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.widget.MediaController
@@ -11,6 +18,8 @@ import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 
 private const val MAX_AVATAR_PROFILES = 5
@@ -58,6 +68,12 @@ private const val MAX_AVATAR_AUDIO_BYTES = 20L * 1024L * 1024L
 private const val MAX_AVATAR_AUDIO_SECONDS = 600
 
 private const val MAX_AVATAR_SCRIPT_CHARS = 500
+private const val DEFAULT_AVATAR_PRESET_VOICE_ID = "Puck"
+
+private const val AVATAR_INTRO_EN =
+    "Hello! I am your AI avatar created with AI Prime Studio. I am ready to present your message in your chosen voice and style. Tell me, what should I say today?"
+private const val AVATAR_INTRO_HI =
+    "नमस्कार! मैं AI Prime Studio द्वारा बनाया गया आपका AI अवतार हूँ। मैं आपकी चुनी हुई आवाज़ और अंदाज़ में आपका संदेश प्रस्तुत करने के लिए तैयार हूँ। बताइए, आज मैं क्या कहलवाऊँ?"
 
 private enum class AvatarSubScreen {
     HOME,
@@ -75,10 +91,26 @@ private data class AvatarPresetVoice(
 )
 
 private val AVATAR_PRESET_VOICES = listOf(
+    AvatarPresetVoice("Puck", "Aarav · Youthful Creator", "Male", "Crisp & Friendly"),
+    AvatarPresetVoice("Charon", "Vikram · Authoritative Host", "Male", "Deep & Clear"),
+    AvatarPresetVoice("Fenrir", "Rohan · Energetic Promoter", "Male", "Excited & Punchy"),
+    AvatarPresetVoice("Orus", "Arjun · Confident Anchor", "Male", "Firm & Confident"),
+    AvatarPresetVoice("Iapetus", "Kabir · Clear Explainer", "Male", "Clear & Neutral"),
+    AvatarPresetVoice("Algieba", "Aditya · Smooth Presenter", "Male", "Smooth & Polished"),
+    AvatarPresetVoice("Algenib", "Raghav · Deep & Gravelly", "Male", "Gravelly & Strong"),
+    AvatarPresetVoice("Alnilam", "Karan · Bold Speaker", "Male", "Bold & Firm"),
+    AvatarPresetVoice("Achird", "Rahul · Friendly Buddy", "Male", "Friendly & Casual"),
+    AvatarPresetVoice("Sadaltager", "Siddharth · Expert Guide", "Male", "Knowledgeable & Calm"),
+    AvatarPresetVoice("Sadachbia", "Ishaan · Lively Vlogger", "Male", "Lively & Fun"),
+    AvatarPresetVoice("Umbriel", "Neel · Easy-going Talker", "Male", "Easy-going & Relaxed"),
     AvatarPresetVoice("Kore", "Priya · Clear Studio Host", "Female", "Warm & Natural"),
     AvatarPresetVoice("Aoede", "Kavya · Storyteller", "Female", "Expressive & Soft"),
-    AvatarPresetVoice("Puck", "Aarav · Youthful Creator", "Male", "Crisp & Friendly"),
-    AvatarPresetVoice("Charon", "Vikram · Authoritative Host", "Male", "Deep & Clear")
+    AvatarPresetVoice("Zephyr", "Ananya · Cheerful Voice", "Female", "Bright & Cheerful"),
+    AvatarPresetVoice("Leda", "Diya · Youthful Voice", "Female", "Youthful & Fresh"),
+    AvatarPresetVoice("Sulafat", "Meera · Warm Voice", "Female", "Warm & Caring"),
+    AvatarPresetVoice("Callirrhoe", "Riya · Easy-going Voice", "Female", "Easy-going & Natural"),
+    AvatarPresetVoice("Vindemiatrix", "Ishita · Gentle Voice", "Female", "Gentle & Soft"),
+    AvatarPresetVoice("Gacrux", "Anita · Mature Narrator", "Female", "Mature & Steady")
 )
 
 private val AVATAR_VOICE_SPEEDS = listOf(
@@ -279,6 +311,75 @@ private suspend fun readPickedAudioAsDataUrl(context: Context, uri: Uri): Result
             )
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Failed to read audio file."))
+        }
+    }
+
+private fun formatAvatarTimer(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return "%02d:%02d".format(mins, secs)
+}
+
+private fun createAvatarCameraTempUri(context: Context): Pair<File, Uri> {
+    val photoFile = File(context.cacheDir, "avatar_selfie_${System.currentTimeMillis()}.jpg")
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+    return photoFile to uri
+}
+
+private fun buildFrontCameraCaptureIntent(outputUri: Uri): Intent {
+    return Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+        putExtra(MediaStore.EXTRA_OUTPUT, outputUri)
+        putExtra("android.intent.extras.CAMERA_FACING", 1)
+        putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }
+}
+
+private suspend fun readRecordedAudioFileAsDataUrl(file: File, displayName: String): Result<PickedBinaryFile> =
+    withContext(Dispatchers.IO) {
+        try {
+            if (!file.exists() || file.length() <= 0L) {
+                return@withContext Result.failure(Exception("Recorded audio file is empty."))
+            }
+            if (file.length() > MAX_AVATAR_AUDIO_BYTES) {
+                return@withContext Result.failure(Exception("Recorded audio exceeds the 20 MB limit."))
+            }
+            var durationSeconds: Int? = null
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (durMs != null && durMs > 0) {
+                    durationSeconds = kotlin.math.ceil(durMs / 1000.0).toInt()
+                }
+            } catch (_: Exception) {
+                // Server probes duration authoritatively as fallback
+            } finally {
+                try { mmr.release() } catch (_: Exception) {}
+            }
+            if (durationSeconds != null && durationSeconds > MAX_AVATAR_AUDIO_SECONDS) {
+                return@withContext Result.failure(
+                    Exception("Audio is $durationSeconds seconds long. Maximum allowed is ${MAX_AVATAR_AUDIO_SECONDS / 60} minutes (600s).")
+                )
+            }
+            val bytes = file.readBytes()
+            if (bytes.isEmpty()) {
+                return@withContext Result.failure(Exception("Recorded audio track is empty."))
+            }
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            Result.success(
+                PickedBinaryFile(
+                    displayName = displayName,
+                    mimeType = "audio/mp4",
+                    sizeBytes = bytes.size.toLong(),
+                    durationSeconds = durationSeconds,
+                    dataUrl = "data:audio/mp4;base64,$b64"
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to prepare recorded audio."))
         }
     }
 
@@ -1202,6 +1303,12 @@ private fun CreateOrEditAvatarProfileView(
     var isSaving by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
 
+    var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
+    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var previewCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var previewCameraFile by remember { mutableStateOf<File?>(null) }
+    var voiceRecorderOpen by remember { mutableStateOf(false) }
+
     val needsPhotoConsent = !isEditing || photoReplaced
     val hasVoiceAttached = (hasExistingVoice && !voiceRemoved) || pickedVoice != null
     val needsVoiceConsent = hasVoiceAttached && (!isEditing || voiceReplacedOrAdded)
@@ -1227,6 +1334,61 @@ private fun CreateOrEditAvatarProfileView(
         }
     }
 
+    val frontCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val capturedUri = pendingCaptureUri
+        val capturedFile = pendingCaptureFile
+        pendingCaptureUri = null
+        pendingCaptureFile = null
+        if (result.resultCode == Activity.RESULT_OK && capturedUri != null && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+            previewCameraUri = capturedUri
+            previewCameraFile = capturedFile
+            formError = null
+        } else {
+            capturedFile?.delete()
+        }
+    }
+
+    fun launchFrontCameraIntent() {
+        formError = null
+        try {
+            val (file, uri) = createAvatarCameraTempUri(context)
+            val intent = buildFrontCameraCaptureIntent(uri)
+            if (intent.resolveActivity(context.packageManager) == null) {
+                file.delete()
+                formError = "No camera app found on this device. Please choose a photo from Gallery."
+                return
+            }
+            pendingCaptureFile?.delete()
+            pendingCaptureFile = file
+            pendingCaptureUri = uri
+            frontCameraLauncher.launch(intent)
+        } catch (_: Exception) {
+            formError = "Could not launch front camera. Please retry or choose from Gallery."
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchFrontCameraIntent()
+        } else {
+            formError = "Camera permission is required to take a selfie. Please allow it or choose a photo from Gallery."
+        }
+    }
+
+    fun requestCameraAndTakePhoto() {
+        if (isSaving || isReadingMedia) return
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            launchFrontCameraIntent()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     val voicePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -1242,6 +1404,7 @@ private fun CreateOrEditAvatarProfileView(
                 voiceSampleName = file.displayName
                 voiceReplacedOrAdded = true
                 voiceRemoved = false
+                voiceRecorderOpen = false
                 voiceConsentAccepted = false // Fresh voice consent required on new/replaced voice
             } else {
                 formError = res.exceptionOrNull()?.message ?: "Could not load selected voice sample."
@@ -1361,6 +1524,116 @@ private fun CreateOrEditAvatarProfileView(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                enabled = !isSaving && !isReadingMedia,
+                colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (hasPhoto) "Gallery" else "Choose Gallery",
+                    color = Color.Black,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+
+            OutlinedButton(
+                onClick = { requestCameraAndTakePhoto() },
+                enabled = !isSaving && !isReadingMedia,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (hasPhoto) "Retake Selfie" else "Take Photo",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        if (previewCameraUri != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberGold, RoundedCornerShape(16.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Camera Photo Preview", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AmberGold)
+                    AsyncImage(
+                        model = previewCameraUri,
+                        contentDescription = "Captured Camera Preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                previewCameraUri = null
+                                previewCameraFile?.delete()
+                                previewCameraFile = null
+                                requestCameraAndTakePhoto()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Retake", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                val targetUri = previewCameraUri ?: return@Button
+                                scope.launch {
+                                    isReadingMedia = true
+                                    formError = null
+                                    val res = readPickedPhotoAsDataUrl(context, targetUri)
+                                    isReadingMedia = false
+                                    if (res.isSuccess) {
+                                        pickedPhotoUri = targetUri
+                                        pickedPhoto = res.getOrNull()
+                                        photoReplaced = true
+                                        photoConsentAccepted = false // Fresh likeness consent required
+                                        previewCameraUri = null
+                                        previewCameraFile = null
+                                    } else {
+                                        formError = res.exceptionOrNull()?.message ?: "Could not load captured photo."
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                            modifier = Modifier.weight(1.2f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Use Photo", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(14.dp))
 
         OutlinedTextField(
@@ -1435,6 +1708,7 @@ private fun CreateOrEditAvatarProfileView(
                                 voiceSampleName = ""
                                 voiceReplacedOrAdded = false
                                 voiceRemoved = hasExistingVoice
+                                voiceRecorderOpen = false
                                 voiceConsentAccepted = false
                             },
                             enabled = !isSaving
@@ -1443,18 +1717,61 @@ private fun CreateOrEditAvatarProfileView(
                         }
                     }
                 }
-                OutlinedButton(
-                    onClick = { voicePicker.launch(arrayOf("audio/*")) },
-                    enabled = !isSaving && !isReadingMedia,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Mic, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (hasVoiceAttached) "Replace Voice Sample" else "Add Optional Voice Sample (MP3/WAV/M4A)",
-                        color = TextPrimary,
-                        fontSize = 12.sp
+                    OutlinedButton(
+                        onClick = {
+                            voiceRecorderOpen = false
+                            voicePicker.launch(arrayOf("audio/*"))
+                        },
+                        enabled = !isSaving && !isReadingMedia,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, tint = NeonViolet, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (hasVoiceAttached) "Upload New" else "Upload Voice",
+                            color = TextPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { voiceRecorderOpen = !voiceRecorderOpen },
+                        enabled = !isSaving && !isReadingMedia,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (hasVoiceAttached) "Re-record" else "Record My Voice",
+                            color = AmberGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (voiceRecorderOpen) {
+                    AvatarAudioRecorderCard(
+                        title = "Record My Voice Sample",
+                        subtitle = "Speak naturally for 5–30 seconds. Saved privately for Mode B (OmniVoice).",
+                        filePrefix = "My_Voice_Sample",
+                        useLabel = "Use Voice Sample",
+                        enabled = !isSaving && !isReadingMedia,
+                        onUseRecording = { recorded ->
+                            pickedVoice = recorded
+                            voiceSampleName = recorded.displayName
+                            voiceReplacedOrAdded = true
+                            voiceRemoved = false
+                            voiceConsentAccepted = false // Fresh explicit voice consent required
+                            voiceRecorderOpen = false
+                            formError = null
+                        },
+                        onDismiss = { voiceRecorderOpen = false }
                     )
                 }
             }
@@ -1636,6 +1953,7 @@ private fun LipSyncModeAView(
     var priceIncrease by remember { mutableStateOf<AiAvatarPriceIncreaseDto?>(null) }
 
     var isReadingAudio by remember { mutableStateOf(false) }
+    var audioRecorderOpen by remember { mutableStateOf(false) }
     var isQuoting by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
@@ -1653,6 +1971,7 @@ private fun LipSyncModeAView(
             idempotencyKey = null
             audioRightsAccepted = false
             quote = null
+            audioRecorderOpen = false
             isReadingAudio = true
             val res = readPickedAudioAsDataUrl(context, uri)
             isReadingAudio = false
@@ -1918,50 +2237,131 @@ private fun LipSyncModeAView(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Step 2: Pick Audio Track
-        Text("2. Select Audio Track", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        // Step 2: Pick Audio Track or Record Live Audio
+        Text("2. Add Your Audio", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
         Spacer(modifier = Modifier.height(8.dp))
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = CardSurface),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
-                .clickable(enabled = !isBusy) { audioPicker.launch(arrayOf("audio/*")) }
-        ) {
-            Row(
-                modifier = Modifier.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+        if (pickedAudio != null) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, EmeraldSuccess.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
             ) {
-                Icon(Icons.Default.AudioFile, contentDescription = null, tint = AmberGold, modifier = Modifier.size(28.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(24.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pickedAudio!!.displayName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val durPart = pickedAudio?.durationSeconds?.let { "${it}s · " } ?: ""
+                        Text(
+                            text = "${durPart}${String.format("%.1f", pickedAudio!!.sizeBytes / (1024f * 1024f))} MB",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                    }
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                    .clickable(enabled = !isBusy) {
+                        audioRecorderOpen = false
+                        audioPicker.launch(arrayOf("audio/*"))
+                    }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = NeonViolet, modifier = Modifier.size(26.dp))
                     Text(
-                        text = pickedAudio?.displayName ?: "Tap to Upload Audio (MP3, WAV, M4A, AAC, OGG)",
-                        fontSize = 13.sp,
+                        text = if (pickedAudio != null) "Change Audio / Library" else "Upload / From Library",
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        textAlign = TextAlign.Center
                     )
-                    Text(
-                        text = if (pickedAudio != null) {
-                            val durPart = pickedAudio?.durationSeconds?.let { "${it}s · " } ?: ""
-                            "${durPart}${String.format("%.1f", pickedAudio!!.sizeBytes / (1024f * 1024f))} MB"
-                        } else {
-                            "Max 20 MB · Max 10 minutes (600s)"
-                        },
-                        fontSize = 11.sp,
-                        color = TextSecondary
-                    )
+                    Text("MP3, WAV, M4A · Max 20 MB", fontSize = 10.sp, color = TextMuted, textAlign = TextAlign.Center)
                 }
-                Text(
-                    text = if (pickedAudio != null) "Change" else "Choose",
-                    color = AmberGold,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
             }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                modifier = Modifier
+                    .weight(1f)
+                    .border(
+                        width = 1.dp,
+                        color = if (audioRecorderOpen) AmberGold else CardBorder,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .clickable(enabled = !isBusy) { audioRecorderOpen = !audioRecorderOpen }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = AmberGold, modifier = Modifier.size(26.dp))
+                    Text(
+                        text = if (pickedAudio != null) "Record / Re-record" else "Record Audio",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text("Voice or song via mic", fontSize = 10.sp, color = TextMuted, textAlign = TextAlign.Center)
+                }
+            }
+        }
+
+        if (audioRecorderOpen) {
+            Spacer(modifier = Modifier.height(10.dp))
+            AvatarAudioRecorderCard(
+                title = "Record Audio for Lip-Sync",
+                subtitle = "Record your voice or song, preview it, and re-record anytime.",
+                filePrefix = "LipSync_Recording",
+                useLabel = "Use Recorded Audio",
+                enabled = !isBusy,
+                onUseRecording = { recorded ->
+                    pickedAudio = recorded
+                    quote = null
+                    priceIncrease = null
+                    idempotencyKey = null
+                    audioRightsAccepted = false
+                    formError = null
+                    audioRecorderOpen = false
+                    jobSessionId = "job_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                },
+                onDismiss = { audioRecorderOpen = false }
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -2195,8 +2595,9 @@ private fun SpeakScriptModeBView(
 
     var spokenScript by remember { mutableStateOf("") }
     var voiceMode by remember { mutableStateOf("preset_ai") }
-    var voiceLanguage by remember { mutableStateOf("hi-IN") }
-    var presetVoiceId by remember { mutableStateOf("Kore") }
+    var voiceLanguage by remember { mutableStateOf("en-IN") }
+    var presetVoiceId by remember { mutableStateOf(DEFAULT_AVATAR_PRESET_VOICE_ID) }
+    var voiceGenderFilter by remember { mutableStateOf("Male") }
     var voiceSpeed by remember { mutableStateOf(1.0) }
     var visualDirection by remember { mutableStateOf("") }
     var directionOpen by remember { mutableStateOf(false) }
@@ -2409,7 +2810,7 @@ private fun SpeakScriptModeBView(
             }
             Column {
                 Text("MODE B · SPEAK MY SCRIPT", fontSize = 16.sp, fontWeight = FontWeight.Black, color = AmberGold)
-                Text("Hindi & English · AI Preset Voices or My Voice (OmniVoice)", fontSize = 11.sp, color = TextSecondary)
+                Text("English & Hindi · AI Preset Voices or My Voice (OmniVoice)", fontSize = 11.sp, color = TextSecondary)
             }
         }
 
@@ -2526,7 +2927,7 @@ private fun SpeakScriptModeBView(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Step 2: Spoken Script Input
+        // Step 2: Spoken Script Input + Optional Editable Starter Intro Scripts
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2541,6 +2942,40 @@ private fun SpeakScriptModeBView(
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    spokenScript = if (voiceLanguage == "hi-IN") AVATAR_INTRO_HI else AVATAR_INTRO_EN
+                    invalidateQuoteOnChange()
+                },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberGold, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("AI Prime Studio Intro", color = AmberGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = {
+                    val altLang = if (voiceLanguage == "hi-IN") "en-IN" else "hi-IN"
+                    voiceLanguage = altLang
+                    spokenScript = if (altLang == "hi-IN") AVATAR_INTRO_HI else AVATAR_INTRO_EN
+                    invalidateQuoteOnChange()
+                },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (voiceLanguage == "hi-IN") "English Intro" else "हिंदी Intro",
+                    color = TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
         OutlinedTextField(
             value = spokenScript,
             onValueChange = { next ->
@@ -2552,7 +2987,7 @@ private fun SpeakScriptModeBView(
             enabled = !isBusy,
             placeholder = {
                 Text(
-                    "नमस्ते! यहाँ हिंदी (देवनागरी) या English में लिखें — आपका Avatar यही शब्द बोलेगा...",
+                    "Type your script in English or हिंदी (Devanagari) — your Avatar will speak these exact words...",
                     color = TextMuted,
                     fontSize = 12.sp
                 )
@@ -2611,7 +3046,7 @@ private fun SpeakScriptModeBView(
                 ) {
                     Icon(Icons.Default.GraphicEq, contentDescription = null, tint = if (isPreset) NeonViolet else TextMuted)
                     Text("AI Preset Voice", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Text("Hindi & English hosts", fontSize = 10.sp, color = TextSecondary, textAlign = TextAlign.Center)
+                    Text("English & Hindi hosts", fontSize = 10.sp, color = TextSecondary, textAlign = TextAlign.Center)
                 }
             }
 
@@ -2668,7 +3103,7 @@ private fun SpeakScriptModeBView(
                         color = TextSecondary
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("hi-IN" to "हिंदी (Hindi)", "en-IN" to "English").forEach { (langCode, langLabel) ->
+                        listOf("en-IN" to "English", "hi-IN" to "हिंदी (Hindi)").forEach { (langCode, langLabel) ->
                             val selectedLang = voiceLanguage == langCode
                             Surface(
                                 color = if (selectedLang) AmberGold else ObsidianBackground,
@@ -2693,8 +3128,38 @@ private fun SpeakScriptModeBView(
                 }
 
                 if (voiceMode == "preset_ai") {
-                    Text("Studio Voices", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
-                    AVATAR_PRESET_VOICES.forEach { preset ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Studio Voices", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Male", "Female", "All").forEach { filter ->
+                                val active = voiceGenderFilter == filter
+                                Surface(
+                                    color = if (active) NeonViolet else ObsidianBackground,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .border(1.dp, if (active) NeonViolet else CardBorder, RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isBusy) { voiceGenderFilter = filter }
+                                ) {
+                                    Text(
+                                        text = filter,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (active) Color.White else TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val filteredVoices = remember(voiceGenderFilter) {
+                        if (voiceGenderFilter == "All") AVATAR_PRESET_VOICES
+                        else AVATAR_PRESET_VOICES.filter { it.gender == voiceGenderFilter }
+                    }
+                    filteredVoices.forEach { preset ->
                         val isPresetSelected = preset.voiceId == presetVoiceId
                         Surface(
                             color = if (isPresetSelected) NeonViolet.copy(alpha = 0.16f) else ObsidianBackground,
@@ -3578,3 +4043,289 @@ private fun ConsentCheckboxCard(
         }
     }
 }
+
+@Composable
+private fun AvatarAudioRecorderCard(
+    title: String,
+    subtitle: String,
+    filePrefix: String,
+    useLabel: String,
+    enabled: Boolean,
+    onUseRecording: (PickedBinaryFile) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var recorderState by remember { mutableStateOf("idle") } // idle | recording | preview
+    var elapsedSeconds by remember { mutableStateOf(0) }
+    var recordedFile by remember { mutableStateOf<File?>(null) }
+    var recorderError by remember { mutableStateOf<String?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isPreparingFile by remember { mutableStateOf(false) }
+
+    val mediaRecorderRef = remember { mutableStateOf<MediaRecorder?>(null) }
+    val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopPlayback() {
+        try {
+            mediaPlayerRef.value?.stop()
+        } catch (_: Exception) {}
+        try {
+            mediaPlayerRef.value?.release()
+        } catch (_: Exception) {}
+        mediaPlayerRef.value = null
+        isPlaying = false
+    }
+
+    fun releaseRecorderSafely() {
+        val rec = mediaRecorderRef.value ?: return
+        mediaRecorderRef.value = null
+        try {
+            rec.stop()
+        } catch (_: Exception) {}
+        try {
+            rec.release()
+        } catch (_: Exception) {}
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopPlayback()
+            releaseRecorderSafely()
+            recordedFile?.delete()
+        }
+    }
+
+    LaunchedEffect(recorderState) {
+        if (recorderState == "recording") {
+            while (recorderState == "recording") {
+                delay(1000L)
+                elapsedSeconds += 1
+                if (elapsedSeconds >= MAX_AVATAR_AUDIO_SECONDS) {
+                    releaseRecorderSafely()
+                    recorderState = "preview"
+                    break
+                }
+            }
+        }
+    }
+
+    fun beginMicCapture() {
+        if (!enabled) return
+        stopPlayback()
+        releaseRecorderSafely()
+        recordedFile?.delete()
+        recorderError = null
+        elapsedSeconds = 0
+
+        val outFile = File(context.cacheDir, "${filePrefix}_${System.currentTimeMillis()}.m4a")
+        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        try {
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(44100)
+            rec.setAudioEncodingBitRate(128000)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+            mediaRecorderRef.value = rec
+            recordedFile = outFile
+            recorderState = "recording"
+        } catch (e: Exception) {
+            try { rec.release() } catch (_: Exception) {}
+            outFile.delete()
+            recorderState = "idle"
+            recorderError = e.message ?: "Could not start microphone recording."
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            beginMicCapture()
+        } else {
+            recorderError = "Microphone permission was denied. Please allow mic access and tap Retry."
+        }
+    }
+
+    fun startRecordingWithOnDemandPermission() {
+        if (!enabled) return
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            beginMicCapture()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = ObsidianBackground),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, AmberGold.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(subtitle, fontSize = 11.sp, color = TextSecondary)
+                }
+                IconButton(
+                    onClick = {
+                        stopPlayback()
+                        releaseRecorderSafely()
+                        recordedFile?.delete()
+                        onDismiss()
+                    }
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close recorder", tint = TextMuted)
+                }
+            }
+
+            if (recorderError != null) {
+                Text(recorderError!!, color = RoseError, fontSize = 11.sp)
+            }
+
+            when (recorderState) {
+                "idle" -> {
+                    Button(
+                        onClick = { startRecordingWithOnDemandPermission() },
+                        enabled = enabled,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (recorderError != null) "Retry Microphone" else "Start Recording",
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                "recording" -> {
+                    Text(
+                        text = "Recording… ${formatAvatarTimer(elapsedSeconds)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RoseError
+                    )
+                    Button(
+                        onClick = {
+                            releaseRecorderSafely()
+                            val f = recordedFile
+                            if (f != null && f.exists() && f.length() > 0L) {
+                                recorderState = "preview"
+                            } else {
+                                recorderState = "idle"
+                                recorderError = "No audio captured. Please try again."
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = RoseError),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Stop & Preview", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+                "preview" -> {
+                    val file = recordedFile
+                    Text(
+                        text = "Preview Ready · ${formatAvatarTimer(elapsedSeconds)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldSuccess
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                if (isPlaying) {
+                                    stopPlayback()
+                                } else if (file != null && file.exists()) {
+                                    try {
+                                        val mp = MediaPlayer().apply {
+                                            setDataSource(file.absolutePath)
+                                            setOnCompletionListener { isPlaying = false }
+                                            prepare()
+                                            start()
+                                        }
+                                        mediaPlayerRef.value = mp
+                                        isPlaying = true
+                                    } catch (e: Exception) {
+                                        recorderError = e.message ?: "Could not preview audio."
+                                    }
+                                }
+                            },
+                            enabled = !isPreparingFile,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = AmberGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isPlaying) "Stop" else "Play", color = TextPrimary, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { startRecordingWithOnDemandPermission() },
+                            enabled = !isPreparingFile,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Re-record", color = TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val target = recordedFile ?: return@Button
+                            stopPlayback()
+                            scope.launch {
+                                isPreparingFile = true
+                                val name = "${filePrefix}_${System.currentTimeMillis()}.m4a"
+                                val res = readRecordedAudioFileAsDataUrl(target, name)
+                                isPreparingFile = false
+                                if (res.isSuccess) {
+                                    onUseRecording(res.getOrNull()!!)
+                                } else {
+                                    recorderError = res.exceptionOrNull()?.message ?: "Could not load recording."
+                                }
+                            }
+                        },
+                        enabled = enabled && !isPreparingFile,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isPreparingFile) "Preparing..." else useLabel,
+                            color = Color.Black,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

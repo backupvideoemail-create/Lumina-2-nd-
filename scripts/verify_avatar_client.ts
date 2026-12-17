@@ -551,6 +551,50 @@ async function runSuite() {
     );
   }
 
+  // 18. Final Avatar Readiness — Live Mic & Front Camera Capture + On-Demand Permissions + Zero Non-Mode-C Coming Soon + English Primary Default
+  {
+    const captureHelperSrc = readSrc('src/components/avatar/avatarMediaCapture.ts');
+    const audioRecorderSrc = readSrc('src/components/avatar/AvatarAudioRecorderCard.tsx');
+    const cameraModalSrc = readSrc('src/components/avatar/AvatarFrontCameraModal.tsx');
+    const captureHelpers = await import('../src/components/avatar/avatarMediaCapture.ts');
+
+    const recEffects = audioRecorderSrc.match(/useEffect\([\s\S]*?\n\s*\},\s*\[[^\]]*\]\)/g) || [];
+    const createEffects = createSrc.match(/useEffect\([\s\S]*?\n\s*\},\s*\[[^\]]*\]\)/g) || [];
+    const camEffects = cameraModalSrc.match(/useEffect\([\s\S]*?\n\s*\},\s*\[[^\]]*\]\)/g) || [];
+    const recorderCallsGetUserMediaInUseEffect = recEffects.some((block) => block.includes('getUserMedia'));
+    const cameraCallsGetUserMediaOnMount =
+      [...createEffects, ...camEffects].some(
+        (block) => block.includes('requestFrontCameraStream') || block.includes('getUserMedia')
+      );
+
+    assert(
+      !lipSyncSrc.includes('SoonPill') &&
+        !lipSyncSrc.includes('>Soon<') &&
+        lipSyncSrc.includes('Upload / From Library') &&
+        lipSyncSrc.includes('Record Audio') &&
+        lipSyncSrc.includes('AvatarAudioRecorderCard') &&
+        lipSyncSrc.includes('handleUseRecordedAudio') &&
+        !createSrc.includes('SoonPill') &&
+        !createSrc.includes('Use My Video Clip') &&
+        createSrc.includes('Take Photo') &&
+        createSrc.includes('AvatarFrontCameraModal') &&
+        createSrc.includes('requestFrontCameraStream') &&
+        createSrc.includes('Record My Voice') &&
+        createSrc.includes('AvatarAudioRecorderCard') &&
+        createSrc.includes('setPhotoConsentAccepted(false)') &&
+        createSrc.includes('setVoiceConsentAccepted(false)') &&
+        speakSrc.includes("useState<AiAvatarVoiceLanguage>('en-IN')") &&
+        speakSrc.includes("'hi-IN'") &&
+        !recorderCallsGetUserMediaInUseEffect &&
+        !cameraCallsGetUserMediaOnMount &&
+        captureHelperSrc.includes("facingMode: { ideal: 'user' }") &&
+        captureHelpers.formatRecordingDuration(65) === '01:05' &&
+        captureHelpers.MAX_AVATAR_RECORDING_SECONDS === 600 &&
+        captureHelpers.MAX_AVATAR_CAPTURE_PHOTO_BYTES === 10 * 1024 * 1024,
+      'Item 18: Web Avatar implements live mic recording (Mode A & Profile), front-camera selfie with on-demand permissions, consolidated Upload/From Library picker, zero non-Mode-C Coming Soon badges, and English-first Mode B default with Hindi preserved'
+    );
+  }
+
   // Runtime Express Server Contract Smoke Check + Item 16 Server-Verified Admin RBAC & Zero-Wallet-Debit Verification (0 live WaveSpeed/Gemini calls)
   const prevAvatarEnabled = process.env.AI_AVATAR_ENABLED;
   const prevAvatarModeBEnabled = process.env.AI_AVATAR_MODE_B_ENABLED;

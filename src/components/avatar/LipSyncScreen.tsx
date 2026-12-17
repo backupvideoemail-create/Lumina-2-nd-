@@ -20,6 +20,8 @@ import { AiAvatarProfile, AiAvatarDemoResult, AiAvatarQuoteResponse } from '../.
 import { useApp } from '../../context/AppContext';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
 import { AuthorizedAvatarImage } from './AuthorizedAvatarMedia';
+import { AvatarAudioRecorderCard } from './AvatarAudioRecorderCard';
+import type { ConvertedRecordedAudio } from './avatarMediaCapture';
 // Served from /public so this module stays importable by Node-side audit scripts (no asset import).
 const MODE_A_ART_URL = '/avatar/avatar_modea_art.webp';
 import {
@@ -126,6 +128,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   } | null>(null);
 
   const [directionOpen, setDirectionOpen] = useState(false);
+  const [recorderOpen, setRecorderOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
 
@@ -205,9 +208,30 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       setAudioBase64(dataUrl);
       setQuote(null);
       setJobSessionId(createJobSessionId());
+      setRecorderOpen(false);
     } catch {
       setFormError('Could not read the selected audio track.');
     }
+  };
+
+  const handleUseRecordedAudio = (recording: ConvertedRecordedAudio) => {
+    setFormError(null);
+    setPriceIncreasePrompt(null);
+    setIdempotencyKey(null);
+    setAudioRightsAccepted(false);
+
+    if (audioBlobUrlRef.current) {
+      URL.revokeObjectURL(audioBlobUrlRef.current);
+    }
+    const localUrl = URL.createObjectURL(recording.blob);
+    audioBlobUrlRef.current = localUrl;
+
+    setAudioName(recording.fileName);
+    setAudioPreviewUrl(localUrl);
+    setAudioBase64(recording.dataUrl);
+    setQuote(null);
+    setJobSessionId(createJobSessionId());
+    setRecorderOpen(false);
   };
 
   const handlePreviewPrice = async () => {
@@ -545,26 +569,58 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         </div>
       </div>
 
-      <div className="mt-3 grid grid-cols-3 gap-2.5">
-        <button type="button" disabled={isBusy} onClick={() => audioInputRef.current?.click()} className={`${FRAME} block cursor-pointer disabled:opacity-60 ${FOCUS}`}>
-          <span className={`${INNER} flex min-h-[88px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
-            <Upload className="h-6 w-6 text-fuchsia-300" aria-hidden="true" />
-            <span className="text-[13.5px] font-bold leading-tight text-white">{audioPreviewUrl ? 'Change Audio' : 'Upload Audio'}</span>
+      <div className="mt-3 grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => {
+            setRecorderOpen(false);
+            audioInputRef.current?.click();
+          }}
+          className={`${FRAME} block cursor-pointer disabled:opacity-60 ${FOCUS}`}
+        >
+          <span className={`${INNER} flex min-h-[96px] flex-col items-center justify-center gap-1.5 px-2 py-2.5 text-center`}>
+            <span className="flex items-center gap-1.5 text-fuchsia-300">
+              <Upload className="h-5 w-5" aria-hidden="true" />
+              <FolderOpen className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span className="text-[13.5px] font-bold leading-tight text-white">
+              {audioPreviewUrl ? 'Change Audio / Library' : 'Upload / From Library'}
+            </span>
+            <span className="text-[11px] leading-tight text-stone-300">Music or audio files</span>
           </span>
         </button>
-        {[
-          { label: 'Record Audio', icon: <Mic className="h-6 w-6" aria-hidden="true" /> },
-          { label: 'From Library', icon: <FolderOpen className="h-6 w-6" aria-hidden="true" /> }
-        ].map((t) => (
-          <div key={t.label} aria-disabled="true" className={`${FRAME_OFF} relative cursor-not-allowed`}>
-            <span className={`${INNER_OFF} flex min-h-[88px] flex-col items-center justify-center gap-1.5 px-1 py-2 text-center`}>
-              <span className="text-white/40">{t.icon}</span>
-              <span className="text-[13.5px] font-bold leading-tight text-white/55">{t.label}</span>
+
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => {
+            setFormError(null);
+            setRecorderOpen((prev) => !prev);
+          }}
+          className={`${FRAME} block cursor-pointer disabled:opacity-60 ${FOCUS}`}
+        >
+          <span className={`${INNER} flex min-h-[96px] flex-col items-center justify-center gap-1.5 px-2 py-2.5 text-center`}>
+            <Mic className="h-6 w-6 text-[#f5d77f]" aria-hidden="true" />
+            <span className="text-[13.5px] font-bold leading-tight text-white">
+              {audioPreviewUrl ? 'Record / Re-record' : 'Record Audio'}
             </span>
-            <span className="absolute right-1.5 top-1.5 rounded-full border border-[#f5d77f]/50 bg-[#0f0c1e] px-1.5 text-[10px] font-bold leading-4 text-[#f5d77f]">Soon</span>
-          </div>
-        ))}
+            <span className="text-[11px] leading-tight text-stone-300">Voice or song via mic</span>
+          </span>
+        </button>
       </div>
+
+      {recorderOpen && (
+        <AvatarAudioRecorderCard
+          title="Record Audio for Lip-Sync"
+          subtitle="Record your voice or song, preview it, and re-record anytime."
+          filePrefix="LipSync_Recording"
+          useLabel="Use Recorded Audio"
+          disabled={isBusy}
+          onUseRecording={handleUseRecordedAudio}
+          onClose={() => setRecorderOpen(false)}
+        />
+      )}
 
       <p className="mt-3 flex items-start gap-2.5 text-[13px] leading-snug text-stone-200">
         <Info className="mt-0.5 h-5 w-5 shrink-0 text-white/80" aria-hidden="true" />
