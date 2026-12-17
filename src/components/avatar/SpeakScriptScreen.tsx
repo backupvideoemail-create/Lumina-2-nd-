@@ -12,6 +12,7 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Volume2,
   Wallet
@@ -66,6 +67,13 @@ const SPEED_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 1.0, label: '1.0x Normal' },
   { value: 1.15, label: '1.15x Fast' }
 ];
+
+export const AI_PRIME_STUDIO_INTRO_SCRIPTS: Record<AiAvatarVoiceLanguage, string> = {
+  'hi-IN':
+    'नमस्कार! मैं AI Prime Studio द्वारा बनाया गया आपका AI अवतार हूँ। मैं आपकी चुनी हुई आवाज़ और अंदाज़ में आपका संदेश प्रस्तुत करने के लिए तैयार हूँ। बताइए, आज मैं क्या कहलवाऊँ?',
+  'en-IN':
+    'Namaste! I am your AI avatar created with AI Prime Studio. I am ready to present your message in your chosen voice and style. Tell me, what should I say today?'
+};
 
 function createJobSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -201,6 +209,16 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
     setPriceIncreasePrompt(null);
     setIdempotencyKey(null);
     setFormError(null);
+  };
+
+  const applyStarterIntroScript = (targetLang: AiAvatarVoiceLanguage = voiceLanguage) => {
+    stopVoiceSample();
+    if (targetLang !== voiceLanguage) {
+      setVoiceLanguage(targetLang);
+    }
+    setSpokenScript(AI_PRIME_STUDIO_INTRO_SCRIPTS[targetLang]);
+    setJobSessionId(createJobSessionId());
+    invalidateQuoteOnInputChange();
   };
 
   const stopVoiceSample = () => {
@@ -648,6 +666,25 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           <span className={`text-xs font-semibold ${spokenScript.length > 480 ? 'text-amber-300' : 'text-stone-400'}`}>
             {spokenScript.length} / 500
           </span>
+        </div>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => applyStarterIntroScript(voiceLanguage)}
+            className={`inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-[#f5d77f]/45 bg-[#d4af37]/15 px-3 py-1.5 text-xs font-bold text-[#f5d77f] transition-colors hover:bg-[#d4af37]/25 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>AI Prime Studio Intro</span>
+          </button>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => applyStarterIntroScript(voiceLanguage === 'hi-IN' ? 'en-IN' : 'hi-IN')}
+            className={`inline-flex min-h-11 cursor-pointer items-center rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-stone-200 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`}
+          >
+            {voiceLanguage === 'hi-IN' ? 'English Intro' : 'हिंदी Intro'}
+          </button>
         </div>
         <div className={FRAME}>
           <div className={`${INNER} p-2.5`}>

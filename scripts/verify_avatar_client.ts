@@ -516,47 +516,175 @@ async function runSuite() {
     );
   }
 
-  // 16. Admin Free Testing UI + Minimize & Background Generation Tracker
+  // 16. Minimize & Background Generation Tracker + FaceSwap Chip Hygiene + No Client Admin Bypass
   {
     const viewerSrc = readSrc('src/components/GenerationViewerModal.tsx');
     const bgPillSrc = readSrc('src/components/BackgroundGenerationPill.tsx');
     const appSrc = readSrc('src/App.tsx');
     const readinessSrc = readSrc('src/services/validation/templateReadiness.ts');
     assert(
-      lipSyncSrc.includes('isAdminFreeTest') &&
-        speakSrc.includes('isAdminFreeTest') &&
+      !lipSyncSrc.includes('isAdminFreeTest') &&
+        !speakSrc.includes('isAdminFreeTest') &&
+        appCtx.includes("'/api/admin/verify'") &&
         viewerSrc.includes('onMinimize') &&
         resultSrc.includes('onMinimize') &&
         bgPillSrc.includes('openBackgroundJob') &&
         appSrc.includes('BackgroundGenerationPill') &&
         appCtx.includes('visibilitychange') &&
         readinessSrc.includes("cap.workflow !== 'MOTION_TRANSFER'"),
-      'Item 16: Admin 0-credit Avatar UI, Minimize + Background Pill, foreground visibility sync, and FaceSwap chip hygiene verified'
+      'Item 16 (UI/Hygiene): Minimize + Background Pill, foreground visibility sync, FaceSwap chip hygiene, and zero client admin switch verified'
     );
   }
 
-  // Runtime Express Server Contract Smoke Check (AI_AVATAR_ENABLED=false & Mode B 501 — 0 WaveSpeed calls)
+  // 17. Branded Starter Script ("AI Prime Studio Intro") — Optional, One-Tap, Editable, Non-Forced
+  {
+    const expectedHindiIntro =
+      'नमस्कार! मैं AI Prime Studio द्वारा बनाया गया आपका AI अवतार हूँ। मैं आपकी चुनी हुई आवाज़ और अंदाज़ में आपका संदेश प्रस्तुत करने के लिए तैयार हूँ। बताइए, आज मैं क्या कहलवाऊँ?';
+    assert(
+      speakSrc.includes('AI Prime Studio Intro') &&
+        speakSrc.includes(expectedHindiIntro) &&
+        speakSrc.includes("'en-IN'") &&
+        speakSrc.includes('applyStarterIntroScript') &&
+        speakSrc.includes('setSpokenScript(AI_PRIME_STUDIO_INTRO_SCRIPTS[targetLang])') &&
+        expectedHindiIntro.length <= 500,
+      'Item 17: SpeakScriptScreen provides optional one-tap editable "AI Prime Studio Intro" starter script (Hindi & English) without forcing/prepending'
+    );
+  }
+
+  // Runtime Express Server Contract Smoke Check + Item 16 Server-Verified Admin RBAC & Zero-Wallet-Debit Verification (0 live WaveSpeed/Gemini calls)
   const prevAvatarEnabled = process.env.AI_AVATAR_ENABLED;
+  const prevAvatarModeBEnabled = process.env.AI_AVATAR_MODE_B_ENABLED;
+  const prevWaveSpeedKey = process.env.WAVESPEED_API_KEY;
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
   delete process.env.AI_AVATAR_ENABLED;
 
   const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
   const { app, __setServerTestDeps } = await import('../server.ts');
+  const { setFxTestState } = await import('../src/services/pricing/pricingService.ts');
+  const { mediaStorage } = await import('../src/services/storage/mediaStorage.ts');
 
   const fsMock = new InMemoryFirestoreMock();
   const dbPath = path.resolve(process.cwd(), '.data', `verify_avatar_client_${Date.now()}.json`);
   const testDb = new ProductionDatabase(dbPath, { firestoreOverride: fsMock, persistToDisk: false });
   await testDb.readyPromise;
+
+  const createdMediaIds: string[] = [];
+  const origSaveMedia = mediaStorage.saveMedia.bind(mediaStorage);
+  (mediaStorage as any).saveMedia = async (...args: any[]) => {
+    const res = await (origSaveMedia as any)(...args);
+    if (res?.fileId) createdMediaIds.push(res.fileId);
+    return res;
+  };
+
+  const JPEG_1X1_BASE64 =
+    'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+  const wavBuf = Buffer.alloc(44, 0);
+  wavBuf.write('RIFF', 0, 'ascii');
+  wavBuf.writeUInt32LE(36, 4);
+  wavBuf.write('WAVE', 8, 'ascii');
+  wavBuf.write('fmt ', 12, 'ascii');
+  wavBuf.writeUInt32LE(16, 16);
+  wavBuf.writeUInt16LE(1, 20);
+  wavBuf.writeUInt16LE(1, 22);
+  wavBuf.writeUInt32LE(8000, 24);
+  wavBuf.writeUInt32LE(8000, 28);
+  wavBuf.writeUInt16LE(1, 32);
+  wavBuf.writeUInt16LE(8, 34);
+  wavBuf.write('data', 36, 'ascii');
+  wavBuf.writeUInt32LE(0, 40);
+  const WAV_AUDIO_DATA_URL = `data:audio/wav;base64,${wavBuf.toString('base64')}`;
+
+  let wsTicketSeq = 0;
+  let wsPredSeq = 0;
+  const waveSpeedMockFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    const method = (init?.method || 'GET').toUpperCase();
+    if (url.endsWith('/api/v3/media/uploads') && method === 'POST') {
+      wsTicketSeq++;
+      const tkt = `ws_client_tkt_${wsTicketSeq}`;
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            upload: {
+              method: 'PUT',
+              url: `https://upload.wavespeed.example/put/${tkt}`,
+              headers: { 'x-ws-ticket': tkt },
+              expires_at: new Date(Date.now() + 600_000).toISOString()
+            },
+            download_url: `https://cdn.wavespeed.example/media/${tkt}`
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://upload.wavespeed.example/put/') && method === 'PUT') {
+      return new Response('', { status: 200 });
+    }
+    if (url.endsWith('/api/v3/model/price') && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            model_id: INFINITETALK_FAST_MODEL_ID,
+            price: 0.3,
+            discounted_price: 0.25,
+            discount_rate: 0.16,
+            currency: 'USD'
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/api/v3/wavespeed-ai/infinitetalk-fast') && method === 'POST') {
+      wsPredSeq++;
+      const predId = `ws_pred_client_admin_${wsPredSeq}`;
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            id: predId,
+            status: 'created',
+            urls: { get: `https://api.wavespeed.ai/api/v3/predictions/${predId}/result` }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: `Unexpected mock URL: ${url}` }), { status: 404 });
+  };
+
+  setFxTestState({
+    rate: 84.0,
+    source: 'TEST_LIVE_FX',
+    fetchedAtMs: Date.now()
+  });
+
   __setServerTestDeps({
     db: testDb,
     verifyFirebaseToken: async (idToken: string) => {
-      if (idToken !== 'id_client_audit') throw new Error('Invalid test Firebase token');
-      return {
-        uid: 'fb_client_audit',
-        email: 'clientaudit@example.com',
-        name: 'Client Audit User',
-        emailVerified: true
-      };
-    }
+      if (idToken === 'id_client_audit') {
+        return {
+          uid: 'fb_client_audit',
+          email: 'clientaudit@example.com',
+          name: 'Client Audit User',
+          emailVerified: true
+        };
+      }
+      if (idToken === 'id_client_admin_audit') {
+        return {
+          uid: 'fb_client_admin_audit',
+          email: 'backupvideoemail@gmail.com',
+          name: 'Verified Owner Admin',
+          emailVerified: true
+        };
+      }
+      throw new Error('Invalid test Firebase token');
+    },
+    waveSpeedFetchImpl: waveSpeedMockFetch,
+    waveSpeedDnsLookup: async () => [{ address: '93.184.216.34' }],
+    avatarRequireR2Override: false,
+    avatarAudioDurationProbe: async () => 5,
+    resetRateLimits: true
   });
 
   const srv = http.createServer(app);
@@ -570,8 +698,9 @@ async function runSuite() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ idToken: 'id_client_audit' })
     });
-    const loginJson = (await loginRes.json()) as { token?: string };
+    const loginJson = (await loginRes.json()) as { token?: string; user?: { id: string } };
     const authToken = loginJson.token || '';
+    const normalUserId = loginJson.user?.id || '';
     assert(loginRes.status === 200 && Boolean(authToken), 'Runtime check: isolated test session initialized cleanly');
 
     const gateRes = await fetch(`${baseUrl}/api/features/ai-avatar`);
@@ -594,11 +723,177 @@ async function runSuite() {
       modeBOffRes.status === 503 && modeBOffBody.code === 'AI_AVATAR_DISABLED',
       'Runtime check: Mode B POST /api/ai-avatar/generate fails closed with HTTP 503 AI_AVATAR_DISABLED when gate is OFF'
     );
+
+    // Enable Mode A + Mode B flags with server keys (isolated mocks) and verify readiness + Admin RBAC + 0-credit debit
+    process.env.AI_AVATAR_ENABLED = 'true';
+    process.env.AI_AVATAR_MODE_B_ENABLED = 'true';
+    process.env.WAVESPEED_API_KEY = 'ws_test_audit_key';
+    process.env.GEMINI_API_KEY = 'gemini_test_audit_key';
+
+    const gateOnRes = await fetch(`${baseUrl}/api/features/ai-avatar`);
+    const gateOnBody = (await gateOnRes.json()) as {
+      enabled?: boolean;
+      modeAReady?: boolean;
+      modeBReady?: boolean;
+      modeBPresetReady?: boolean;
+      modeBMyVoiceReady?: boolean;
+    };
+    assert(
+      gateOnRes.status === 200 &&
+        gateOnBody.enabled === true &&
+        gateOnBody.modeAReady === true &&
+        gateOnBody.modeBReady === true &&
+        gateOnBody.modeBPresetReady === true &&
+        gateOnBody.modeBMyVoiceReady === true,
+      'Runtime check: GET /api/features/ai-avatar reports Mode A, Mode B Preset AI, and Mode B My Voice ready when flags & keys are present'
+    );
+
+    // Non-admin user: /api/admin/verify -> 403, /api/auth/me -> isAdmin=false, forged client admin flags ignored
+    await testDb.creditWallet(normalUserId, 5, 'Client audit seed 5 credits', 'seed_client_audit_nonadmin');
+    const normalAdminVerify = await fetch(`${baseUrl}/api/admin/verify`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const normalMe = await (
+      await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${authToken}` } })
+    ).json();
+    const normalProfileRes = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Customer Avatar',
+        photoBase64: JPEG_1X1_BASE64,
+        photoConsentAccepted: true
+      })
+    });
+    const normalProfileId = (await normalProfileRes.json())?.profile?.id;
+    const normalQuoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: normalProfileId,
+        jobSessionId: 'job_nonadmin_forged_1',
+        audioBase64: WAV_AUDIO_DATA_URL,
+        audioFileName: 'track.wav',
+        audioRightsAcknowledged: true
+      })
+    });
+    const normalQuote = (await normalQuoteRes.json())?.quote;
+    const normalForgedGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: normalProfileId,
+        jobSessionId: 'job_nonadmin_forged_1',
+        quoteId: normalQuote.quoteId,
+        audioFileId: normalQuote.audioFileId,
+        audioRightsAcknowledged: true,
+        isAdminFreeTest: true,
+        adminFreeTest: true,
+        role: 'admin',
+        confirmedCreditCost: normalQuote.creditsRequired,
+        idempotencyKey: 'idem_nonadmin_forged_free_attempt'
+      })
+    });
+    const normalForgedGenBody = (await normalForgedGenRes.json()) as { code?: string };
+    const normalWalletAfter = (await testDb.getWalletAuthoritative(normalUserId)).balance;
+    assert(
+      normalAdminVerify.status === 403 &&
+        normalMe.isAdmin === false &&
+        normalQuote.creditsRequired > 5 &&
+        normalForgedGenRes.status === 402 &&
+        normalForgedGenBody.code === 'INSUFFICIENT_CREDITS' &&
+        normalWalletAfter === 5,
+      'Item 16 (RBAC): Non-admin fails /api/admin/verify (403), isAdmin=false, forged client admin flags ignored, and credits enforced'
+    );
+
+    // Server-verified Admin user: /api/admin/verify -> 200, /api/auth/me -> isAdmin=true, 0-credit generation & wallet untouched
+    const adminLoginRes = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: 'id_client_admin_audit' })
+    });
+    const adminLoginJson = (await adminLoginRes.json()) as { token?: string; user?: { id: string } };
+    const adminToken = adminLoginJson.token || '';
+    const adminUserId = adminLoginJson.user?.id || '';
+    await testDb.creditWallet(adminUserId, 25, 'Admin audit wallet sentinel', 'seed_client_audit_admin_25');
+
+    const adminVerifyRes = await fetch(`${baseUrl}/api/admin/verify`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const adminVerifyJson = (await adminVerifyRes.json()) as { authorized?: boolean };
+    const adminMe = await (
+      await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json();
+    const adminProfileRes = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        name: 'Admin QA Avatar',
+        photoBase64: JPEG_1X1_BASE64,
+        photoConsentAccepted: true
+      })
+    });
+    const adminProfileId = (await adminProfileRes.json())?.profile?.id;
+    const adminQuoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: adminProfileId,
+        jobSessionId: 'job_admin_rbac_free_1',
+        audioBase64: WAV_AUDIO_DATA_URL,
+        audioFileName: 'admin_track.wav',
+        audioRightsAcknowledged: true
+      })
+    });
+    const adminQuote = (await adminQuoteRes.json())?.quote;
+    const adminGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: adminProfileId,
+        jobSessionId: 'job_admin_rbac_free_1',
+        quoteId: adminQuote.quoteId,
+        audioFileId: adminQuote.audioFileId,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: adminQuote.creditsRequired,
+        idempotencyKey: 'idem_admin_rbac_zero_debit_1'
+      })
+    });
+    const adminGenJson = (await adminGenRes.json()) as {
+      generation?: { id: string; creditCost: number; chargeStatus: string };
+    };
+    const adminWalletAfter = (await testDb.getWalletAuthoritative(adminUserId)).balance;
+    const recordedAdminRun = testDb.raw.adminTestRuns?.find((r) => r.genId === adminGenJson.generation?.id);
+    assert(
+      adminVerifyRes.status === 200 &&
+        adminVerifyJson.authorized === true &&
+        adminMe.isAdmin === true &&
+        adminQuote.creditsRequired > 25 &&
+        adminGenRes.status === 200 &&
+        adminGenJson.generation?.creditCost === 0 &&
+        adminGenJson.generation?.chargeStatus === 'admin_free' &&
+        adminWalletAfter === 25 &&
+        Boolean(recordedAdminRun),
+      'Item 16 (Admin 0-Credit): Server-verified Admin passes RBAC, skips wallet debit (wallet=25 unchanged), sets chargeStatus=admin_free, and logs adminTestRun'
+    );
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
-    if (prevAvatarEnabled !== undefined) {
-      process.env.AI_AVATAR_ENABLED = prevAvatarEnabled;
+    __setServerTestDeps();
+    for (const fid of createdMediaIds) {
+      await mediaStorage.deleteMedia(fid).catch(() => {});
     }
+    if (prevAvatarEnabled === undefined) delete process.env.AI_AVATAR_ENABLED;
+    else process.env.AI_AVATAR_ENABLED = prevAvatarEnabled;
+    if (prevAvatarModeBEnabled === undefined) delete process.env.AI_AVATAR_MODE_B_ENABLED;
+    else process.env.AI_AVATAR_MODE_B_ENABLED = prevAvatarModeBEnabled;
+    if (prevWaveSpeedKey === undefined) delete process.env.WAVESPEED_API_KEY;
+    else process.env.WAVESPEED_API_KEY = prevWaveSpeedKey;
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
   }
 
   console.log(`\nAvatar Client Verification Summary: ${passed} PASSED, ${failed} FAILED\n`);
