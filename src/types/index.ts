@@ -913,6 +913,9 @@ export interface AiAvatarDemoResult {
   audioName?: string;
   resultVideoUrl?: string;
   creditCost?: number;
+  chargeStatus?: Generation['chargeStatus'];
+  providerCostUsd?: number;
+  usdToInrRate?: number;
   stage: AiAvatarJobStage;
   status?: GenerationState;
   providerStatus?: string;

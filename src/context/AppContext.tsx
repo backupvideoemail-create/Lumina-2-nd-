@@ -1710,6 +1710,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   errorMessage: g.error || prev.errorMessage,
                   refundStatus: g.refundStatus || prev.refundStatus,
                   creditCost: g.creditCost,
+                  chargeStatus: g.chargeStatus || prev.chargeStatus,
+                  providerCostUsd:
+                    g.actualProviderCostUsd ??
+                    g.pricingSnapshot?.estimatedProviderCostUsd ??
+                    prev.providerCostUsd,
+                  usdToInrRate: g.pricingSnapshot?.usdToInrRate ?? prev.usdToInrRate,
                   completedAt: g.completedAt || prev.completedAt
                 }
               : prev

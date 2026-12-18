@@ -12,6 +12,7 @@ import {
   Mic,
   Play,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Upload,
   Wallet
@@ -417,6 +418,12 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
           visualDirection: visualDirection.trim() || undefined,
           resultVideoUrl: res.generation.resultMediaUrl,
           creditCost: res.generation.creditCost,
+          chargeStatus: res.generation.chargeStatus,
+          providerCostUsd:
+            res.generation.actualProviderCostUsd ??
+            res.generation.pricingSnapshot?.estimatedProviderCostUsd ??
+            activeQuote?.providerDiscountedPriceUsd,
+          usdToInrRate: res.generation.pricingSnapshot?.usdToInrRate ?? activeQuote?.usdToInrRate,
           stage: res.stage || 'creating_video',
           status: res.generation.status,
           providerStatus: res.generation.providerStatus,
@@ -492,6 +499,22 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <br />
         with My Audio
       </AvatarPageHeader>
+
+      {isVerifiedAdminUser && (
+        <div className="mb-3 rounded-2xl border border-emerald-500/45 bg-emerald-950/45 px-3.5 py-2.5 text-xs text-emerald-100 space-y-0.5">
+          <div className="flex items-center gap-2 font-extrabold tracking-wide text-emerald-300">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</span>
+          </div>
+          <p className="text-[11px] text-emerald-200/90">
+            {quote
+              ? `Actual Provider Cost: $${quote.providerDiscountedPriceUsd.toFixed(4)} USD${
+                  quote.usdToInrRate ? ` (~₹${(quote.providerDiscountedPriceUsd * quote.usdToInrRate).toFixed(2)} INR)` : ''
+                } · Customer Rate Ref: ${quote.creditsRequired} Credits`
+              : 'Server-verified Owner/Admin session · Provider cost shown once audio is added (0 wallet credits charged).'}
+          </p>
+        </div>
+      )}
 
       {formError && (
         <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-rose-500/45 bg-rose-950/60 p-3.5 text-xs text-rose-200">
@@ -696,6 +719,15 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         />
         <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
       </div>
+
+      {isVerifiedAdminUser && quote && (
+        <div className="mt-2 rounded-xl border border-emerald-500/35 bg-emerald-950/35 px-3 py-2 text-[11.5px] text-emerald-200 leading-snug">
+          <strong>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</strong> · Actual Provider Cost:{' '}
+          <strong>${quote.providerDiscountedPriceUsd.toFixed(4)} USD</strong>
+          {quote.usdToInrRate ? ` (~₹${(quote.providerDiscountedPriceUsd * quote.usdToInrRate).toFixed(2)} INR)` : ''} · Customer price reference:{' '}
+          {quote.creditsRequired} Credits.
+        </div>
+      )}
 
       {hasInsufficientCredits && (
         <div role="alert" className="mt-3 flex flex-col gap-2 rounded-xl border border-rose-500/45 bg-rose-950/50 p-3 text-xs text-rose-200">

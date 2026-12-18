@@ -218,6 +218,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     return (
       <AvatarResultScreen
         result={activeResult}
+        isVerifiedAdminUser={isVerifiedAdminUser}
         onBack={() => setScreen(activeResult.mode === 'lip_sync' ? 'lip_sync' : 'speak_script')}
         onMinimize={minimizeAvatarResult}
         onOpenCreations={() => setActiveTab('creations')}

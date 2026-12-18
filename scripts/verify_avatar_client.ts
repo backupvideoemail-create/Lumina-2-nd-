@@ -521,6 +521,7 @@ async function runSuite() {
     const viewerSrc = readSrc('src/components/GenerationViewerModal.tsx');
     const bgPillSrc = readSrc('src/components/BackgroundGenerationPill.tsx');
     const appSrc = readSrc('src/App.tsx');
+    const faceSwapSrc = readSrc('src/components/FaceSwapModal.tsx');
     const readinessSrc = readSrc('src/services/validation/templateReadiness.ts');
     assert(
       !lipSyncSrc.includes('isAdminFreeTest') &&
@@ -530,15 +531,25 @@ async function runSuite() {
         shellSrc.includes('isVerifiedAdminUser={isVerifiedAdminUser}') &&
         lipSyncSrc.includes('!isVerifiedAdminUser &&') &&
         lipSyncSrc.includes("Generate Video (0 Credits · Admin)") &&
+        lipSyncSrc.includes('ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED') &&
+        lipSyncSrc.includes('Actual Provider Cost:') &&
         speakSrc.includes('!isVerifiedAdminUser &&') &&
         speakSrc.includes("Generate Video (0 Credits · Admin)") &&
+        speakSrc.includes('ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED') &&
+        speakSrc.includes('Actual Provider Cost (Max Quote):') &&
+        resultSrc.includes('ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED') &&
+        resultSrc.includes('Actual Provider Cost:') &&
+        faceSwapSrc.includes('const isVerifiedAdminUser = Boolean(isAdmin && serverAdminVerified);') &&
+        faceSwapSrc.includes('isVerifiedAdminUser || (calculatedCredits > 0 && userBalance >= calculatedCredits)') &&
+        faceSwapSrc.includes('ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED') &&
+        faceSwapSrc.includes('Actual Provider Cost:') &&
         viewerSrc.includes('onMinimize') &&
         resultSrc.includes('onMinimize') &&
         bgPillSrc.includes('openBackgroundJob') &&
         appSrc.includes('BackgroundGenerationPill') &&
         appCtx.includes('visibilitychange') &&
         readinessSrc.includes("cap.workflow !== 'MOTION_TRANSFER'"),
-      'Item 16 (UI/Hygiene): Minimize + Background Pill, foreground visibility sync, FaceSwap chip hygiene, server-verified Admin 0-credit UI parity, and zero client admin switch verified'
+      'Item 16 (UI/Hygiene): Minimize + Background Pill, foreground visibility sync, FaceSwapModal + Avatar Admin 0-credit RBAC parity, ADMIN TEST banner, and provider cost display verified'
     );
   }
 
@@ -724,7 +735,15 @@ async function runSuite() {
         return {
           uid: 'fb_client_admin_audit',
           email: 'backupvideoemail@gmail.com',
-          name: 'Verified Owner Admin',
+          name: 'Verified Owner Admin 1',
+          emailVerified: true
+        };
+      }
+      if (idToken === 'id_client_admin_audit_2') {
+        return {
+          uid: 'fb_client_admin_audit_2',
+          email: 'ai.prime.studio.pro@gmail.com',
+          name: 'Verified Owner Admin 2',
           emailVerified: true
         };
       }
@@ -734,6 +753,12 @@ async function runSuite() {
     waveSpeedDnsLookup: async () => [{ address: '93.184.216.34' }],
     avatarRequireR2Override: false,
     avatarAudioDurationProbe: async () => 5,
+    avatarGeminiTtsImpl: async () => ({
+      audioBuffer: wavBuf,
+      mimeType: 'audio/wav',
+      ext: 'wav',
+      modelUsed: 'gemini-3.8-flash-lite-tts'
+    }),
     resetRateLimits: true
   });
 
@@ -928,7 +953,144 @@ async function runSuite() {
         adminGenJson.generation?.chargeStatus === 'admin_free' &&
         adminWalletAfter === 25 &&
         Boolean(recordedAdminRun),
-      'Item 16 (Admin 0-Credit): Server-verified Admin passes RBAC, skips wallet debit (wallet=25 unchanged), sets chargeStatus=admin_free, and logs adminTestRun'
+      'Item 16 (Admin 0-Credit #1): backupvideoemail@gmail.com passes RBAC, Mode A skips wallet debit (wallet=25 unchanged), sets chargeStatus=admin_free, and logs adminTestRun'
+    );
+
+    // Second Authorized Owner/Admin (ai.prime.studio.pro@gmail.com) with ZERO wallet balance (0 credits, no plan) on Mode A & Mode B
+    const admin2LoginRes = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: 'id_client_admin_audit_2' })
+    });
+    const admin2LoginJson = (await admin2LoginRes.json()) as { token?: string; user?: { id: string } };
+    const admin2Token = admin2LoginJson.token || '';
+    const admin2UserId = admin2LoginJson.user?.id || '';
+    const admin2WalletBefore = (await testDb.getWalletAuthoritative(admin2UserId)).balance;
+
+    const admin2VerifyRes = await fetch(`${baseUrl}/api/admin/verify`, {
+      headers: { Authorization: `Bearer ${admin2Token}` }
+    });
+    const admin2VerifyJson = (await admin2VerifyRes.json()) as { authorized?: boolean };
+    const admin2Me = await (
+      await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${admin2Token}` } })
+    ).json();
+    const admin2ProfileRes = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2Token}` },
+      body: JSON.stringify({
+        name: 'Admin 2 QA Avatar',
+        photoBase64: JPEG_1X1_BASE64,
+        photoConsentAccepted: true
+      })
+    });
+    const admin2ProfileId = (await admin2ProfileRes.json())?.profile?.id;
+
+    // Mode A with wallet === 0
+    const admin2ModeAQuoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2Token}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: admin2ProfileId,
+        jobSessionId: 'job_admin2_mode_a_zero',
+        audioBase64: WAV_AUDIO_DATA_URL,
+        audioFileName: 'admin2_track.wav',
+        audioRightsAcknowledged: true
+      })
+    });
+    const admin2ModeAQuote = (await admin2ModeAQuoteRes.json())?.quote;
+    const admin2ModeAGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2Token}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: admin2ProfileId,
+        jobSessionId: 'job_admin2_mode_a_zero',
+        quoteId: admin2ModeAQuote.quoteId,
+        audioFileId: admin2ModeAQuote.audioFileId,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: admin2ModeAQuote.creditsRequired,
+        idempotencyKey: 'idem_admin2_mode_a_zero_1'
+      })
+    });
+    const admin2ModeAGenJson = (await admin2ModeAGenRes.json()) as {
+      generation?: { id: string; creditCost: number; chargeStatus: string };
+    };
+
+    // Mode B (Speak My Script - preset_ai) with wallet === 0
+    const admin2ModeBQuoteRes = await fetch(`${baseUrl}/api/ai-avatar/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2Token}` },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId: admin2ProfileId,
+        jobSessionId: 'job_admin2_mode_b_zero',
+        voiceMode: 'preset_ai',
+        voiceLanguage: 'en-IN',
+        presetVoiceId: 'Puck',
+        spokenScript: 'Hello from AI Prime Studio Admin test.',
+        voiceSpeed: 1.0,
+        audioRightsAcknowledged: true
+      })
+    });
+    const admin2ModeBQuote = (await admin2ModeBQuoteRes.json())?.quote;
+    const admin2ModeBGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2Token}` },
+      body: JSON.stringify({
+        mode: 'speak_script',
+        profileId: admin2ProfileId,
+        jobSessionId: 'job_admin2_mode_b_zero',
+        quoteId: admin2ModeBQuote.quoteId,
+        voiceMode: 'preset_ai',
+        voiceLanguage: 'en-IN',
+        presetVoiceId: 'Puck',
+        spokenScript: 'Hello from AI Prime Studio Admin test.',
+        voiceSpeed: 1.0,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: admin2ModeBQuote.creditsRequired,
+        idempotencyKey: 'idem_admin2_mode_b_zero_1'
+      })
+    });
+    const admin2ModeBGenJson = (await admin2ModeBGenRes.json()) as {
+      generation?: { id: string; creditCost: number; chargeStatus: string };
+    };
+    const admin2WalletAfter = (await testDb.getWalletAuthoritative(admin2UserId)).balance;
+    const recordedAdmin2RunA = testDb.raw.adminTestRuns?.find((r) => r.genId === admin2ModeAGenJson.generation?.id);
+    const recordedAdmin2RunB = testDb.raw.adminTestRuns?.find((r) => r.genId === admin2ModeBGenJson.generation?.id);
+    assert(
+      admin2WalletBefore === 0 &&
+        admin2VerifyRes.status === 200 &&
+        admin2VerifyJson.authorized === true &&
+        admin2Me.isAdmin === true &&
+        admin2ModeAQuote?.creditsRequired > 0 &&
+        admin2ModeAGenRes.status === 200 &&
+        admin2ModeAGenJson.generation?.creditCost === 0 &&
+        admin2ModeAGenJson.generation?.chargeStatus === 'admin_free' &&
+        admin2ModeBQuote?.creditsRequired > 0 &&
+        admin2ModeBGenRes.status === 200 &&
+        admin2ModeBGenJson.generation?.creditCost === 0 &&
+        admin2ModeBGenJson.generation?.chargeStatus === 'admin_free' &&
+        admin2WalletAfter === 0 &&
+        Boolean(recordedAdmin2RunA) &&
+        Boolean(recordedAdmin2RunB),
+      'Item 16 (Admin 0-Credit #2 & Mode B): ai.prime.studio.pro@gmail.com passes RBAC, completes Mode A & Mode B with 0 wallet balance, 0 credits deducted, chargeStatus=admin_free, and logs adminTestRuns'
+    );
+
+    // FaceSwap calculate-cost quote transparency (customer credits & costUsd preserved)
+    const fsQuoteRes = await fetch(`${baseUrl}/api/faceswap/calculate-cost`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ durationSeconds: 7, resolution: '480p' })
+    });
+    const fsQuoteJson = (await fsQuoteRes.json()) as { credits?: number; costUsd?: number };
+    assert(
+      fsQuoteRes.status === 200 &&
+        typeof fsQuoteJson.credits === 'number' &&
+        fsQuoteJson.credits > 0 &&
+        typeof fsQuoteJson.costUsd === 'number' &&
+        fsQuoteJson.costUsd > 0,
+      'Item 16 (FaceSwap Quote): /api/faceswap/calculate-cost returns customer credits and provider costUsd cleanly'
     );
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));

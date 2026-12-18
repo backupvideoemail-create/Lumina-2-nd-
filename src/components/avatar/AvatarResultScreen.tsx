@@ -28,6 +28,7 @@ import {
 
 interface AvatarResultScreenProps {
   result: AiAvatarDemoResult;
+  isVerifiedAdminUser?: boolean;
   onBack: () => void;
   onMinimize?: () => void;
   onOpenCreations?: () => void;
@@ -42,6 +43,7 @@ const STAGE_STEPS: Array<{ id: AiAvatarJobStage; label: string }> = [
 
 export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   result,
+  isVerifiedAdminUser = false,
   onBack,
   onMinimize,
   onOpenCreations
@@ -63,6 +65,9 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | undefined>(result.errorMessage);
   const [refundStatus, setRefundStatus] = useState<AiAvatarDemoResult['refundStatus']>(result.refundStatus);
   const [creditCost, setCreditCost] = useState<number | undefined>(result.creditCost);
+  const [chargeStatus, setChargeStatus] = useState<AiAvatarDemoResult['chargeStatus']>(result.chargeStatus);
+  const [providerCostUsd, setProviderCostUsd] = useState<number | undefined>(result.providerCostUsd);
+  const [usdToInrRate, setUsdToInrRate] = useState<number | undefined>(result.usdToInrRate);
   const [pollError, setPollError] = useState<string | null>(null);
   const [isManualPolling, setIsManualPolling] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
@@ -97,6 +102,9 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     setErrorMessage(result.errorMessage);
     setRefundStatus(result.refundStatus);
     setCreditCost(result.creditCost);
+    setChargeStatus(result.chargeStatus);
+    setProviderCostUsd(result.providerCostUsd);
+    setUsdToInrRate(result.usdToInrRate);
     setPollError(null);
     setIsManualPolling(false);
   }, [result]);
@@ -153,6 +161,14 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           if (gen.error) setErrorMessage(gen.error);
           if (gen.refundStatus) setRefundStatus(gen.refundStatus);
           if (typeof gen.creditCost === 'number') setCreditCost(gen.creditCost);
+          if (gen.chargeStatus) setChargeStatus(gen.chargeStatus);
+          const resolvedCostUsd = gen.actualProviderCostUsd ?? gen.pricingSnapshot?.estimatedProviderCostUsd;
+          if (typeof resolvedCostUsd === 'number' && Number.isFinite(resolvedCostUsd)) {
+            setProviderCostUsd(resolvedCostUsd);
+          }
+          if (typeof gen.pricingSnapshot?.usdToInrRate === 'number' && Number.isFinite(gen.pricingSnapshot.usdToInrRate)) {
+            setUsdToInrRate(gen.pricingSnapshot.usdToInrRate);
+          }
 
           if (gen.status === 'completed' || gen.status === 'failed' || gen.status === 'submission_unknown') {
             await Promise.allSettled([refreshGenerations(), refreshUserData()]);
@@ -320,6 +336,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
               <p className="text-xs text-stone-400 truncate">
                 {result.isDemoPreview
                   ? 'Demo preview mode · Zero credits charged'
+                  : chargeStatus === 'admin_free' || (isVerifiedAdminUser && creditCost === 0)
+                  ? 'Admin Test · 0 Credits Deducted · Saved in My Creations'
                   : `Saved in My Creations${typeof creditCost === 'number' ? ` · ${creditCost} Credits` : ''}`}
               </p>
             </div>
@@ -350,6 +368,24 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
+        {!result.isDemoPreview && (chargeStatus === 'admin_free' || (isVerifiedAdminUser && creditCost === 0)) && (
+          <div className="rounded-2xl border border-emerald-500/45 bg-emerald-950/45 px-4 py-3 text-xs text-emerald-100 space-y-1">
+            <div className="flex items-center gap-2 font-extrabold tracking-wide text-emerald-300">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</span>
+            </div>
+            <p className="text-[11.5px] text-emerald-200/90">
+              {typeof providerCostUsd === 'number'
+                ? `Actual Provider Cost: $${providerCostUsd.toFixed(4)} USD${
+                    typeof usdToInrRate === 'number' && usdToInrRate > 0
+                      ? ` (~₹${(providerCostUsd * usdToInrRate).toFixed(2)} INR)`
+                      : ''
+                  } · Customer Balance Deducted: 0 Credits`
+                : 'Provider usage cost is tracked separately under Admin Test Logs · Customer Balance Deducted: 0 Credits'}
+            </p>
+          </div>
+        )}
+
         {/* Stage Switcher strictly ONLY for Demo Preview */}
         {result.isDemoPreview && (
           <div className="p-3.5 rounded-2xl bg-[#12151D] border border-white/10 space-y-2.5">

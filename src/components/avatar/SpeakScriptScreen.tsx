@@ -11,6 +11,7 @@ import {
   Mic,
   Play,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -507,6 +508,12 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           visualDirection: visualDirection.trim() || undefined,
           resultVideoUrl: res.generation.resultMediaUrl,
           creditCost: res.generation.creditCost,
+          chargeStatus: res.generation.chargeStatus,
+          providerCostUsd:
+            res.generation.actualProviderCostUsd ??
+            res.generation.pricingSnapshot?.estimatedProviderCostUsd ??
+            activeQuote?.providerDiscountedPriceUsd,
+          usdToInrRate: res.generation.pricingSnapshot?.usdToInrRate ?? activeQuote?.usdToInrRate,
           stage: res.stage || 'preparing_audio',
           status: res.generation.status,
           providerStatus: res.generation.providerStatus,
@@ -587,6 +594,22 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       <AvatarPageHeader onBack={onBack} backLabel="Back to AI Avatar Studio">
         Speak My Script
       </AvatarPageHeader>
+
+      {isVerifiedAdminUser && (
+        <div className="mb-3 rounded-2xl border border-emerald-500/45 bg-emerald-950/45 px-3.5 py-2.5 text-xs text-emerald-100 space-y-0.5">
+          <div className="flex items-center gap-2 font-extrabold tracking-wide text-emerald-300">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</span>
+          </div>
+          <p className="text-[11px] text-emerald-200/90">
+            {quote
+              ? `Actual Provider Cost (Max Quote): $${quote.providerDiscountedPriceUsd.toFixed(4)} USD${
+                  quote.usdToInrRate ? ` (~₹${(quote.providerDiscountedPriceUsd * quote.usdToInrRate).toFixed(2)} INR)` : ''
+                } · Customer Rate Ref: ~${quote.estimatedCredits ?? quote.creditsRequired} Credits`
+              : 'Server-verified Owner/Admin session · Provider cost shown once script is ready (0 wallet credits charged).'}
+          </p>
+        </div>
+      )}
 
       {formError && (
         <div role="alert" className="mb-3 flex items-center gap-2.5 rounded-2xl border border-rose-500/45 bg-rose-950/60 p-3.5 text-xs text-rose-200">
@@ -1052,7 +1075,9 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
         <div className="mt-2 rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11.5px] text-emerald-200 leading-snug">
           {isVerifiedAdminUser ? (
             <>
-              <strong>Admin Free Test (0 Credits deducted from your wallet)</strong> · Customer rate preview: ~
+              <strong>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</strong> · Actual Provider Cost (Max Quote):{' '}
+              <strong>${quote.providerDiscountedPriceUsd.toFixed(4)} USD</strong>
+              {quote.usdToInrRate ? ` (~₹${(quote.providerDiscountedPriceUsd * quote.usdToInrRate).toFixed(2)} INR)` : ''} · Customer rate reference: ~
               {quote.estimatedCredits ?? quote.creditsRequired} Credits (Audio {quote.speechCredits ?? 0} + Video ~
               {quote.estimatedVideoCredits ?? 0}, max reserve {quote.creditsRequired} Credits).
             </>

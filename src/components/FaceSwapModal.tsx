@@ -63,6 +63,8 @@ export const FaceSwapModal: React.FC = () => {
     setSelectedFaceSwapScene,
     generateFaceSwapVideo,
     wallet,
+    isAdmin,
+    serverAdminVerified,
     setInsufficientCreditsModal,
     setPlansModalOpen,
     setTopUpModalOpen,
@@ -70,6 +72,8 @@ export const FaceSwapModal: React.FC = () => {
     isIntroEligible,
     introOfferState
   } = useApp();
+
+  const isVerifiedAdminUser = Boolean(isAdmin && serverAdminVerified);
 
   const validCustomerScenes = faceSwapScenes.filter(
     (s) => s.isActive !== false && s.status !== 'draft' && isRealVideoMediaRef(s.sourceVideoPreview)
@@ -113,6 +117,8 @@ export const FaceSwapModal: React.FC = () => {
 
   // Authoritative Credit Calculation (starts at 0 until server quote resolves)
   const [calculatedCredits, setCalculatedCredits] = useState<number>(0);
+  const [quoteCostUsd, setQuoteCostUsd] = useState<number | null>(null);
+  const [quoteUsdToInr, setQuoteUsdToInr] = useState<number | null>(null);
   const [quotePartCount, setQuotePartCount] = useState<number>(1);
   const [quoteModelUsed, setQuoteModelUsed] = useState<string>('hf_mult_motion_control_flash');
   const [isCalculating, setIsCalculating] = useState<boolean>(false);
@@ -303,6 +309,8 @@ export const FaceSwapModal: React.FC = () => {
         if (res.ok && data && typeof data.credits === 'number' && data.credits > 0) {
           if (isMounted) {
             setCalculatedCredits(data.credits);
+            setQuoteCostUsd(typeof data.costUsd === 'number' ? data.costUsd : null);
+            setQuoteUsdToInr(typeof data.usdToInrRate === 'number' ? data.usdToInrRate : null);
             setQuotePartCount(Number(data.partCount || 1));
             setQuoteModelUsed(String(data.modelId || 'hf_mult_motion_control_flash'));
             setFxUnavailableMessage(null);
@@ -353,7 +361,7 @@ export const FaceSwapModal: React.FC = () => {
   if (!faceSwapModalOpen) return null;
 
   const userBalance = wallet?.balance ?? 0;
-  const hasCredits = calculatedCredits > 0 && userBalance >= calculatedCredits;
+  const hasCredits = isVerifiedAdminUser || (calculatedCredits > 0 && userBalance >= calculatedCredits);
 
   // Handle Video Upload (Unified 25MB MP4/MOV limit)
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -549,7 +557,7 @@ export const FaceSwapModal: React.FC = () => {
         isLongRange && longVideoPreference === 'single_continuous' && canUseSingleContinuous
           ? 'single_continuous'
           : 'auto_multipart',
-      confirmedCreditCost: opts?.confirmedCreditCost ?? calculatedCredits,
+      confirmedCreditCost: opts?.confirmedCreditCost ?? (isVerifiedAdminUser ? 0 : calculatedCredits),
       // Create Own sends the customer's real checkbox value. Preset scenes rely on the server-recorded one-time permission.
       likenessConsentAccepted: isCreateOwn ? likenessConsentAccepted === true : undefined,
       idempotencyKey: activeIdemKey,
@@ -1179,6 +1187,24 @@ export const FaceSwapModal: React.FC = () => {
 
         {/* STEP 5: Authoritative Real-Time Cost Calculation Card */}
         <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
+          {isVerifiedAdminUser && (
+            <div className="rounded-2xl border border-emerald-500/45 bg-emerald-950/45 px-3.5 py-2.5 text-xs text-emerald-100 space-y-0.5">
+              <div className="flex items-center gap-2 font-extrabold tracking-wide text-emerald-300">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</span>
+              </div>
+              <p className="text-[11px] text-emerald-200/90">
+                {typeof quoteCostUsd === 'number'
+                  ? `Actual Provider Cost: $${quoteCostUsd.toFixed(4)} USD${
+                      typeof quoteUsdToInr === 'number' && quoteUsdToInr > 0
+                        ? ` (~₹${(quoteCostUsd * quoteUsdToInr).toFixed(2)} INR)`
+                        : ''
+                    } · Customer Price Ref: ${calculatedCredits} Credits`
+                  : 'Server-verified Owner/Admin session · 0 wallet credits deducted.'}
+              </p>
+            </div>
+          )}
+
           <div className="flex items-center justify-between text-xs">
             <span className="text-stone-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-amber-400" />
@@ -1196,6 +1222,8 @@ export const FaceSwapModal: React.FC = () => {
                 <span className="text-xl font-black text-amber-300 font-mono tabular-nums">
                   {isCalculating
                     ? 'Calculating...'
+                    : isVerifiedAdminUser
+                    ? '0 ✦'
                     : calculatedCredits > 0
                     ? `${calculatedCredits} ✦`
                     : fxUnavailableMessage
@@ -1205,6 +1233,10 @@ export const FaceSwapModal: React.FC = () => {
                 <span className="text-[9px] text-stone-400 block">
                   {isCalculating
                     ? 'Fetching live quote…'
+                    : isVerifiedAdminUser
+                    ? calculatedCredits > 0
+                      ? `Admin Free Test (User: ${calculatedCredits}✦)`
+                      : 'Admin Free Test'
                     : fxUnavailableMessage
                     ? 'Price updating…'
                     : 'Credits Only'}
@@ -1224,7 +1256,11 @@ export const FaceSwapModal: React.FC = () => {
                   {userBalance} ✦
                 </span>
                 <span className="text-[9px] text-stone-500 block">
-                  {hasCredits ? 'Eligible to run' : 'Top-up needed'}
+                  {isVerifiedAdminUser
+                    ? 'Admin Free Test'
+                    : hasCredits
+                    ? 'Eligible to run'
+                    : 'Top-up needed'}
                 </span>
               </div>
               <div className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-stone-300">
@@ -1401,6 +1437,8 @@ export const FaceSwapModal: React.FC = () => {
               <span>
                 {isCalculating
                   ? 'Calculating...'
+                  : isVerifiedAdminUser
+                  ? '0 Credits (Admin)'
                   : calculatedCredits > 0
                   ? `${calculatedCredits} Credits`
                   : fxUnavailableMessage
@@ -1416,11 +1454,16 @@ export const FaceSwapModal: React.FC = () => {
                 ? fxUnavailableMessage
                 : missingInputsHint
                 ? missingInputsHint
+                : isVerifiedAdminUser
+                ? 'ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED.'
                 : '100% automatic credit refund if generation fails.'}
             </span>
             {hasSourceForRange && calculatedCredits > 0 && !fxUnavailableMessage && (
               <span className="text-stone-300" data-testid="result-length-line">
-                · Result: {selectedDuration}s video{quotePartCount > 1 ? ` (${quotePartCount} parts)` : ''} · {calculatedCredits} credits
+                · Result: {selectedDuration}s video{quotePartCount > 1 ? ` (${quotePartCount} parts)` : ''} ·{' '}
+                {isVerifiedAdminUser
+                  ? `0 Credits (Admin${typeof quoteCostUsd === 'number' ? ` · Est. $${quoteCostUsd.toFixed(4)} USD` : ''})`
+                  : `${calculatedCredits} credits`}
               </span>
             )}
           </div>
