@@ -82,6 +82,7 @@ export function shouldPreserveAvatarIdempotencyKey(res: {
 interface LipSyncScreenProps {
   avatars: AiAvatarProfile[];
   walletBalance: number;
+  isVerifiedAdminUser?: boolean;
   isAuthenticated: boolean;
   isDemoMode: boolean;
   isGateOff: boolean;
@@ -95,6 +96,7 @@ interface LipSyncScreenProps {
 export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   avatars,
   walletBalance,
+  isVerifiedAdminUser = false,
   isAuthenticated,
   isDemoMode,
   isGateOff,
@@ -173,6 +175,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     : quote?.creditsRequired;
   const hasInsufficientCredits =
     !isDemoMode &&
+    !isVerifiedAdminUser &&
     typeof requiredCreditsForAction === 'number' &&
     walletBalance < requiredCreditsForAction;
 
@@ -340,7 +343,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
     }
 
     const expectedCredits = confirmedOverrideCredits ?? quote?.creditsRequired ?? 0;
-    if (walletBalance < expectedCredits) {
+    if (!isVerifiedAdminUser && walletBalance < expectedCredits) {
       setFormError(
         `Insufficient credits. Need ${expectedCredits} Credits, available balance is ${walletBalance} Credits.`
       );
@@ -675,7 +678,21 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <InfoChip
           icon={<Layers className="h-5 w-5" aria-hidden="true" />}
           label="Required Credits"
-          sub={quote ? (isQuoteExpired ? `${quote.creditsRequired} Credits (updating…)` : `${quote.creditsRequired} Credits`) : isQuoting ? 'Calculating…' : '(Shown automatically)'}
+          sub={
+            isVerifiedAdminUser
+              ? quote
+                ? `0 Credits (Admin · User: ${quote.creditsRequired}✦)`
+                : isQuoting
+                ? '0 Credits (Admin · Calculating…)'
+                : '0 Credits (Admin)'
+              : quote
+              ? isQuoteExpired
+                ? `${quote.creditsRequired} Credits (updating…)`
+                : `${quote.creditsRequired} Credits`
+              : isQuoting
+              ? 'Calculating…'
+              : '(Shown automatically)'
+          }
         />
         <InfoChip icon={<Wallet className="h-5 w-5" aria-hidden="true" />} label="Available Balance" sub={`${walletBalance} Credits`} />
       </div>
@@ -790,7 +807,11 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
                 <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
               </span>
-              <span>{`Generate Video (${quote.creditsRequired} Credits)`}</span>
+              <span>
+                {isVerifiedAdminUser
+                  ? 'Generate Video (0 Credits · Admin)'
+                  : `Generate Video (${quote.creditsRequired} Credits)`}
+              </span>
             </>
           )}
         </button>

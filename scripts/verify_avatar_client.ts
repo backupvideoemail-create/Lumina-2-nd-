@@ -516,7 +516,7 @@ async function runSuite() {
     );
   }
 
-  // 16. Minimize & Background Generation Tracker + FaceSwap Chip Hygiene + No Client Admin Bypass
+  // 16. Minimize & Background Generation Tracker + FaceSwap Chip Hygiene + Server-Verified Admin 0-Credit UI Parity
   {
     const viewerSrc = readSrc('src/components/GenerationViewerModal.tsx');
     const bgPillSrc = readSrc('src/components/BackgroundGenerationPill.tsx');
@@ -526,13 +526,19 @@ async function runSuite() {
       !lipSyncSrc.includes('isAdminFreeTest') &&
         !speakSrc.includes('isAdminFreeTest') &&
         appCtx.includes("'/api/admin/verify'") &&
+        shellSrc.includes('const isVerifiedAdminUser = Boolean(isAdmin && serverAdminVerified);') &&
+        shellSrc.includes('isVerifiedAdminUser={isVerifiedAdminUser}') &&
+        lipSyncSrc.includes('!isVerifiedAdminUser &&') &&
+        lipSyncSrc.includes("Generate Video (0 Credits · Admin)") &&
+        speakSrc.includes('!isVerifiedAdminUser &&') &&
+        speakSrc.includes("Generate Video (0 Credits · Admin)") &&
         viewerSrc.includes('onMinimize') &&
         resultSrc.includes('onMinimize') &&
         bgPillSrc.includes('openBackgroundJob') &&
         appSrc.includes('BackgroundGenerationPill') &&
         appCtx.includes('visibilitychange') &&
         readinessSrc.includes("cap.workflow !== 'MOTION_TRANSFER'"),
-      'Item 16 (UI/Hygiene): Minimize + Background Pill, foreground visibility sync, FaceSwap chip hygiene, and zero client admin switch verified'
+      'Item 16 (UI/Hygiene): Minimize + Background Pill, foreground visibility sync, FaceSwap chip hygiene, server-verified Admin 0-credit UI parity, and zero client admin switch verified'
     );
   }
 

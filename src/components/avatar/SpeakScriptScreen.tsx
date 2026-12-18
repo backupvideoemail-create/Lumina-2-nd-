@@ -85,6 +85,7 @@ function createJobSessionId(): string {
 interface SpeakScriptScreenProps {
   avatars: AiAvatarProfile[];
   walletBalance: number;
+  isVerifiedAdminUser?: boolean;
   isAuthenticated: boolean;
   isDemoMode: boolean;
   isGateOff: boolean;
@@ -102,6 +103,7 @@ interface SpeakScriptScreenProps {
 export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   avatars,
   walletBalance,
+  isVerifiedAdminUser = false,
   isAuthenticated,
   isDemoMode,
   isGateOff,
@@ -201,6 +203,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
     : quote?.creditsRequired;
   const hasInsufficientCredits =
     !isDemoMode &&
+    !isVerifiedAdminUser &&
     typeof requiredCreditsForAction === 'number' &&
     walletBalance < requiredCreditsForAction;
 
@@ -423,7 +426,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
     }
 
     const expectedCredits = confirmedOverrideCredits ?? quote?.creditsRequired ?? 0;
-    if (walletBalance < expectedCredits) {
+    if (!isVerifiedAdminUser && walletBalance < expectedCredits) {
       setFormError(
         `Insufficient credits. Upfront reserve needs ${expectedCredits} Credits, available balance is ${walletBalance} Credits.`
       );
@@ -1019,9 +1022,21 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       <div className="mt-3 grid grid-cols-2 gap-2.5">
         <InfoChip
           icon={<Layers className="h-5 w-5" aria-hidden="true" />}
-          label={quote ? `Est. ~${quote.estimatedCredits ?? quote.creditsRequired} Credits` : 'Required Credits'}
+          label={
+            isVerifiedAdminUser
+              ? '0 Credits (Admin)'
+              : quote
+              ? `Est. ~${quote.estimatedCredits ?? quote.creditsRequired} Credits`
+              : 'Required Credits'
+          }
           sub={
-            quote
+            isVerifiedAdminUser
+              ? quote
+                ? `Admin Free Test (User ~${quote.estimatedCredits ?? quote.creditsRequired}✦)`
+                : isQuoting
+                ? 'Calculating…'
+                : 'Admin Free Test'
+              : quote
               ? isQuoteExpired
                 ? `Max ${quote.creditsRequired} Credits (expired)`
                 : `Reserve max ${quote.creditsRequired} Credits`
@@ -1035,9 +1050,19 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
 
       {quote && (
         <div className="mt-2 rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11.5px] text-emerald-200 leading-snug">
-          Estimated final cost: <strong>~{quote.estimatedCredits ?? quote.creditsRequired} Credits</strong> (Audio{' '}
-          {quote.speechCredits ?? 0} + Video ~{quote.estimatedVideoCredits ?? 0}). Upfront max reserve is{' '}
-          <strong>{quote.creditsRequired} Credits</strong> — any unused excess credits are auto-refunded when your video completes.
+          {isVerifiedAdminUser ? (
+            <>
+              <strong>Admin Free Test (0 Credits deducted from your wallet)</strong> · Customer rate preview: ~
+              {quote.estimatedCredits ?? quote.creditsRequired} Credits (Audio {quote.speechCredits ?? 0} + Video ~
+              {quote.estimatedVideoCredits ?? 0}, max reserve {quote.creditsRequired} Credits).
+            </>
+          ) : (
+            <>
+              Estimated final cost: <strong>~{quote.estimatedCredits ?? quote.creditsRequired} Credits</strong> (Audio{' '}
+              {quote.speechCredits ?? 0} + Video ~{quote.estimatedVideoCredits ?? 0}). Upfront max reserve is{' '}
+              <strong>{quote.creditsRequired} Credits</strong> — any unused excess credits are auto-refunded when your video completes.
+            </>
+          )}
         </div>
       )}
 
@@ -1153,7 +1178,11 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1a1203]">
                   <Play className="h-3.5 w-3.5 fill-[#ffc933] text-[#ffc933]" aria-hidden="true" />
                 </span>
-                <span>{`Generate Video (${quote.creditsRequired} Credits)`}</span>
+                <span>
+                  {isVerifiedAdminUser
+                    ? 'Generate Video (0 Credits · Admin)'
+                    : `Generate Video (${quote.creditsRequired} Credits)`}
+                </span>
               </>
             )}
           </button>

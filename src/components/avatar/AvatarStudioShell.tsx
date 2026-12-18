@@ -61,7 +61,8 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
   const isDemoMode = !isAuthenticated && avatarPreviewDemoMode;
   const savedAvatars = isAuthenticated ? aiAvatarProfiles : isDemoMode ? demoAvatars : [];
 
-  const canPreviewWhenOff = Boolean((isAdmin && serverAdminVerified) || import.meta.env.DEV || avatarPreviewDemoMode);
+  const isVerifiedAdminUser = Boolean(isAdmin && serverAdminVerified);
+  const canPreviewWhenOff = Boolean(isVerifiedAdminUser || import.meta.env.DEV || avatarPreviewDemoMode);
   const isGateOff = !aiAvatarGate.enabled;
   const isModeAReady = Boolean(aiAvatarGate.enabled && (aiAvatarGate.modeAReady ?? aiAvatarGate.providerReady));
   const isModeBReady = Boolean(aiAvatarGate.enabled && aiAvatarGate.modeBReady === true);
@@ -149,6 +150,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       <SpeakScriptScreen
         avatars={savedAvatars}
         walletBalance={wallet?.balance ?? 0}
+        isVerifiedAdminUser={isVerifiedAdminUser}
         isAuthenticated={isAuthenticated}
         isDemoMode={isDemoMode}
         isGateOff={isGateOff}
@@ -189,6 +191,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       <LipSyncScreen
         avatars={savedAvatars}
         walletBalance={wallet?.balance ?? 0}
+        isVerifiedAdminUser={isVerifiedAdminUser}
         isAuthenticated={isAuthenticated}
         isDemoMode={isDemoMode}
         isGateOff={isGateOff}
