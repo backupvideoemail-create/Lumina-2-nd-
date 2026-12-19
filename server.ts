@@ -150,6 +150,19 @@ import {
   resolveValidatedCustomOptionsForGeneration
 } from './src/services/validation/customOptionsHelper.ts';
 import { getKolkataDateKey } from './src/services/db/database.ts';
+import { adminFirestoreDb as backgroundAdminFirestore } from './src/services/db/database.ts';
+import { createBackgroundJobAdvancer } from './src/services/jobs/backgroundJobAdvancer.ts';
+import {
+  createGenerationNotification,
+  listNotificationsForUser,
+  markNotificationsRead,
+  registerPushToken,
+  unregisterPushToken,
+  createBroadcast,
+  isPushConfigured,
+  getPublicVapidKey
+} from './src/services/notifications/notificationService.ts';
+import { extractPublicMediaFileId } from './src/services/media/mediaPlaybackManager.ts';
 import {
   AVATAR_DISPATCH_DEADLINE_MS,
   AVATAR_PROVIDER_TIMEOUT_MS,
@@ -16107,6 +16120,139 @@ const handleGetGenerationStatus = async (req: express.Request, res: express.Resp
 app.get('/api/generations/:id/status', requireAuth, handleGetGenerationStatus);
 app.get('/api/generations/:id', requireAuth, handleGetGenerationStatus);
 
+
+/* =========================================================================
+   BACKGROUND JOB ADVANCER + CUSTOMER NOTIFICATIONS (bell + Web Push)
+   - The advancer keeps provider jobs moving when no customer app is polling.
+   - It only calls the same lease-protected advanceGenerationIfNeeded the client poll uses.
+========================================================================= */
+function isProviderPollableGeneration(g: any): boolean {
+  return Boolean(
+    g &&
+      g.status === 'processing' &&
+      !g.resultMediaUrl &&
+      (g.providerRequestId ||
+        g.providerStatusUrl ||
+        (g.speechStatus === 'submitted' && (g.speechProviderRequestId || g.speechProviderStatusUrl)))
+  );
+}
+
+const backgroundJobAdvancer = createBackgroundJobAdvancer({
+  listCandidateIds: async () => {
+    if (backgroundAdminFirestore) {
+      const snap = await backgroundAdminFirestore.collection('generations').where('status', '==', 'processing').limit(100).get();
+      return (snap?.docs || []).map((d: any) => d.data()).filter(isProviderPollableGeneration).map((g: any) => String(g.id));
+    }
+    return (prodDb.raw.generations || []).filter(isProviderPollableGeneration).map((g) => g.id);
+  },
+  advance: (generationId) => advanceGenerationIfNeeded(generationId, { minPollIntervalMs: 3500 }),
+  concurrency: 3,
+  maxPerTick: 25,
+  onError: (err, generationId) => {
+    console.warn('[BackgroundJobAdvancer] note:', generationId || '-', (err as any)?.message || err);
+  }
+});
+
+// Cloud Scheduler / Cloud Tasks entry point (optional, recommended if Cloud Run CPU is request-only).
+app.post('/api/internal/advance-jobs', async (req, res) => {
+  const secret = (process.env.INTERNAL_CRON_SECRET || '').trim();
+  const provided = String(req.headers['x-cron-secret'] || '');
+  const secretOk =
+    secret.length >= 16 &&
+    provided.length === secret.length &&
+    crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(secret));
+  if (!secretOk) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  const result = await backgroundJobAdvancer.tickOnce();
+  return res.json({ success: true, ...result });
+});
+
+app.get('/api/notifications/config', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  return res.json({ vapidKey: getPublicVapidKey(), pushConfigured: isPushConfigured() });
+});
+
+app.get('/api/notifications', requireAuth, async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const result = await listNotificationsForUser(user.id);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ ...result, pushConfigured: isPushConfigured() });
+});
+
+app.post('/api/notifications/read', requireAuth, rateLimit(60000, 60), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const ok = await markNotificationsRead(user.id, {
+    id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+    all: req.body?.all === true
+  });
+  return res.json({ success: ok });
+});
+
+app.post('/api/notifications/push-token', requireAuth, rateLimit(60000, 20), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const ok = await registerPushToken(user.id, String(req.body?.token || ''), String(req.body?.platform || 'web'));
+  return ok ? res.json({ success: true }) : res.status(400).json({ error: 'Could not register this device for notifications.' });
+});
+
+app.delete('/api/notifications/push-token', requireAuth, rateLimit(60000, 20), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  await unregisterPushToken(user.id, String(req.body?.token || ''));
+  return res.json({ success: true });
+});
+
+// Admin announcement (e.g. "New templates added"): shows in every customer's bell and sends a push.
+app.post('/api/admin/notifications/broadcast', requireAdmin, rateLimit(60000, 10), async (req, res) => {
+  const admin = (req as any).user as UserProfile;
+  const created = await createBroadcast(
+    {
+      title: String(req.body?.title || ''),
+      body: String(req.body?.body || ''),
+      link: typeof req.body?.link === 'string' ? req.body.link : '/',
+      sendPush: req.body?.sendPush !== false
+    },
+    admin?.id || 'admin'
+  );
+  if (!created) {
+    return res.status(400).json({ error: 'Title and message are required.' });
+  }
+  return res.json({ success: true, ...created });
+});
+
+// Pre-builds the small 480p preview + poster for public catalog videos so the first customer
+// does not wait for an on-demand ffmpeg run (sequential, low priority, fail-safe).
+async function warmPublicCatalogRenditions(): Promise<void> {
+  try {
+    const fileIds = new Set<string>();
+    const add = (url?: string | null) => {
+      const id = extractPublicMediaFileId(url);
+      if (id) fileIds.add(id);
+    };
+    for (const tpl of prodDb.getAllTemplatesAdmin()) {
+      add(tpl.preview);
+      add(tpl.coverVideo);
+      add(tpl.cover);
+    }
+    for (const scene of prodDb.getFaceSwapScenes(true)) {
+      add(scene.sourceVideoPreview);
+      add(scene.resultVideoPreview);
+      add(scene.demoVideoUrl);
+    }
+    for (const fileId of fileIds) {
+      const meta = await mediaStorage.getMetadata(fileId).catch(() => null);
+      if (!meta || meta.isPublic !== true) continue; // same fail-closed rule as the public stream route
+      for (const variant of ['480p', 'poster'] as const) {
+        try {
+          await videoTrimmer.ensurePublicStreamingRendition(fileId, variant);
+        } catch {}
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  } catch (err: any) {
+    console.warn('[RenditionWarmup] note:', err?.message || err);
+  }
+}
+
 app.delete('/api/generations/:id', requireAuth, async (req, res) => {
   const user = (req as any).user as UserProfile;
   const gen = await prodDb.getGenerationAuthoritative(req.params.id);
@@ -17905,6 +18051,27 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`AI PRIME STUDIO production server running on http://0.0.0.0:${PORT}`);
   });
+
+  const isTestRuntime = process.env.NODE_ENV === 'test' || process.env.IS_ISOLATED_TEST === 'true';
+  if (!isTestRuntime) {
+    // Bell + push: fire exactly once when any generation becomes completed/failed (idempotent).
+    prodDb.onGenerationTerminal((gen) => {
+      createGenerationNotification(gen as any).catch(() => {});
+    });
+    // Keep provider jobs moving even when no customer app is open (set BACKGROUND_JOB_ADVANCER=off to disable).
+    if ((process.env.BACKGROUND_JOB_ADVANCER || '').toLowerCase() !== 'off') {
+      const intervalMs = Number(process.env.BACKGROUND_JOB_ADVANCER_INTERVAL_MS) || 6000;
+      backgroundJobAdvancer.start(intervalMs);
+      console.log(`[BackgroundJobAdvancer] started (every ${Math.max(2000, intervalMs)}ms)`);
+    }
+    // Low-priority preview rendition warm-up shortly after boot, then every 3 hours.
+    setTimeout(() => {
+      warmPublicCatalogRenditions().catch(() => {});
+    }, 45_000).unref?.();
+    setInterval(() => {
+      warmPublicCatalogRenditions().catch(() => {});
+    }, 3 * 60 * 60 * 1000).unref?.();
+  }
 }
 
 export interface ReconcileGenerationsResult {

@@ -72,10 +72,19 @@ export function getNetworkPlaybackProfile(envOverride?: {
     (deviceMemory !== undefined && deviceMemory <= 2) ||
     (hardwareConcurrency !== undefined && hardwareConcurrency <= 4);
 
+  // iPhone Safari (and some WebViews) do not implement the Network Information API at all.
+  // Without any real signal we must NOT assume a fast 4g link: stay on the safe 'standard' tier.
+  const hasNetworkSignal = Boolean(
+    envOverride?.effectiveType ||
+      conn?.effectiveType ||
+      typeof envOverride?.downlink === 'number' ||
+      typeof conn?.downlink === 'number'
+  );
+
   let tier: NetworkTier = 'standard';
   if (saveData || isSlowNetwork || isLowEndDevice) {
     tier = 'conserve';
-  } else if (effectiveType === '4g' && (downlinkMbps === null || downlinkMbps >= 5) && !isLowEndDevice) {
+  } else if (hasNetworkSignal && effectiveType === '4g' && (downlinkMbps === null || downlinkMbps >= 5) && !isLowEndDevice) {
     tier = 'high';
   }
 

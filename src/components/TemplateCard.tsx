@@ -12,9 +12,11 @@ import {
   mediaPlaybackCoordinator,
   reportHtmlVideoError,
   reportMediaPlaybackIssue,
+  resolveAdaptiveVideoSources,
   selectMediaRendition,
   subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
+import { previewLoadScheduler } from '../services/media/previewLoadScheduler';
 
 interface TemplateCardProps {
   template: Template;
@@ -85,16 +87,27 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
   const [hdVideoSrc, setHdVideoSrc] = React.useState<string | null>(null);
   const [capturedFramePoster, setCapturedFramePoster] = React.useState<string>('');
   const [shouldPlayActive, setShouldPlayActive] = React.useState(false);
+  const [loadGranted, setLoadGranted] = React.useState(false);
+  const [previewFellBackToOriginal, setPreviewFellBackToOriginal] = React.useState(false);
+
+  // Cards play a small, fast 480p preview rendition of public catalog videos (full original is
+  // only the fallback if that rendition is unavailable). Explicit preview480Url always wins.
+  const derivedPreview480 = React.useMemo(() => {
+    const resolved = resolveAdaptiveVideoSources({ sourceUrl: rawVideoCandidate });
+    return resolved.isPublicStreamingEligible ? resolved.stream480Url : '';
+  }, [rawVideoCandidate]);
+  const lightVideoCandidate =
+    derivedPreview480 && !previewFellBackToOriginal ? derivedPreview480 : rawVideoCandidate;
 
   const [networkProfile, setNetworkProfile] = React.useState(() => getNetworkPlaybackProfile());
   useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
 
   const rendition = selectMediaRendition({
-    previewUrl: rawVideoCandidate,
+    previewUrl: lightVideoCandidate,
     hdUrl: hdVideoSrc || hdTargetMedia,
     network: networkProfile
   });
-  const selectedVideoUrl = rendition.selectedUrl || rawVideoCandidate;
+  const selectedVideoUrl = rendition.selectedUrl || lightVideoCandidate;
 
   const [cachedPosterSrc, setCachedPosterSrc] = React.useState<string>('');
   const [cachedPreviewVideoSrc, setCachedPreviewVideoSrc] = React.useState<string>('');
@@ -152,9 +165,9 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         .catch(() => {});
     }
 
-    if (rawVideoCandidate) {
+    if (lightVideoCandidate) {
       mediaCacheStorage
-        .get(rawVideoCandidate)
+        .get(lightVideoCandidate)
         .then((cached) => {
           if (!cancelled && cached?.objectUrl) {
             setCachedPreviewVideoSrc(cached.objectUrl);
@@ -166,7 +179,20 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
     return () => {
       cancelled = true;
     };
-  }, [resolvedPoster, rawVideoCandidate]);
+  }, [resolvedPoster, lightVideoCandidate]);
+
+  // Staggered loading: at most a few previews start downloading at once (all still autoplay).
+  useEffect(() => {
+    if (!hasPlayableVideo || !isNearViewport) {
+      setLoadGranted(false);
+      return;
+    }
+    if (resolvedVideoSrc.startsWith('blob:')) {
+      setLoadGranted(true); // already cached locally: zero network, no slot needed
+      return;
+    }
+    return previewLoadScheduler.request(`template_card_${template.id}`, () => setLoadGranted(true));
+  }, [hasPlayableVideo, isNearViewport, resolvedVideoSrc, template.id]);
 
   // Reset frame-ready flag cleanly if adaptive rendition source changes
   useEffect(() => {
@@ -373,7 +399,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
         )}
 
         {/* Viewport-Aware Video Layer: Autoplays muted/inline/loop for every visible card; stays opacity-0 until first frame is ready so never flashes black */}
-        {hasPlayableVideo && isNearViewport && (
+        {hasPlayableVideo && isNearViewport && loadGranted && (
           <video
             ref={videoRef}
             src={resolvedVideoSrc}
@@ -385,6 +411,7 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
             preload={networkProfile.maxPreload}
             draggable={false}
             onLoadedData={(e) => {
+              previewLoadScheduler.release(`template_card_${template.id}`);
               setIsMediaLoaded(true);
               setIsVideoFrameReady(true);
               if (waitingTimerRef.current) {
@@ -437,6 +464,12 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
             }}
             onError={(e) => {
               if (e.currentTarget.error?.code === 1) return;
+              previewLoadScheduler.release(`template_card_${template.id}`);
+              if (derivedPreview480 && !previewFellBackToOriginal && resolvedVideoSrc === derivedPreview480) {
+                // 480p rendition not ready/unavailable: silently fall back to the original preview file
+                setPreviewFellBackToOriginal(true);
+                return;
+              }
               setHasVideoError(true);
               setIsVideoFrameReady(false);
               setIsMediaLoaded(true);

@@ -1591,6 +1591,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           localStorage.setItem('ai_prime_notify_ready', '1');
         } catch {}
+        // Also register for Web Push so alerts arrive when the app is closed (silent if unavailable).
+        try {
+          const sessionToken = getStoredSessionToken();
+          if (sessionToken) {
+            import('../services/notifications/pushClient')
+              .then((m) => m.enablePushNotifications(sessionToken))
+              .catch(() => {});
+          }
+        } catch {}
       }
       return granted;
     } catch {
@@ -1664,17 +1673,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'Notification' in window &&
             Notification.permission === 'granted'
           ) {
+            const notifyTitle =
+              g.status === 'completed' ? 'AI Prime Studio · Creation Ready!' : 'AI Prime Studio · Generation Update';
+            const notifyOptions = {
+              body:
+                g.status === 'completed'
+                  ? `${g.templateTitle} is ready in My Creations.`
+                  : `${g.templateTitle} could not finish. Any used credits were handled automatically.`,
+              tag: g.id,
+              icon: '/icons/icon-192.png'
+            };
             try {
-              new Notification(
-                g.status === 'completed' ? 'AI Prime Studio · Creation Ready!' : 'AI Prime Studio · Generation Update',
-                {
-                  body:
-                    g.status === 'completed'
-                      ? `${g.templateTitle} is ready in My Creations.`
-                      : `${g.templateTitle} could not finish. Any used credits were handled automatically.`,
-                  tag: g.id
-                }
-              );
+              // Android Chrome / PWAs only allow notifications through the service worker.
+              if ('serviceWorker' in navigator && navigator.serviceWorker.ready) {
+                navigator.serviceWorker.ready
+                  .then((reg) => reg.showNotification(notifyTitle, notifyOptions))
+                  .catch(() => {
+                    try {
+                      new Notification(notifyTitle, notifyOptions);
+                    } catch {}
+                  });
+              } else {
+                new Notification(notifyTitle, notifyOptions);
+              }
             } catch {
               // Ignore restricted WebView Notification constructors
             }
