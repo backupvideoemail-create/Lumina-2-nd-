@@ -6,6 +6,7 @@ import { AvatarHomeScreen } from './AvatarHomeScreen';
 import { CreateAvatarScreen } from './CreateAvatarScreen';
 import { SpeakScriptScreen } from './SpeakScriptScreen';
 import { LipSyncScreen } from './LipSyncScreen';
+import { CustomLookAvatarScreen } from './CustomLookAvatarScreen';
 import { AvatarResultScreen } from './AvatarResultScreen';
 import previewHeroImage from '../../assets/images/avatar_studio_preview_1796656568819.jpg';
 
@@ -46,7 +47,8 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     updateAiAvatarProfile,
     deleteAiAvatarProfile,
     setAuthModalOpen,
-    setActiveTab
+    setActiveTab,
+    retryCustomLookVideoOnly
   } = useApp();
 
   const screen = avatarScreen;
@@ -214,14 +216,70 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     );
   }
 
+  if (screen === 'custom_look') {
+    return (
+      <CustomLookAvatarScreen
+        avatars={savedAvatars}
+        walletBalance={wallet?.balance ?? 0}
+        isVerifiedAdminUser={isVerifiedAdminUser}
+        isAuthenticated={isAuthenticated}
+        isGateOff={isGateOff}
+        isModeAReady={isModeAReady}
+        isModeBPresetReady={isModeBPresetReady}
+        isModeBMyVoiceReady={isModeBMyVoiceReady}
+        onRequireAuth={() => setAuthModalOpen(true)}
+        onBack={() => setScreen('home')}
+        onPreviewResult={(res) => {
+          setActiveResult(res);
+          setScreen('result');
+        }}
+      />
+    );
+  }
+
   if (screen === 'result' && activeResult) {
     return (
       <AvatarResultScreen
         result={activeResult}
         isVerifiedAdminUser={isVerifiedAdminUser}
-        onBack={() => setScreen(activeResult.mode === 'lip_sync' ? 'lip_sync' : 'speak_script')}
+        onBack={() =>
+          setScreen(
+            activeResult.mode === 'lip_sync'
+              ? 'lip_sync'
+              : activeResult.mode === 'custom_look'
+              ? 'custom_look'
+              : 'speak_script'
+          )
+        }
         onMinimize={minimizeAvatarResult}
         onOpenCreations={() => setActiveTab('creations')}
+        onRetryVideo={
+          activeResult.mode === 'custom_look' && activeResult.generationId
+            ? async (genId) => {
+                const retryRes = await retryCustomLookVideoOnly({ generationId: genId });
+                if (retryRes.ok && retryRes.generation) {
+                  setActiveResult({
+                    ...activeResult,
+                    id: retryRes.generation.id,
+                    generationId: retryRes.generation.id,
+                    status: retryRes.generation.status,
+                    providerStatus: retryRes.generation.providerStatus,
+                    stage: retryRes.stage || 'creating_video',
+                    creditCost: retryRes.generation.creditCost,
+                    chargeStatus: retryRes.generation.chargeStatus,
+                    errorMessage: undefined,
+                    refundStatus: 'none',
+                    resultVideoUrl: undefined,
+                    headSwapFileId: retryRes.generation.headSwapFileId || activeResult.headSwapFileId,
+                    headSwapPreviewUrl: retryRes.generation.headSwapPreviewUrl || activeResult.headSwapPreviewUrl,
+                    videoRetryEligible: retryRes.generation.videoRetryEligible ?? true,
+                    createdAt: retryRes.generation.createdAt
+                  });
+                }
+                return { ok: retryRes.ok, error: retryRes.error };
+              }
+            : undefined
+        }
       />
     );
   }
@@ -266,6 +324,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       }}
       onSelectLipSync={() => setScreen('lip_sync')}
       onSelectSpeakScript={() => setScreen('speak_script')}
+      onSelectCustomLook={() => setScreen('custom_look')}
     />
   );
 };

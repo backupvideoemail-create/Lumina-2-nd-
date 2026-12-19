@@ -49,8 +49,12 @@ import type {
   AccountDeletionRecord,
   AccountDeletionCascadeResult,
   AccountDeletionStatus,
-  AiAvatarConsentStatus
+  AiAvatarConsentStatus,
+  AvatarHeadSwapGateConfig,
+  AvatarLookMetadata,
+  AvatarLookCategory
 } from '../../types/index.ts';
+import { AVATAR_LOOK_CATEGORIES } from '../../types/index.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -625,6 +629,26 @@ export function normalizeTemplateForFirestore(tpl: Template): Template {
       });
   }
 
+  if (cleanTop.avatarLook && typeof cleanTop.avatarLook === 'object' && !Array.isArray(cleanTop.avatarLook)) {
+    const rawLook = cleanTop.avatarLook as Record<string, any>;
+    const validCat = AVATAR_LOOK_CATEGORIES.includes(rawLook.category as AvatarLookCategory)
+      ? (rawLook.category as AvatarLookCategory)
+      : AVATAR_LOOK_CATEGORIES[0];
+    const cleanLook: AvatarLookMetadata = {
+      enabled: Boolean(rawLook.enabled),
+      category: validCat,
+      pose: rawLook.pose === 'sitting' ? 'sitting' : 'standing',
+      singlePersonVerified: rawLook.singlePersonVerified === true
+    };
+    if (typeof rawLook.outfitSummary === 'string' && rawLook.outfitSummary.trim()) {
+      cleanLook.outfitSummary = rawLook.outfitSummary.trim().slice(0, 120);
+    }
+    if (typeof rawLook.framingNote === 'string' && rawLook.framingNote.trim()) {
+      cleanLook.framingNote = rawLook.framingNote.trim().slice(0, 160);
+    }
+    cleanTop.avatarLook = cleanLook;
+  }
+
   const normalizedRecipe = normalizeTemplateRecipeForFirestore(rawRecipe, cleanTop as Template);
   if (normalizedRecipe) {
     cleanTop.recipe = normalizedRecipe;
@@ -1126,6 +1150,19 @@ export interface ProductionDatabaseSchema {
   fxCache?: { rate: number; source: string; fetchedAt: string; expiresAt: string } | null;
   ownerOmniTests?: OwnerOmniTestRecord[];
   generationGate?: CustomerGenerationGateConfig;
+  avatarHeadSwapGate?: AvatarHeadSwapGateConfig;
+  avatarHeadSwapDailyQuotas?: Record<string, { userId: string; dateKey: string; count: number; totalOwnerCostUsd: number; updatedAt: string }>;
+  avatarHeadSwapUsageLogs?: Array<{
+    id: string;
+    userId: string;
+    isAdminFree: boolean;
+    generationId: string;
+    lookTemplateId: string;
+    status: 'submitted' | 'completed' | 'failed';
+    ownerCostUsd: number;
+    customerCredits: number;
+    createdAt: string;
+  }>;
   customFaceSwapCategories?: string[];
   faceSwapCategoryOrder?: string[];
   customerFeedback?: CustomerFeedback[];
@@ -1708,7 +1745,15 @@ export class ProductionDatabase {
           customerGenerationPaused: false,
           reason: 'Customer generation is active.',
           updatedAt: new Date().toISOString()
-        }
+        },
+        avatarHeadSwapGate: {
+          headSwapEnabled: true,
+          reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
+          dailyLimitPerUser: 3,
+          updatedAt: new Date().toISOString()
+        },
+        avatarHeadSwapDailyQuotas: {},
+        avatarHeadSwapUsageLogs: []
       };
       this.readyPromise = Promise.resolve();
       return;
@@ -2374,7 +2419,15 @@ export class ProductionDatabase {
         customerGenerationPaused: false,
         reason: 'Customer generation is active.',
         updatedAt: new Date().toISOString()
-      }
+      },
+      avatarHeadSwapGate: {
+        headSwapEnabled: true,
+        reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
+        dailyLimitPerUser: 3,
+        updatedAt: new Date().toISOString()
+      },
+      avatarHeadSwapDailyQuotas: {},
+      avatarHeadSwapUsageLogs: []
     };
   }
 
@@ -7727,6 +7780,309 @@ export class ProductionDatabase {
     this.db.generationGate = updated;
     this.save();
     return updated;
+  }
+
+  /* =========================================================================
+     TWO-PHOTO HEAD SWAP AVATAR GATE, DAILY QUOTA (3/DAY) & OWNER COST LOG
+  ========================================================================= */
+  public getHeadSwapGate(): AvatarHeadSwapGateConfig {
+    return (
+      this.db.avatarHeadSwapGate || {
+        headSwapEnabled: true,
+        reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
+        dailyLimitPerUser: 3,
+        updatedAt: new Date().toISOString()
+      }
+    );
+  }
+
+  public async getHeadSwapGateAuthoritative(): Promise<AvatarHeadSwapGateConfig> {
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const docSnap = await fsDb.collection('config').doc('avatar_head_swap_gate').get();
+        if (docSnap.exists && docSnap.data()) {
+          const data = docSnap.data() as Partial<AvatarHeadSwapGateConfig>;
+          const normalized: AvatarHeadSwapGateConfig = {
+            headSwapEnabled: data.headSwapEnabled !== undefined ? Boolean(data.headSwapEnabled) : true,
+            reason:
+              data.reason ||
+              (data.headSwapEnabled === false
+                ? 'Custom Look Head Swap is temporarily paused by Admin.'
+                : 'Custom Look AI Avatar (Two-Photo Head Swap) is active.'),
+            dailyLimitPerUser:
+              typeof data.dailyLimitPerUser === 'number' && data.dailyLimitPerUser > 0
+                ? Math.min(20, Math.floor(data.dailyLimitPerUser))
+                : 3,
+            updatedAt: data.updatedAt || new Date().toISOString(),
+            updatedBy: data.updatedBy
+          };
+          this.db.avatarHeadSwapGate = normalized;
+          return normalized;
+        }
+      } catch (err: any) {
+        console.warn('[Database] getHeadSwapGateAuthoritative note:', err?.message || err);
+      }
+    }
+    return this.getHeadSwapGate();
+  }
+
+  public async setHeadSwapGate(params: {
+    headSwapEnabled: boolean;
+    reason?: string;
+    dailyLimitPerUser?: number;
+    updatedBy?: string;
+  }): Promise<AvatarHeadSwapGateConfig> {
+    const current = await this.getHeadSwapGateAuthoritative();
+    const limit =
+      typeof params.dailyLimitPerUser === 'number' && Number.isFinite(params.dailyLimitPerUser) && params.dailyLimitPerUser >= 1
+        ? Math.min(20, Math.floor(params.dailyLimitPerUser))
+        : current.dailyLimitPerUser || 3;
+    const updated: AvatarHeadSwapGateConfig = {
+      headSwapEnabled: Boolean(params.headSwapEnabled),
+      reason:
+        params.reason?.trim() ||
+        (params.headSwapEnabled
+          ? 'Custom Look AI Avatar (Two-Photo Head Swap) is active.'
+          : 'Custom Look Head Swap is temporarily paused by Admin to protect API budget.'),
+      dailyLimitPerUser: limit,
+      updatedAt: new Date().toISOString(),
+      updatedBy: params.updatedBy || 'authorized_admin'
+    };
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      await fsDb.collection('config').doc('avatar_head_swap_gate').set(JSON.parse(JSON.stringify(updated)), { merge: true });
+    } else if (process.env.NODE_ENV === 'production' && !isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to update Head Swap gate.');
+    }
+
+    this.db.avatarHeadSwapGate = updated;
+    this.save();
+    return updated;
+  }
+
+  public async getHeadSwapDailyUsageAuthoritative(
+    userId: string,
+    dateKey = getKolkataDateKey()
+  ): Promise<{ dateKey: string; used: number; limit: number; remaining: number }> {
+    const gate = await this.getHeadSwapGateAuthoritative();
+    const limit = gate.dailyLimitPerUser || 3;
+    const quotaKey = `headswap_${dateKey}__${userId}`;
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const snap = await fsDb.collection('daily_activity_metrics').doc(quotaKey).get();
+        if (snap.exists && snap.data()) {
+          const used = Math.max(0, Number(snap.data()?.count || 0));
+          return { dateKey, used, limit, remaining: Math.max(0, limit - used) };
+        }
+      } catch (err: any) {
+        console.warn('[Database] getHeadSwapDailyUsageAuthoritative note:', err?.message || err);
+      }
+    }
+    const localUsed = Math.max(0, Number(this.db.avatarHeadSwapDailyQuotas?.[quotaKey]?.count || 0));
+    return { dateKey, used: localUsed, limit, remaining: Math.max(0, limit - localUsed) };
+  }
+
+  public async consumeHeadSwapDailyQuotaAuthoritative(params: {
+    userId: string;
+    isAdmin: boolean;
+    dateKey?: string;
+    dailyLimit?: number;
+    ownerCostUsd?: number;
+  }): Promise<{
+    allowed: boolean;
+    used: number;
+    limit: number;
+    remaining: number;
+    dateKey: string;
+  }> {
+    const dateKey = params.dateKey || getKolkataDateKey();
+    const gate = await this.getHeadSwapGateAuthoritative();
+    const limit = params.dailyLimit ?? gate.dailyLimitPerUser ?? 3;
+    const quotaKey = `headswap_${dateKey}__${params.userId}`;
+    const ownerCostUsd = typeof params.ownerCostUsd === 'number' && params.ownerCostUsd >= 0 ? params.ownerCostUsd : 0.025;
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const docRef = fsDb.collection('daily_activity_metrics').doc(quotaKey);
+      const txRes = await fsDb.runTransaction(async (tx: any) => {
+        const snap = await tx.get(docRef);
+        const existing = snap.exists && snap.data() ? snap.data() : {};
+        const prevCount = Math.max(0, Number(existing.count || 0));
+        const prevCost = Math.max(0, Number(existing.totalOwnerCostUsd || 0));
+        if (!params.isAdmin && prevCount >= limit) {
+          return { allowed: false, used: prevCount, limit, remaining: 0, dateKey };
+        }
+        const nextCount = prevCount + 1;
+        const nextCost = Number((prevCost + ownerCostUsd).toFixed(4));
+        const payload = {
+          kind: 'headswap_daily_quota',
+          userId: params.userId,
+          dateKey,
+          count: nextCount,
+          totalOwnerCostUsd: nextCost,
+          updatedAt: new Date().toISOString()
+        };
+        tx.set(docRef, payload, { merge: true });
+        return {
+          allowed: true,
+          used: nextCount,
+          limit,
+          remaining: Math.max(0, limit - nextCount),
+          dateKey,
+          payload
+        };
+      });
+      if (!this.db.avatarHeadSwapDailyQuotas) this.db.avatarHeadSwapDailyQuotas = {};
+      if (txRes.allowed && (txRes as any).payload) {
+        this.db.avatarHeadSwapDailyQuotas[quotaKey] = (txRes as any).payload;
+        this.save();
+      }
+      return {
+        allowed: txRes.allowed,
+        used: txRes.used,
+        limit: txRes.limit,
+        remaining: txRes.remaining,
+        dateKey
+      };
+    }
+
+    if (process.env.NODE_ENV === 'production' && !isIsolatedTestEnv) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to verify Head Swap daily quota.');
+    }
+    if (!this.db.avatarHeadSwapDailyQuotas) this.db.avatarHeadSwapDailyQuotas = {};
+    const cur = this.db.avatarHeadSwapDailyQuotas[quotaKey] || {
+      userId: params.userId,
+      dateKey,
+      count: 0,
+      totalOwnerCostUsd: 0,
+      updatedAt: new Date().toISOString()
+    };
+    if (!params.isAdmin && cur.count >= limit) {
+      return { allowed: false, used: cur.count, limit, remaining: 0, dateKey };
+    }
+    const nextCount = cur.count + 1;
+    this.db.avatarHeadSwapDailyQuotas[quotaKey] = {
+      ...cur,
+      count: nextCount,
+      totalOwnerCostUsd: Number((cur.totalOwnerCostUsd + ownerCostUsd).toFixed(4)),
+      updatedAt: new Date().toISOString()
+    };
+    this.save();
+    return {
+      allowed: true,
+      used: nextCount,
+      limit,
+      remaining: Math.max(0, limit - nextCount),
+      dateKey
+    };
+  }
+
+  public async releaseHeadSwapDailyQuotaAuthoritative(
+    userId: string,
+    dateKey = getKolkataDateKey(),
+    ownerCostUsd = 0.025
+  ): Promise<void> {
+    const quotaKey = `headswap_${dateKey}__${userId}`;
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const docRef = fsDb.collection('daily_activity_metrics').doc(quotaKey);
+        await fsDb.runTransaction(async (tx: any) => {
+          const snap = await tx.get(docRef);
+          if (!snap.exists || !snap.data()) return;
+          const prevCount = Math.max(0, Number(snap.data()?.count || 0));
+          const prevCost = Math.max(0, Number(snap.data()?.totalOwnerCostUsd || 0));
+          if (prevCount <= 0) return;
+          tx.set(
+            docRef,
+            {
+              count: prevCount - 1,
+              totalOwnerCostUsd: Math.max(0, Number((prevCost - ownerCostUsd).toFixed(4))),
+              updatedAt: new Date().toISOString()
+            },
+            { merge: true }
+          );
+        });
+      } catch (err: any) {
+        console.warn('[Database] releaseHeadSwapDailyQuotaAuthoritative note:', err?.message || err);
+      }
+    }
+    if (this.db.avatarHeadSwapDailyQuotas?.[quotaKey]) {
+      const q = this.db.avatarHeadSwapDailyQuotas[quotaKey];
+      q.count = Math.max(0, q.count - 1);
+      q.totalOwnerCostUsd = Math.max(0, Number((q.totalOwnerCostUsd - ownerCostUsd).toFixed(4)));
+      q.updatedAt = new Date().toISOString();
+      this.save();
+    }
+  }
+
+  public async recordHeadSwapUsageLog(entry: {
+    userId: string;
+    isAdminFree: boolean;
+    generationId: string;
+    lookTemplateId: string;
+    status: 'submitted' | 'completed' | 'failed';
+    ownerCostUsd: number;
+    customerCredits: number;
+  }): Promise<void> {
+    const logItem = {
+      id: `hs_usage_${entry.generationId}`,
+      ...entry,
+      createdAt: new Date().toISOString()
+    };
+    if (!this.db.avatarHeadSwapUsageLogs) this.db.avatarHeadSwapUsageLogs = [];
+    const existingIdx = this.db.avatarHeadSwapUsageLogs.findIndex((x) => x.id === logItem.id);
+    if (existingIdx >= 0) {
+      this.db.avatarHeadSwapUsageLogs[existingIdx] = logItem;
+    } else {
+      this.db.avatarHeadSwapUsageLogs.unshift(logItem);
+      this.db.avatarHeadSwapUsageLogs = this.db.avatarHeadSwapUsageLogs.slice(0, 200);
+    }
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        await fsDb.collection('admin_logs').doc(logItem.id).set(JSON.parse(JSON.stringify(logItem)), { merge: true });
+      } catch (err: any) {
+        console.warn('[Database] recordHeadSwapUsageLog note:', err?.message || err);
+      }
+    }
+    this.save();
+  }
+
+  public getHeadSwapUsageSummary(): {
+    totalRuns: number;
+    adminRuns: number;
+    customerFreeRuns: number;
+    estimatedOwnerCostUsd: number;
+    recentRuns: Array<{
+      id: string;
+      userId: string;
+      isAdminFree: boolean;
+      generationId: string;
+      lookTemplateId: string;
+      status: string;
+      ownerCostUsd: number;
+      customerCredits: number;
+      createdAt: string;
+    }>;
+  } {
+    const logs = this.db.avatarHeadSwapUsageLogs || [];
+    const completedOrSubmitted = logs.filter((l) => l.status !== 'failed');
+    const adminRuns = completedOrSubmitted.filter((l) => l.isAdminFree).length;
+    const customerFreeRuns = completedOrSubmitted.filter((l) => !l.isAdminFree).length;
+    const estimatedOwnerCostUsd = Number(
+      completedOrSubmitted.reduce((sum, l) => sum + (Number(l.ownerCostUsd) || 0), 0).toFixed(4)
+    );
+    return {
+      totalRuns: completedOrSubmitted.length,
+      adminRuns,
+      customerFreeRuns,
+      estimatedOwnerCostUsd,
+      recentRuns: logs.slice(0, 25)
+    };
   }
 
   /* =========================================================================

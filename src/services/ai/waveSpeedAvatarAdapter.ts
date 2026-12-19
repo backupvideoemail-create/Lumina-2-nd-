@@ -42,9 +42,12 @@ import {
 
 export const INFINITETALK_FAST_MODEL_ID = 'wavespeed-ai/infinitetalk-fast';
 export const OMNIVOICE_VOICE_CLONE_MODEL_ID = 'wavespeed-ai/omnivoice/voice-clone';
+export const HEAD_SWAP_MODEL_ID = 'wavespeed-ai/image-head-swap';
+export const HEAD_SWAP_PUBLISHED_USD_PER_RUN = 0.025;
 export type WaveSpeedAvatarModelId =
   | typeof INFINITETALK_FAST_MODEL_ID
-  | typeof OMNIVOICE_VOICE_CLONE_MODEL_ID;
+  | typeof OMNIVOICE_VOICE_CLONE_MODEL_ID
+  | typeof HEAD_SWAP_MODEL_ID;
 
 /**
  * Official pricing route per https://wavespeed.ai/docs/pricing-api and /docs/how-pricing-works:
@@ -97,6 +100,15 @@ export interface OmniVoiceInput {
   referenceAudioUrl: string;
   referenceText?: string;
   speed?: number;
+}
+
+export interface HeadSwapInput {
+  /** Selected look template image URL (outfit, body, pose, background come strictly from this template). */
+  templateImageUrl: string;
+  /** Customer clear face portrait URL (identity source). */
+  faceImageUrl: string;
+  /** Documented image output format supported by wavespeed-ai/image-head-swap. */
+  outputFormat?: 'jpeg' | 'png' | 'webp';
 }
 
 export type BuildResult =
@@ -152,6 +164,32 @@ export function buildOmniVoiceRequest(input: OmniVoiceInput): BuildResult {
     body.speed = input.speed;
   }
   return { ok: true, body };
+}
+
+/**
+ * Documented wavespeed-ai/image-head-swap input schema:
+ *   { image, face_image, output_format }
+ * No body_image parameter exists in this model schema; never attach body_image.
+ */
+export function buildHeadSwapRequest(input: HeadSwapInput): BuildResult {
+  if (!isSafeHttpsUrl(input?.templateImageUrl)) {
+    return invalid('image', 'templateImageUrl (image) must be an https URL.');
+  }
+  if (!isSafeHttpsUrl(input?.faceImageUrl)) {
+    return invalid('face_image', 'faceImageUrl (face_image) must be an https URL.');
+  }
+  const outputFormat = input.outputFormat || 'jpeg';
+  if (outputFormat !== 'jpeg' && outputFormat !== 'png' && outputFormat !== 'webp') {
+    return invalid('output_format', 'output_format must be jpeg, png, or webp.');
+  }
+  return {
+    ok: true,
+    body: {
+      image: input.templateImageUrl,
+      face_image: input.faceImageUrl,
+      output_format: outputFormat
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -626,10 +664,18 @@ export async function waitForPrediction(
 // Quote support (documentation + request/response shape ONLY; no price is computed here)
 // ---------------------------------------------------------------------------
 
+export function submitHeadSwap(
+  input: HeadSwapInput,
+  deps: WaveSpeedDeps = {}
+): Promise<WaveSpeedSubmitResult> {
+  return submitPrediction(HEAD_SWAP_MODEL_ID, buildHeadSwapRequest(input), deps);
+}
+
 /** Exact model input fields the official pricing endpoint needs for a live quote of each Avatar model. */
 export const QUOTE_INPUT_FIELDS = {
   [INFINITETALK_FAST_MODEL_ID]: ['image', 'audio'],
-  [OMNIVOICE_VOICE_CLONE_MODEL_ID]: ['text', 'audio']
+  [OMNIVOICE_VOICE_CLONE_MODEL_ID]: ['text', 'audio'],
+  [HEAD_SWAP_MODEL_ID]: ['image', 'face_image']
 } as const;
 
 export function buildQuoteRequest(model: WaveSpeedAvatarModelId, input: Record<string, unknown>) {

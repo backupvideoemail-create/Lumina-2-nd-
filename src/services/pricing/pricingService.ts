@@ -74,7 +74,10 @@ export type QuoteVerificationMode =
   | 'live_pricing_api'
   | 'local_fixed';
 
-export type RequiredAssetRoleSpec = 'TEMPLATE_AFTER_REFERENCE' | 'TEMPLATE_DRIVING_VIDEO';
+export type RequiredAssetRoleSpec =
+  | 'TEMPLATE_AFTER_REFERENCE'
+  | 'TEMPLATE_DRIVING_VIDEO'
+  | 'CUSTOMER_SOURCE_PHOTO';
 
 export interface WorkflowCapabilitySpec {
   workflow: string;
@@ -117,7 +120,8 @@ export interface ModelRegistryEntry {
     | 'PHOTO_EDIT'
     | 'PHOTO_GENERATION'
     | 'AVATAR_LIP_SYNC'
-    | 'AVATAR_SPEAK_SCRIPT';
+    | 'AVATAR_SPEAK_SCRIPT'
+    | 'AVATAR_CUSTOM_LOOK';
   templateTypes: Array<'photo' | 'video'>;
   supportedWorkflows: WorkflowCapabilitySpec[];
   allowCustomStyleWorkflows?: boolean;
@@ -854,8 +858,76 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     quoteVerificationMode: 'per_image_published',
     isEvaluationOnly: false,
     isModeBNotReady: false
+  },
+  'wavespeed-ai/image-head-swap': {
+    modelId: 'wavespeed-ai/image-head-swap',
+    modelLabel: 'WaveSpeed Image Head Swap (Custom Avatar Look)',
+    engine: 'AI_GENERATION',
+    provider: 'wavespeed',
+    providerLabel: 'WaveSpeed AI',
+    adapterId: 'waveSpeedAvatarAdapter',
+    adapterLabel: 'WaveSpeed Head Swap Adapter',
+    workflow: 'AVATAR_CUSTOM_LOOK',
+    templateTypes: ['photo'],
+    supportedWorkflows: [
+      {
+        workflow: 'AVATAR_CUSTOM_LOOK',
+        workflowLabel: 'Two-Photo Custom Look Avatar (Head Swap Stage 1)',
+        templateTypes: ['photo'],
+        generationSupported: true,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'none',
+        requiredAssetRoles: ['CUSTOMER_SOURCE_PHOTO', 'TEMPLATE_AFTER_REFERENCE'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: ['CUSTOMER_SOURCE_PHOTO', 'TEMPLATE_AFTER_REFERENCE']
+      }
+    ],
+    allowCustomStyleWorkflows: false,
+    billingUnit: 'per_image',
+    publishedPerImageUsd: 0.025,
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.025, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.025, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.025, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    billsSourceVideo: false,
+    endpointVerificationStatus: 'VERIFIED',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_image_published',
+    isEvaluationOnly: false,
+    isModeBNotReady: false
   }
 };
+
+export const HEAD_SWAP_LAUNCH_PRICING_CONFIG = {
+  modelId: 'wavespeed-ai/image-head-swap',
+  publishedOwnerCostUsdPerRun: 0.025,
+  launchCustomerChargeEnabled: false,
+  launchCustomerCredits: 0,
+  dormantFutureCustomerCredits: 4,
+  dailyFreeCustomerLimit: 3
+} as const;
+
+export function resolveHeadSwapLaunchCharge(options?: {
+  isAdminFree?: boolean;
+  chargeCustomerEnabled?: boolean;
+}) {
+  if (options?.isAdminFree) {
+    return {
+      customerCredits: 0,
+      ownerEstimatedCostUsd: HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun,
+      isLaunchFree: true
+    };
+  }
+  const chargeEnabled =
+    options?.chargeCustomerEnabled ?? HEAD_SWAP_LAUNCH_PRICING_CONFIG.launchCustomerChargeEnabled;
+  return {
+    customerCredits: chargeEnabled ? HEAD_SWAP_LAUNCH_PRICING_CONFIG.dormantFutureCustomerCredits : 0,
+    ownerEstimatedCostUsd: HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun,
+    isLaunchFree: !chargeEnabled
+  };
+}
 
 /**
  * Cascading FaceSwap / Character Video Provider -> Adapter -> Model -> Workflow Compatibility Matrix,

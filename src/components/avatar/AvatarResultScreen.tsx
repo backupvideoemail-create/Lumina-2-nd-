@@ -32,9 +32,18 @@ interface AvatarResultScreenProps {
   onBack: () => void;
   onMinimize?: () => void;
   onOpenCreations?: () => void;
+  onRetryVideo?: (generationId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const STAGE_STEPS: Array<{ id: AiAvatarJobStage; label: string }> = [
+  { id: 'preparing_audio', label: 'Preparing Audio' },
+  { id: 'creating_video', label: 'Creating Video' },
+  { id: 'saving_result', label: 'Saving Result' },
+  { id: 'completed', label: 'Completed' }
+];
+
+const CUSTOM_LOOK_STAGE_STEPS: Array<{ id: AiAvatarJobStage; label: string }> = [
+  { id: 'creating_look', label: 'Creating Look' },
   { id: 'preparing_audio', label: 'Preparing Audio' },
   { id: 'creating_video', label: 'Creating Video' },
   { id: 'saving_result', label: 'Saving Result' },
@@ -46,7 +55,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   isVerifiedAdminUser = false,
   onBack,
   onMinimize,
-  onOpenCreations
+  onOpenCreations,
+  onRetryVideo
 }) => {
   const {
     pollAiAvatarJob,
@@ -71,6 +81,14 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
   const [pollError, setPollError] = useState<string | null>(null);
   const [isManualPolling, setIsManualPolling] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [headSwapFileId, setHeadSwapFileId] = useState<string | undefined>(result.headSwapFileId);
+  const [headSwapPreviewUrl, setHeadSwapPreviewUrl] = useState<string | undefined>(result.headSwapPreviewUrl);
+  const [videoRetryEligible, setVideoRetryEligible] = useState<boolean>(Boolean(result.videoRetryEligible));
+  const [isRetryingVideo, setIsRetryingVideo] = useState<boolean>(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+
+  const isCustomLook = result.mode === 'custom_look';
+  const activeSteps = isCustomLook ? CUSTOM_LOOK_STAGE_STEPS : STAGE_STEPS;
 
   const pollGuardRef = useRef<AvatarPollGuardState>(createAvatarPollGuardState());
   const isMountedRef = useRef(true);
@@ -105,6 +123,10 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
     setChargeStatus(result.chargeStatus);
     setProviderCostUsd(result.providerCostUsd);
     setUsdToInrRate(result.usdToInrRate);
+    setHeadSwapFileId(result.headSwapFileId);
+    setHeadSwapPreviewUrl(result.headSwapPreviewUrl);
+    setVideoRetryEligible(Boolean(result.videoRetryEligible));
+    setRetryError(null);
     setPollError(null);
     setIsManualPolling(false);
   }, [result]);
@@ -169,6 +191,9 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           if (typeof gen.pricingSnapshot?.usdToInrRate === 'number' && Number.isFinite(gen.pricingSnapshot.usdToInrRate)) {
             setUsdToInrRate(gen.pricingSnapshot.usdToInrRate);
           }
+          if (gen.headSwapFileId) setHeadSwapFileId(gen.headSwapFileId);
+          if (gen.headSwapPreviewUrl) setHeadSwapPreviewUrl(gen.headSwapPreviewUrl);
+          if (typeof gen.videoRetryEligible === 'boolean') setVideoRetryEligible(gen.videoRetryEligible);
 
           if (gen.status === 'completed' || gen.status === 'failed' || gen.status === 'submission_unknown') {
             await Promise.allSettled([refreshGenerations(), refreshUserData()]);
@@ -329,6 +354,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
               <h1 className="text-lg sm:text-xl font-extrabold font-display text-white truncate">
                 {result.isDemoPreview
                   ? 'Avatar Result Preview'
+                  : result.mode === 'custom_look'
+                  ? 'Custom Look Avatar Result'
                   : result.mode === 'speak_script'
                   ? 'Avatar Speak Script Result'
                   : 'Avatar Lip-Sync Result'}
@@ -425,7 +452,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
             ) : (
               <>
                 <AuthorizedAvatarImage
-                  src={result.avatarPhotoUrl}
+                  src={isCustomLook && headSwapPreviewUrl ? headSwapPreviewUrl : result.avatarPhotoUrl}
                   alt={result.avatarName}
                   className={`w-full h-full object-cover ${
                     stage !== 'completed' || isSubmissionUnknown ? 'brightness-50 blur-[2px]' : ''
@@ -471,11 +498,14 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                     <RefreshCw className="w-7 h-7 text-[#f5d77f] animate-spin" />
                   </div>
                   <h2 className="text-lg font-extrabold text-white">
-                    {STAGE_STEPS.find((s) => s.id === stage)?.label}
+                    {activeSteps.find((s) => s.id === stage)?.label}
                   </h2>
                   <p className="text-xs text-stone-300">
+                    {stage === 'creating_look' && 'Applying your face to the selected Avatar Look template...'}
                     {stage === 'preparing_audio' &&
-                      (result.mode === 'speak_script'
+                      (isCustomLook
+                        ? 'Preparing your speech audio for natural lip-sync...'
+                        : result.mode === 'speak_script'
                         ? result.voiceMode === 'my_voice'
                           ? 'Generating speech in your saved voice with OmniVoice...'
                           : 'Synthesizing studio preset voice audio...'
@@ -483,6 +513,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                     {stage === 'creating_video' &&
                       (result.isDemoPreview
                         ? 'Rendering avatar facial motion (Demo preview)...'
+                        : isCustomLook
+                        ? 'Creating your talking AI Avatar video...'
                         : 'WaveSpeed InfiniteTalk Fast is rendering your talking video...')}
                     {stage === 'saving_result' && 'Saving verified video privately to your Creations library...'}
                   </p>
@@ -516,6 +548,32 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
                         : 'Refund verification in progress — check Wallet'}
                     </span>
                   </div>
+                  {isCustomLook &&
+                    videoRetryEligible &&
+                    headSwapFileId &&
+                    onRetryVideo &&
+                    result.generationId && (
+                      <div className="pt-1 space-y-1.5">
+                        <button
+                          type="button"
+                          disabled={isRetryingVideo}
+                          onClick={async () => {
+                            setIsRetryingVideo(true);
+                            setRetryError(null);
+                            const r = await onRetryVideo(result.generationId!);
+                            setIsRetryingVideo(false);
+                            if (!r.ok) {
+                              setRetryError(r.error || 'Could not retry video right now.');
+                            }
+                          }}
+                          className="w-full min-h-[48px] rounded-xl bg-gradient-to-b from-[#ffd95a] to-[#f0a800] px-4 text-xs font-extrabold text-[#1a1203] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`h-4 w-4 ${isRetryingVideo ? 'animate-spin' : ''}`} />
+                          <span>{isRetryingVideo ? 'Retrying Video…' : 'Retry Video Only (Same Avatar Look)'}</span>
+                        </button>
+                        {retryError && <p className="text-[11px] text-rose-300">{retryError}</p>}
+                      </div>
+                    )}
                 </div>
               </div>
             )}
@@ -556,9 +614,9 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           )}
 
           {/* Pipeline Progress Bar */}
-          <div className="p-4 border-t border-white/10 grid grid-cols-4 gap-2 text-center">
-            {STAGE_STEPS.map((step, index) => {
-              const currentIdx = STAGE_STEPS.findIndex((s) => s.id === stage);
+          <div className={`p-4 border-t border-white/10 grid gap-2 text-center ${isCustomLook ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-4'}`}>
+            {activeSteps.map((step, index) => {
+              const currentIdx = activeSteps.findIndex((s) => s.id === stage);
               const isDone =
                 !isSubmissionUnknown &&
                 (stage === 'completed' || (currentIdx >= 0 && index <= currentIdx));

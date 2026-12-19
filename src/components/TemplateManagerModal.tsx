@@ -57,7 +57,11 @@ import {
   TemplateCustomOptionCapability,
   MAX_CUSTOM_OPTIONS_PER_TEMPLATE,
   MAX_CUSTOM_OPTION_LABEL_LENGTH,
-  MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH
+  MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH,
+  AVATAR_LOOK_CATEGORIES,
+  AvatarLookCategory,
+  AvatarLookPose,
+  AvatarHeadSwapGateConfig
 } from '../types';
 import {
   getAllowedCustomOptionCapabilities,
@@ -476,12 +480,64 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   }, []);
 
+  const [headSwapGateState, setHeadSwapGateState] = useState<AvatarHeadSwapGateConfig | null>(null);
+  const [headSwapUsageSummary, setHeadSwapUsageSummary] = useState<{
+    totalRuns: number;
+    adminRuns: number;
+    customerFreeRuns: number;
+    estimatedOwnerCostUsd: number;
+  } | null>(null);
+  const [togglingHeadSwapGate, setTogglingHeadSwapGate] = useState(false);
+
+  const fetchHeadSwapGate = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/ai-avatar/head-swap-gate', {
+        headers: getAdminHeaders()
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.gate) setHeadSwapGateState(data.gate);
+      if (data?.usageSummary) setHeadSwapUsageSummary(data.usageSummary);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const handleToggleHeadSwapGate = async () => {
+    if (!headSwapGateState || togglingHeadSwapGate) return;
+    setTogglingHeadSwapGate(true);
+    try {
+      const nextEnabled = !headSwapGateState.headSwapEnabled;
+      const res = await fetch('/api/admin/ai-avatar/head-swap-gate', {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({
+          headSwapEnabled: nextEnabled,
+          dailyLimitPerUser: headSwapGateState.dailyLimitPerUser || 3,
+          reason: nextEnabled ? undefined : 'Temporarily paused by Admin for maintenance.'
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.gate) {
+        setHeadSwapGateState(data.gate);
+        showNotification(`Custom Look Head Swap ${data.gate.headSwapEnabled ? 'RESUMED' : 'PAUSED'}.`);
+      } else {
+        showNotification(data?.error || 'Could not update Head Swap switch.', 'error');
+      }
+    } catch {
+      showNotification('Network error updating Head Swap switch.', 'error');
+    } finally {
+      setTogglingHeadSwapGate(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       fetchAdminTemplates();
       refreshGenerationGate();
+      fetchHeadSwapGate();
     }
-  }, [isOpen, fetchAdminTemplates, refreshGenerationGate]);
+  }, [isOpen, fetchAdminTemplates, refreshGenerationGate, fetchHeadSwapGate]);
 
   const displayTemplates = adminTemplates.length > 0 ? adminTemplates : templates;
 
@@ -553,6 +609,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [tplCustomOptions, setTplCustomOptions] = useState<TemplateCustomOption[]>([]);
   const [customOptionDrafts, setCustomOptionDrafts] = useState<CustomOptionDraft[]>([]);
   const [customOptionsError, setCustomOptionsError] = useState<string | null>(null);
+  const [tplAvatarLookEnabled, setTplAvatarLookEnabled] = useState<boolean>(false);
+  const [tplAvatarLookCategory, setTplAvatarLookCategory] = useState<AvatarLookCategory>('Business / Professional');
+  const [tplAvatarLookPose, setTplAvatarLookPose] = useState<AvatarLookPose>('standing');
+  const [tplAvatarLookSingleVerified, setTplAvatarLookSingleVerified] = useState<boolean>(false);
   const [adapterAuditList, setAdapterAuditList] = useState<any[]>([]);
   const [isLoadingAdapters, setIsLoadingAdapters] = useState<boolean>(false);
 
@@ -1383,6 +1443,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplDetectedType(tpl.type);
     setTplInputType(tpl.inputType || (tpl.type === 'video' ? 'IMAGE_OR_VIDEO' : 'IMAGE_ONLY'));
     setTplOptionalPartner(Boolean((tpl as any).optionalPartner === true || (tpl.recipe as any)?.optionalPartner === true));
+    setTplAvatarLookEnabled(Boolean(!tpl.isCouple && tpl.avatarLook?.enabled));
+    setTplAvatarLookCategory(tpl.avatarLook?.category || 'Business / Professional');
+    setTplAvatarLookPose(tpl.avatarLook?.pose || 'standing');
+    setTplAvatarLookSingleVerified(Boolean(!tpl.isCouple && tpl.avatarLook?.singlePersonVerified));
     if (tpl.requiredInputs && tpl.requiredInputs.length > 0) {
       setTplRequiredInputs(tpl.requiredInputs);
     } else if (tpl.category === 'Couple') {
@@ -1723,6 +1787,26 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             isActive: tplIsActive,
             isCouple: isCoupleSelected,
             optionalPartner: effectiveOptionalPartner,
+            avatarLook: isCoupleSelected
+              ? {
+                  enabled: false,
+                  category: tplAvatarLookCategory,
+                  pose: tplAvatarLookPose,
+                  singlePersonVerified: false
+                }
+              : tplAvatarLookEnabled
+              ? {
+                  enabled: true,
+                  category: tplAvatarLookCategory,
+                  pose: tplAvatarLookPose,
+                  singlePersonVerified: tplAvatarLookSingleVerified
+                }
+              : {
+                  enabled: false,
+                  category: tplAvatarLookCategory,
+                  pose: tplAvatarLookPose,
+                  singlePersonVerified: false
+                },
             badge: tplBadge || undefined,
             tags,
             type: tplDetectedType,
@@ -1861,6 +1945,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             isActive: tplIsActive,
             isCouple: isCoupleSelected,
             optionalPartner: effectiveOptionalPartner,
+            ...(tplAvatarLookEnabled && !isCoupleSelected
+              ? {
+                  avatarLook: {
+                    enabled: true,
+                    category: tplAvatarLookCategory,
+                    pose: tplAvatarLookPose,
+                    singlePersonVerified: tplAvatarLookSingleVerified
+                  }
+                }
+              : {}),
             badge: tplBadge || undefined,
             tags,
             type: tplDetectedType,
@@ -4391,6 +4485,55 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </button>
                 </div>
 
+                {/* Custom Look AI Avatar Head Swap Emergency Switch & Cost Monitor */}
+                {headSwapGateState && (
+                  <div
+                    className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      headSwapGateState.headSwapEnabled
+                        ? 'bg-emerald-950/25 border-emerald-500/35 text-emerald-100'
+                        : 'bg-rose-950/35 border-rose-500/45 text-rose-100'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <ShieldCheck
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          headSwapGateState.headSwapEnabled ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      />
+                      <div className="space-y-0.5">
+                        <p className="font-bold">
+                          Custom Look Head Swap:{' '}
+                          <span className={headSwapGateState.headSwapEnabled ? 'text-emerald-300' : 'text-rose-300'}>
+                            {headSwapGateState.headSwapEnabled ? 'ACTIVE' : 'PAUSED (Emergency OFF)'}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-stone-300 tabular-nums">
+                          Launch Charge: FREE (0 Credits) · Limit: {headSwapGateState.dailyLimitPerUser}/user/day · Est. Owner Cost: $0.025/run
+                          {headSwapUsageSummary
+                            ? ` · Runs: ${headSwapUsageSummary.totalRuns} (${headSwapUsageSummary.customerFreeRuns} free / ${headSwapUsageSummary.adminRuns} admin, $${headSwapUsageSummary.estimatedOwnerCostUsd.toFixed(3)})`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={togglingHeadSwapGate}
+                      onClick={handleToggleHeadSwapGate}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 ${
+                        headSwapGateState.headSwapEnabled
+                          ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40'
+                          : 'bg-emerald-500 hover:bg-emerald-400 text-stone-950'
+                      }`}
+                    >
+                      {togglingHeadSwapGate
+                        ? 'Updating...'
+                        : headSwapGateState.headSwapEnabled
+                        ? 'Pause Head Swap'
+                        : 'Resume Head Swap'}
+                    </button>
+                  </div>
+                )}
+
                 {adminCatalogMeta && (adminCatalogMeta.databaseGuardBlocked || adminCatalogMeta.firestoreConnected === false || (adminCatalogMeta.quarantinedCount ?? 0) > 0) && (
                   <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-start gap-2.5">
                     <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -4477,6 +4620,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         setTplCustomOptions([]);
                         setCustomOptionDrafts([]);
                         setCustomOptionsError(null);
+                        setTplAvatarLookEnabled(false);
+                        setTplAvatarLookCategory('Business / Professional');
+                        setTplAvatarLookPose('standing');
+                        setTplAvatarLookSingleVerified(false);
                         setTplRoutingMode('auto');
                         setTplOperation('PHOTO_GENERATION');
                         setShowManualOverride(false);
@@ -6755,6 +6902,80 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       </div>
                     );
                   })()}
+
+                  {/* Avatar Look Tagging (Two-Photo Head Swap — Single-Person Only) */}
+                  <div className="p-3 rounded-xl bg-black/50 border border-purple-500/25 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold text-white block">
+                          Avatar Look (Two-Photo Head Swap)
+                        </span>
+                        <span className="text-[10px] text-stone-400 block">
+                          Enable to show this verified single-person template in Custom Look AI Avatar.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={tplCategory === 'Couple' || Boolean(editingTemplate?.isCouple)}
+                        onClick={() => {
+                          if (tplCategory === 'Couple' || editingTemplate?.isCouple) return;
+                          setTplAvatarLookEnabled((prev) => !prev);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                          tplAvatarLookEnabled && tplCategory !== 'Couple' && !editingTemplate?.isCouple
+                            ? 'bg-emerald-500 text-stone-950'
+                            : 'bg-white/10 text-stone-200 border border-white/15'
+                        }`}
+                      >
+                        {tplAvatarLookEnabled && tplCategory !== 'Couple' && !editingTemplate?.isCouple ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+
+                    {(tplCategory === 'Couple' || Boolean(editingTemplate?.isCouple)) ? (
+                      <p className="text-[10px] text-amber-300">
+                        Couple templates cannot be used as single-person Avatar Looks.
+                      </p>
+                    ) : tplAvatarLookEnabled ? (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Avatar Look Category</label>
+                            <select
+                              value={tplAvatarLookCategory}
+                              onChange={(e) => setTplAvatarLookCategory(e.target.value as AvatarLookCategory)}
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs"
+                            >
+                              {AVATAR_LOOK_CATEGORIES.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Look Pose</label>
+                            <select
+                              value={tplAvatarLookPose}
+                              onChange={(e) => setTplAvatarLookPose(e.target.value as AvatarLookPose)}
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs"
+                            >
+                              <option value="standing">Standing</option>
+                              <option value="sitting">Sitting</option>
+                            </select>
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px] text-stone-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={tplAvatarLookSingleVerified}
+                            onChange={(e) => setTplAvatarLookSingleVerified(e.target.checked)}
+                            className="h-4 w-4 accent-emerald-500"
+                          />
+                          <span>Verified single clear person in this template (required before showing to customers)</span>
+                        </label>
+                      </div>
+                    ) : null}
+                  </div>
 
                   {/* Dynamic Auto Credit Preview or Manual Cost Config */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

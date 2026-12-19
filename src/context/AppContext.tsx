@@ -22,10 +22,14 @@ import {
   AiAvatarProfile,
   AiAvatarQuoteResponse,
   AiAvatarJobStage,
-  AiAvatarDemoResult
+  AiAvatarDemoResult,
+  AvatarLookCategory,
+  AvatarLookTemplateItem,
+  AvatarPerformanceStyle,
+  AiAvatarCustomLookQuoteResponse
 } from '../types';
 
-export type AvatarScreenId = 'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'result';
+export type AvatarScreenId = 'home' | 'create_avatar' | 'speak_script' | 'lip_sync' | 'custom_look' | 'result';
 
 export interface BackgroundJobToast {
   id: string;
@@ -504,6 +508,105 @@ interface AppContextType {
     refunded?: boolean;
     refundStatus?: Generation['refundStatus'];
   }>;
+  fetchCustomLookTemplates: (category?: AvatarLookCategory) => Promise<{
+    ok: boolean;
+    templates: AvatarLookTemplateItem[];
+    headSwapGate?: {
+      enabled: boolean;
+      killSwitchEnabled: boolean;
+      reason?: string;
+      dailyLimit: number;
+      dailyUsed: number;
+      dailyRemaining: number;
+    };
+    error?: string;
+  }>;
+  getCustomLookAvatarQuote: (payload: {
+    lookTemplateId: string;
+    facePhotoBase64?: string;
+    faceFileId?: string;
+    bodyGuidePhotoBase64?: string;
+    bodyGuideFileId?: string;
+    speechSource: 'upload_audio' | 'write_script';
+    audioBase64?: string;
+    audioFileName?: string;
+    audioFileId?: string;
+    voiceMode?: 'preset_ai' | 'my_voice';
+    voiceLanguage?: 'hi-IN' | 'en-IN';
+    presetVoiceId?: GeminiPresetVoiceId;
+    voiceProfileId?: string;
+    voiceSampleFileId?: string;
+    spokenScript?: string;
+    voiceSpeed?: number;
+    performanceStyle: AvatarPerformanceStyle;
+    customerInstruction?: string;
+    rightsAcknowledged: boolean;
+    jobSessionId?: string;
+  }) => Promise<{
+    ok: boolean;
+    quote?: AiAvatarCustomLookQuoteResponse;
+    isAdminFree?: boolean;
+    code?: string;
+    error?: string;
+    status?: number;
+  }>;
+  startCustomLookAvatarGeneration: (payload: {
+    quoteId?: string;
+    lookTemplateId: string;
+    facePhotoBase64?: string;
+    faceFileId?: string;
+    bodyGuidePhotoBase64?: string;
+    bodyGuideFileId?: string;
+    speechSource: 'upload_audio' | 'write_script';
+    audioBase64?: string;
+    audioFileName?: string;
+    audioFileId?: string;
+    voiceMode?: 'preset_ai' | 'my_voice';
+    voiceLanguage?: 'hi-IN' | 'en-IN';
+    presetVoiceId?: GeminiPresetVoiceId;
+    voiceProfileId?: string;
+    voiceSampleFileId?: string;
+    spokenScript?: string;
+    voiceSpeed?: number;
+    performanceStyle: AvatarPerformanceStyle;
+    customerInstruction?: string;
+    rightsAcknowledged: boolean;
+    confirmedCreditCost?: number;
+    idempotencyKey: string;
+  }) => Promise<{
+    ok: boolean;
+    generation?: Generation;
+    stage?: AiAvatarJobStage;
+    remainingCredits?: number;
+    submissionUnknown?: boolean;
+    message?: string;
+    code?: string;
+    error?: string;
+    status?: number;
+    priceIncrease?: {
+      previousCredits: number;
+      newRequiredCredits: number;
+      deltaCredits?: number;
+    };
+    requiredCredits?: number;
+    currentBalance?: number;
+    refunded?: boolean;
+    refundStatus?: Generation['refundStatus'];
+  }>;
+  retryCustomLookVideoOnly: (payload: {
+    generationId: string;
+    confirmedCreditCost?: number;
+    idempotencyKey?: string;
+  }) => Promise<{
+    ok: boolean;
+    generation?: Generation;
+    stage?: AiAvatarJobStage;
+    remainingCredits?: number;
+    code?: string;
+    error?: string;
+    status?: number;
+    requiredCredits?: number;
+  }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -875,6 +978,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           modeBReady: Boolean(parsed.data.modeBReady),
           modeBPresetReady: Boolean(parsed.data.modeBPresetReady),
           modeBMyVoiceReady: Boolean(parsed.data.modeBMyVoiceReady),
+          headSwapEnabled: parsed.data.headSwapEnabled !== false,
+          headSwapReady: parsed.data.headSwapReady !== false,
+          headSwapDailyLimit: parsed.data.headSwapDailyLimit ?? 3,
+          headSwapDailyRemaining: parsed.data.headSwapDailyRemaining,
+          headSwapKillSwitchEnabled: Boolean(parsed.data.headSwapKillSwitchEnabled),
+          headSwapKillSwitchReason: parsed.data.headSwapKillSwitchReason || '',
           source: parsed.data.source || 'env_default_off',
           reason: parsed.data.reason || ''
         });
@@ -1613,6 +1722,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               refundStatus: gen.refundStatus || prev.refundStatus,
               creditCost: gen.creditCost,
               completedAt: gen.completedAt || prev.completedAt,
+              headSwapFileId: gen.headSwapFileId || prev.headSwapFileId,
+              headSwapPreviewUrl: gen.headSwapPreviewUrl || prev.headSwapPreviewUrl,
+              videoRetryEligible: gen.videoRetryEligible ?? prev.videoRetryEligible,
               stage:
                 gen.status === 'completed'
                   ? 'completed'
@@ -1620,6 +1732,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ? 'failed'
                   : gen.status === 'finalizing'
                   ? 'saving_result'
+                  : gen.headSwapStatus === 'submitted' && !gen.providerRequestId
+                  ? 'creating_look'
+                  : gen.speechStatus === 'submitted' && !gen.providerRequestId
+                  ? 'preparing_audio'
                   : gen.status === 'preparing'
                   ? 'preparing_audio'
                   : 'creating_video'
@@ -2885,6 +3001,222 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const fetchCustomLookTemplates: AppContextType['fetchCustomLookTemplates'] = useCallback(async (category) => {
+    try {
+      const qs = category ? `?category=${encodeURIComponent(category)}` : '';
+      const res = await fetch(`/api/ai-avatar/custom-look/templates${qs}`, {
+        headers: getAuthHeaders()
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        templates?: AvatarLookTemplateItem[];
+        headSwapGate?: {
+          enabled: boolean;
+          killSwitchEnabled: boolean;
+          reason?: string;
+          dailyLimit: number;
+          dailyUsed: number;
+          dailyRemaining: number;
+        };
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data) {
+        return {
+          ok: true,
+          templates: Array.isArray(parsed.data.templates) ? parsed.data.templates : [],
+          headSwapGate: parsed.data.headSwapGate
+        };
+      }
+      return { ok: false, templates: [], error: parsed.data?.error || parsed.error || 'Could not load Avatar Looks.' };
+    } catch (err: any) {
+      return { ok: false, templates: [], error: err?.message || 'Network error loading Avatar Looks.' };
+    }
+  }, [getAuthHeaders]);
+
+  const getCustomLookAvatarQuote: AppContextType['getCustomLookAvatarQuote'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to preview live pricing.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/custom-look/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        quote?: AiAvatarCustomLookQuoteResponse;
+        isAdminFree?: boolean;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.quote) {
+        return {
+          ok: true,
+          quote: parsed.data.quote,
+          isAdminFree: Boolean(parsed.data.isAdminFree),
+          status: res.status
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Unable to preview quote right now.'
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error computing quote.' };
+    }
+  };
+
+  const startCustomLookAvatarGeneration: AppContextType['startCustomLookAvatarGeneration'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to create your AI Avatar.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/custom-look/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        generation?: Generation;
+        stage?: AiAvatarJobStage;
+        remainingCredits?: number;
+        refunded?: boolean;
+        refundStatus?: Generation['refundStatus'];
+        submissionUnknown?: boolean;
+        message?: string;
+        code?: string;
+        error?: string;
+        priceIncrease?: {
+          previousCredits: number;
+          newRequiredCredits: number;
+          deltaCredits?: number;
+        };
+        requiredCredits?: number;
+        currentBalance?: number;
+      }>(res);
+      const data = parsed.data || {};
+      if (parsed.ok && data.generation) {
+        const gen = data.generation;
+        setGenerations((prev) => [gen, ...prev.filter((g) => g.id !== gen.id)]);
+        if (typeof data.remainingCredits === 'number' && wallet) {
+          setWallet({ ...wallet, balance: data.remainingCredits });
+        }
+        await refreshUserData();
+        await refreshGenerations();
+        return {
+          ok: true,
+          generation: gen,
+          stage: data.stage,
+          remainingCredits: data.remainingCredits,
+          submissionUnknown: Boolean(data.submissionUnknown),
+          message: data.message,
+          status: res.status
+        };
+      }
+      if (res.status === 402 && data.code === 'INSUFFICIENT_CREDITS') {
+        setInsufficientCreditsModal({
+          open: true,
+          requiredCredits: Number(data.requiredCredits || 0),
+          availableCredits: Number(data.currentBalance ?? wallet?.balance ?? 0)
+        });
+      }
+      if (typeof data.remainingCredits === 'number' && wallet) {
+        setWallet({ ...wallet, balance: data.remainingCredits });
+      }
+      if (data.generation) {
+        setGenerations((prev) => [data.generation!, ...prev.filter((g) => g.id !== data.generation!.id)]);
+        await refreshUserData();
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: data.code,
+        error: data.error || parsed.error || 'Could not start AI Avatar generation.',
+        priceIncrease: data.priceIncrease,
+        requiredCredits: data.requiredCredits,
+        currentBalance: data.currentBalance,
+        generation: data.generation,
+        remainingCredits: data.remainingCredits,
+        refunded: Boolean(data.refunded),
+        refundStatus: data.refundStatus ?? data.generation?.refundStatus,
+        submissionUnknown: Boolean(data.submissionUnknown)
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error starting generation.' };
+    }
+  };
+
+  const retryCustomLookVideoOnly: AppContextType['retryCustomLookVideoOnly'] = async (payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to retry video.' };
+    }
+    try {
+      const res = await fetch('/api/ai-avatar/custom-look/retry-video', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        generation?: Generation;
+        stage?: AiAvatarJobStage;
+        remainingCredits?: number;
+        code?: string;
+        error?: string;
+        requiredCredits?: number;
+      }>(res);
+      const data = parsed.data || {};
+      if (parsed.ok && data.generation) {
+        const gen = data.generation;
+        setGenerations((prev) => [gen, ...prev.filter((g) => g.id !== gen.id)]);
+        if (typeof data.remainingCredits === 'number' && wallet) {
+          setWallet({ ...wallet, balance: data.remainingCredits });
+        }
+        await refreshUserData();
+        await refreshGenerations();
+        return {
+          ok: true,
+          generation: gen,
+          stage: data.stage,
+          remainingCredits: data.remainingCredits,
+          status: res.status
+        };
+      }
+      if (res.status === 402 && data.code === 'INSUFFICIENT_CREDITS') {
+        setInsufficientCreditsModal({
+          open: true,
+          requiredCredits: Number(data.requiredCredits || 0),
+          availableCredits: Number(wallet?.balance ?? 0)
+        });
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: data.code,
+        error: data.error || parsed.error || 'Could not retry video right now.',
+        requiredCredits: data.requiredCredits
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error retrying video.' };
+    }
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -3018,7 +3350,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getAiAvatarSpeakScriptQuote,
         startAiAvatarSpeakScript,
         pollAiAvatarJob,
-        reportAiAvatarGeneration
+        reportAiAvatarGeneration,
+        fetchCustomLookTemplates,
+        getCustomLookAvatarQuote,
+        startCustomLookAvatarGeneration,
+        retryCustomLookVideoOnly
       }}
     >
       {children}

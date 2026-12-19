@@ -38,10 +38,12 @@ import {
   requestModelQuote,
   submitInfiniteTalkFast,
   submitOmniVoiceVoiceClone,
+  submitHeadSwap,
   getPredictionResult,
   INFINITETALK_FAST_MODEL_ID,
   OMNIVOICE_VOICE_CLONE_MODEL_ID,
   type OmniVoiceInput,
+  type HeadSwapInput,
   type ParsedQuote,
   type WaveSpeedSubmitResult,
   type WaveSpeedPredictionState
@@ -1080,6 +1082,13 @@ export class AIRouter {
       ext: 'wav',
       modelUsed
     };
+  }
+
+  async submitWaveSpeedHeadSwap(
+    input: HeadSwapInput,
+    deps?: WaveSpeedDeps
+  ): Promise<WaveSpeedSubmitResult> {
+    return await submitHeadSwap(input, deps);
   }
 
   async pollWaveSpeedAvatarPrediction(

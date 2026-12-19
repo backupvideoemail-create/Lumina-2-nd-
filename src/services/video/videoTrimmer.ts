@@ -373,6 +373,70 @@ export async function safeFetchAllowedAudioBuffer(
   return { buffer: buf, contentType };
 }
 
+const MAX_REMOTE_IMAGE_BYTES = 25 * 1024 * 1024;
+
+function isAllowedImageContentType(contentTypeHeader: string | null): boolean {
+  if (!contentTypeHeader) return true;
+  const mime = contentTypeHeader.split(';')[0].trim().toLowerCase();
+  if (!mime) return true;
+  if (mime.startsWith('image/')) return true;
+  if (mime === 'application/octet-stream' || mime === 'binary/octet-stream') return true;
+  return false;
+}
+
+export async function safeFetchAllowedImageBuffer(
+  rawUrl: string,
+  options?: {
+    strictR2Only?: boolean;
+    maxBytes?: number;
+    timeoutMs?: number;
+    fetchImpl?: typeof fetch;
+    dnsLookup?: (hostname: string) => Promise<Array<{ address: string }>>;
+  }
+): Promise<{ buffer: Buffer; contentType: string | null }> {
+  const validation = await validateRemoteVideoUrl(rawUrl, {
+    strictR2Only: options?.strictR2Only ?? false,
+    dnsLookup: options?.dnsLookup
+  });
+  if (!validation.allowed) {
+    throw new Error(validation.reason || 'Remote image URL rejected by security policy.');
+  }
+
+  const maxBytes = options?.maxBytes ?? MAX_REMOTE_IMAGE_BYTES;
+  const fetchFn = options?.fetchImpl || fetch;
+
+  const res = await fetchFn(rawUrl.trim(), {
+    redirect: 'error',
+    signal: AbortSignal.timeout(options?.timeoutMs ?? 30000)
+  });
+
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`SECURITY_BLOCKED_REDIRECT: HTTP redirects are not permitted for remote image URLs (HTTP ${res.status}).`);
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to fetch remote image (HTTP ${res.status}).`);
+  }
+
+  const contentType = res.headers.get('content-type');
+  if (!isAllowedImageContentType(contentType)) {
+    throw new Error(`SECURITY_INVALID_MIME: Unsupported remote image Content-Type '${contentType}'.`);
+  }
+
+  const contentLen = Number(res.headers.get('content-length') || '0');
+  if (contentLen > maxBytes) {
+    throw new Error(`Remote image exceeds maximum supported size (${Math.round(maxBytes / (1024 * 1024))}MB).`);
+  }
+
+  const buf = await readStreamToBuffer(res.body, maxBytes);
+  if (buf.length === 0) {
+    throw new Error('Remote image returned empty payload.');
+  }
+  if (buf.length > maxBytes) {
+    throw new Error(`Remote image exceeds maximum supported size (${Math.round(maxBytes / (1024 * 1024))}MB).`);
+  }
+  return { buffer: buf, contentType };
+}
+
 async function readStreamToBuffer(body: any, maxBytes = MAX_REMOTE_VIDEO_BYTES): Promise<Buffer> {
   if (!body) throw new Error('Empty media stream body.');
   if (Buffer.isBuffer(body)) {

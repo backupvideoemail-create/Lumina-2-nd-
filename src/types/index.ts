@@ -225,6 +225,7 @@ export interface Template {
   recommendedModel?: string;
   recommendationReason?: string;
   customerCustomizationOptions?: TemplateCustomOption[];
+  avatarLook?: AvatarLookMetadata;
 }
 
 export interface UserProfile {
@@ -438,7 +439,7 @@ export interface Generation {
     estimatedCredits: number;
     actualCostBasis?: 'provider_receipt' | 'provider_pre_quote' | 'estimated_tariff' | 'unmeasured';
   };
-  avatarMode?: 'lip_sync' | 'speak_script';
+  avatarMode?: 'lip_sync' | 'speak_script' | 'custom_look';
   avatarProfileId?: string;
   avatarName?: string;
   audioFileId?: string;
@@ -450,10 +451,33 @@ export interface Generation {
   visualDirection?: string;
   voiceSpeed?: number;
   speechModelId?: string;
-  speechStatus?: 'not_needed' | 'submitted' | 'completed' | 'failed';
+  speechStatus?:
+    | 'not_needed'
+    | 'pending_after_headswap'
+    | 'pending_preset_tts_after_headswap'
+    | 'submitted'
+    | 'completed'
+    | 'failed';
   speechProviderRequestId?: string;
   speechProviderStatusUrl?: string;
   speechProviderCostUsd?: number;
+  faceFileId?: string;
+  bodyGuideFileId?: string;
+  lookTemplateId?: string;
+  lookTemplateTitle?: string;
+  lookTemplateCategory?: AvatarLookCategory;
+  lookTemplatePose?: AvatarLookPose;
+  headSwapStatus?: 'not_needed' | 'submitted' | 'completed' | 'failed';
+  headSwapProviderRequestId?: string;
+  headSwapProviderStatusUrl?: string;
+  headSwapFileId?: string;
+  headSwapPreviewUrl?: string;
+  headSwapCostUsd?: number;
+  headSwapCustomerCredits?: number;
+  performanceStyle?: AvatarPerformanceStyle;
+  customerInstruction?: string;
+  videoRetryEligible?: boolean;
+  videoRetryOfGenerationId?: string;
   reservedCredits?: number;
   excessRefundCredits?: number;
   excessRefunded?: boolean;
@@ -787,6 +811,53 @@ export interface GenerationResult {
    AI AVATAR STUDIO — BATCH 2 TYPES (MODE A LIVE + PROFILE CONSENT + AUDIO AUDIT)
    ============================================================================ */
 
+export const AVATAR_LOOK_CATEGORIES = [
+  'Business / Professional',
+  'Podcast / Creator',
+  'Traditional',
+  'Presenter / Education',
+  'Lifestyle / Casual'
+] as const;
+
+export type AvatarLookCategory = (typeof AVATAR_LOOK_CATEGORIES)[number];
+export type AvatarLookPose = 'sitting' | 'standing';
+
+export interface AvatarLookMetadata {
+  enabled: boolean;
+  category: AvatarLookCategory;
+  pose: AvatarLookPose;
+  singlePersonVerified: boolean;
+  outfitSummary?: string;
+  framingNote?: string;
+}
+
+export type AvatarPerformanceStyle =
+  | 'natural'
+  | 'friendly'
+  | 'professional'
+  | 'energetic'
+  | 'calm';
+
+export const AVATAR_PERFORMANCE_PRESETS: Array<{
+  id: AvatarPerformanceStyle;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'natural', label: 'Natural', hint: 'Balanced everyday expressions and head movement' },
+  { id: 'friendly', label: 'Friendly & Warm', hint: 'Welcoming smile, relaxed eye contact' },
+  { id: 'professional', label: 'News / Professional', hint: 'Poised posture, steady presenter cadence' },
+  { id: 'energetic', label: 'Energetic Reel', hint: 'Lively facial expression for short reels' },
+  { id: 'calm', label: 'Calm Storyteller', hint: 'Gentle nods and calm storytelling rhythm' }
+];
+
+export interface AvatarHeadSwapGateConfig {
+  headSwapEnabled: boolean;
+  reason: string;
+  dailyLimitPerUser: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface AiAvatarGateState {
   enabled: boolean;
   providerReady: boolean;
@@ -794,14 +865,21 @@ export interface AiAvatarGateState {
   modeBReady?: boolean;
   modeBPresetReady?: boolean;
   modeBMyVoiceReady?: boolean;
+  headSwapEnabled?: boolean;
+  headSwapReady?: boolean;
+  headSwapDailyLimit?: number;
+  headSwapDailyRemaining?: number;
+  headSwapKillSwitchEnabled?: boolean;
+  headSwapKillSwitchReason?: string;
   source: 'env_default_off' | 'runtime_config';
   reason: string;
 }
 
-export type AiAvatarMode = 'lip_sync' | 'speak_script' | 'cinematic_reels';
+export type AiAvatarMode = 'lip_sync' | 'speak_script' | 'custom_look' | 'cinematic_reels';
 export type AiAvatarVoiceMode = 'preset_ai' | 'my_voice';
 export type AiAvatarVoiceLanguage = 'hi-IN' | 'en-IN';
 export type AiAvatarJobStage =
+  | 'creating_look'
   | 'preparing_audio'
   | 'creating_video'
   | 'saving_result'
@@ -897,13 +975,57 @@ export interface AiAvatarQuoteResponse {
   expiresAt: string;
 }
 
+export interface AvatarLookTemplateItem {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl: string;
+  coverUrl: string;
+  aspectRatio: AspectRatio;
+  avatarLook: AvatarLookMetadata;
+  tags: string[];
+  badge?: string;
+}
+
+export interface AiAvatarCustomLookQuoteResponse {
+  quoteId: string;
+  mode: 'custom_look';
+  lookTemplateId: string;
+  lookTemplateTitle: string;
+  lookTemplateCategory: AvatarLookCategory;
+  lookTemplatePose: AvatarLookPose;
+  audioInputType: 'upload_audio' | 'write_script';
+  estimatedSeconds: number;
+  maxEstimatedSeconds: number;
+  headSwapCustomerCredits: number;
+  headSwapEstimatedCostUsd: number;
+  speechCredits: number;
+  videoCredits: number;
+  creditsRequired: number;
+  isAdminFree?: boolean;
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number;
+  audioRightsAuditRef?: string;
+  currency: 'USD';
+  usdToInrRate: number;
+  markupPercent: number;
+  quotedAt: string;
+  expiresAt: string;
+}
+
 export interface AiAvatarDemoResult {
   id: string;
   generationId?: string;
-  mode: 'lip_sync' | 'speak_script';
+  mode: 'lip_sync' | 'speak_script' | 'custom_look';
   avatarProfileId?: string;
   avatarName: string;
   avatarPhotoUrl: string;
+  lookTemplateId?: string;
+  lookTemplateTitle?: string;
+  headSwapFileId?: string;
+  headSwapPreviewUrl?: string;
+  videoRetryEligible?: boolean;
   spokenScript?: string;
   visualDirection?: string;
   voiceMode?: AiAvatarVoiceMode;

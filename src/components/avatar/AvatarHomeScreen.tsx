@@ -5,7 +5,8 @@ import {
   Trash2,
   CheckCircle2,
   Mic,
-  UserRound
+  UserRound,
+  Sparkles
 } from 'lucide-react';
 import { AiAvatarProfile, TutorialPlacementId } from '../../types';
 import { TutorialPlayerModal } from '../FaceSwapHelpModal';
@@ -45,6 +46,7 @@ interface AvatarHomeScreenProps {
   onDeleteAvatar: (profileId: string) => Promise<{ ok: boolean; error?: string }>;
   onSelectLipSync: () => void;
   onSelectSpeakScript: () => void;
+  onSelectCustomLook: () => void;
 }
 
 export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
@@ -62,7 +64,8 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
   onEditAvatar,
   onDeleteAvatar,
   onSelectLipSync,
-  onSelectSpeakScript
+  onSelectSpeakScript,
+  onSelectCustomLook
 }) => {
   const { setActiveTab } = useApp();
   const [heroImgError, setHeroImgError] = useState(false);
@@ -183,6 +186,32 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
               <span className="block text-[17px] font-bold leading-tight text-white">Speak My Script</span>
               <span className="mt-1 block text-[13px] leading-snug text-stone-300">Type your words and create a talking video.</span>
               {!isModeBReady && <SoonPill className="mt-1.5" />}
+            </span>
+            <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${GOLD_CTA}`}>
+              <ArrowRight className="h-5 w-5" aria-hidden="true" />
+            </span>
+          </span>
+        </button>
+
+        <button type="button" onClick={onSelectCustomLook} className={`${FRAME} block w-full cursor-pointer text-left ${FOCUS}`}>
+          <span className={`${INNER} flex items-center gap-2.5 p-2`}>
+            <span className="relative flex h-[96px] w-[34%] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-[#2a1548] via-[#171229] to-[#2b200c] ring-1 ring-[#f5d77f]/30">
+              <svg viewBox="0 0 110 88" className="h-full w-full p-1" aria-hidden="true">
+                <rect x="8" y="14" width="38" height="58" rx="8" fill="#130d24" stroke="#f5d77f" strokeWidth="1.5" />
+                <circle cx="27" cy="36" r="10" fill="none" stroke="#f5d77f" strokeWidth="1.6" />
+                <path d="M16 62 C18 49 36 49 38 62" fill="none" stroke="#e9d5ff" strokeWidth="1.5" />
+                <path d="M51 43 L59 43" stroke="#f5d77f" strokeWidth="2" strokeLinecap="round" />
+                <path d="M56 39 L60 43 L56 47" fill="none" stroke="#f5d77f" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                <rect x="64" y="10" width="38" height="66" rx="8" fill="#130d24" stroke="#c084fc" strokeWidth="1.5" />
+                <circle cx="83" cy="27" r="7" fill="none" stroke="#f5d77f" strokeWidth="1.6" />
+                <path d="M74 39 L92 39 L94 69 L87 69 L83 51 L79 69 L72 69 Z" fill="none" stroke="#c084fc" strokeWidth="1.4" strokeLinejoin="round" />
+              </svg>
+              <Sparkles className="absolute right-1.5 top-1.5 h-3.5 w-3.5 text-[#f5d77f]" aria-hidden="true" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[17px] font-bold leading-tight text-white">Custom Look Avatar</span>
+              <span className="mt-1 block text-[13px] leading-snug text-stone-300">Upload 2 photos, pick a look & create a talking video.</span>
+              <span className="mt-1 block text-[11px] font-semibold text-[#f5d77f]">Two Photos · Look Swap FREE at Launch</span>
             </span>
             <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${GOLD_CTA}`}>
               <ArrowRight className="h-5 w-5" aria-hidden="true" />

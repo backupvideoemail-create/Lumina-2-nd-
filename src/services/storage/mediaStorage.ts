@@ -24,7 +24,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { FieldPath } from 'firebase-admin/firestore';
 import { adminFirestoreDb } from '../db/database.ts';
 
-const PRIVATE_MEDIA_PREFIXES = [
+export const PRIVATE_MEDIA_PREFIXES = [
   'gen_',
   'gen_fsv_',
   'user_',
@@ -41,6 +41,9 @@ const PRIVATE_MEDIA_PREFIXES = [
   'avatar_photo_',
   'avatar_voice_',
   'avatar_audio_',
+  'avatar_face_',
+  'avatar_body_',
+  'avatar_headswap_',
   'avatar_result_'
 ];
 
