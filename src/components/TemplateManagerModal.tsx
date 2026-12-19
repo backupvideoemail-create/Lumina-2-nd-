@@ -95,6 +95,8 @@ import { isVideoMedia } from '../utils/mediaUtils';
 import { DEFAULT_CATEGORY_PROMPTS } from '../config/categoryPromptsConfig';
 import { CATEGORIES } from '../data/templatesData';
 import { getStoredSessionToken } from '../utils/authSession';
+import { AdminBroadcastForm } from './AdminBroadcastForm';
+import { AdminBroadcastForm } from './AdminBroadcastForm';
 import {
   FACE_SWAP_COMPATIBLE_COMBINATIONS,
   getRegisteredModelEntry,
@@ -4533,6 +4535,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     </button>
                   </div>
                 )}
+
+                {/* Admin-only Customer Announcement Broadcast (In-App Bell + optional Web Push) */}
+                <AdminBroadcastForm getAdminHeaders={getAdminHeaders} />
 
                 {adminCatalogMeta && (adminCatalogMeta.databaseGuardBlocked || adminCatalogMeta.firestoreConnected === false || (adminCatalogMeta.quarantinedCount ?? 0) > 0) && (
                   <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-start gap-2.5">
