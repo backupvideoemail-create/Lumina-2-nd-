@@ -2747,7 +2747,7 @@ async function runSystemVerification() {
   const tplCardSrc39 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/components/TemplateCard.tsx'), 'utf8');
   const tplDetailSrc39 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/components/TemplateDetailModal.tsx'), 'utf8');
   assert(
-    tplCardSrc39.includes('{hasPlayableVideo && isNearViewport && (') &&
+    /\{hasPlayableVideo && isNearViewport(?: && loadGranted)? && \(/.test(tplCardSrc39) &&
       tplDetailSrc39.includes('isCurrentSrcPlayableVideo'),
     '39.2 TemplateCard & TemplateDetailModal guard <video> mount behind verified playable video stream checks'
   );
