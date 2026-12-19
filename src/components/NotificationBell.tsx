@@ -52,6 +52,7 @@ export const NotificationBell: React.FC = () => {
   const [pushStatus, setPushStatus] = useState<PushStatus>(() => getLocalPushStatus());
   const [enabling, setEnabling] = useState(false);
   const inFlightRef = useRef(false);
+  const lastFocusLoadRef = useRef(0);
 
   const load = useCallback(async () => {
     const token = getStoredSessionToken();
@@ -76,13 +77,20 @@ export const NotificationBell: React.FC = () => {
   // Initial load, slow refresh while visible, and on returning to the app
   useEffect(() => {
     if (!user) return;
+    lastFocusLoadRef.current = Date.now();
     load();
     const token = getStoredSessionToken();
     if (token) refreshPushRegistration(token);
     const interval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') load();
     }, 60000);
-    const onFocus = () => load();
+    const onFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusLoadRef.current < 15000) return;
+      lastFocusLoadRef.current = now;
+      load();
+    };
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
     return () => {

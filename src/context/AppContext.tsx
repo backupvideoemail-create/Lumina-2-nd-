@@ -704,6 +704,20 @@ export async function safeParseJsonResponse<T = any>(
         error: `Server is restarting or warming up (HTTP ${res.status}). Please retry in a moment.`
       };
     }
+    if (res.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        data: null,
+        isHtml,
+        isRetryable: false,
+        contentType,
+        finalUrl,
+        redirected,
+        correlationId,
+        error: 'Rate limit reached temporarily (HTTP 429). Please wait a moment and reload.'
+      };
+    }
     if (res.status === 401) {
       return {
         ok: false,
@@ -1113,15 +1127,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshAiAvatarGate();
   }, [fetchTemplates, refreshGenerationGate, refreshAiAvatarGate]);
 
-  // Auto-refresh public catalogue on window focus and every 60s to reflect new admin publishes immediately
+  // Auto-refresh public catalogue on window focus (throttled) and every 60s to reflect new admin publishes immediately
+  const lastCatalogFocusRef = useRef<number>(0);
   useEffect(() => {
-    const onFocus = () => {
+    const refreshCatalogue = () => {
       fetchTemplates();
       refreshGenerationGate();
       refreshAiAvatarGate();
     };
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastCatalogFocusRef.current < 15000) return;
+      lastCatalogFocusRef.current = now;
+      refreshCatalogue();
+    };
     window.addEventListener('focus', onFocus);
-    const interval = setInterval(onFocus, 60000);
+    const interval = setInterval(refreshCatalogue, 60000);
     return () => {
       window.removeEventListener('focus', onFocus);
       clearInterval(interval);
@@ -1234,8 +1255,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     fetchTutorials();
   }, [fetchFaceSwapScenes, fetchFaceSwapConfig, fetchTutorials]);
 
+  const lastConfigFocusRef = useRef<number>(0);
   useEffect(() => {
     const onFocusConfig = () => {
+      const now = Date.now();
+      if (now - lastConfigFocusRef.current < 15000) return;
+      lastConfigFocusRef.current = now;
       fetchFaceSwapScenes();
       fetchFaceSwapConfig();
       fetchTutorials();
@@ -1498,6 +1523,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [attemptFirebaseSessionRecovery]);
 
+  const refreshGenerationsInFlightRef = useRef<boolean>(false);
+
   // Fetch Generations for Authenticated User
   const refreshGenerations = useCallback(async () => {
     const token = getStoredSessionToken();
@@ -1505,6 +1532,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setGenerations([]);
       return;
     }
+    if (refreshGenerationsInFlightRef.current) return;
+    refreshGenerationsInFlightRef.current = true;
 
     try {
       setLoadingGenerations(true);
@@ -1524,6 +1553,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // Keep existing
     } finally {
+      refreshGenerationsInFlightRef.current = false;
       setLoadingGenerations(false);
     }
   }, []);

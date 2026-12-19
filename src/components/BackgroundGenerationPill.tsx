@@ -96,7 +96,7 @@ export const BackgroundGenerationPill: React.FC = () => {
               {extraCount > 0 ? ` (+${extraCount} more)` : ''}
             </p>
             <p className="text-[11px] text-stone-300 tabular-nums truncate">
-              {stageText} · {elapsedText} · Safe in background
+              {stageText} · {elapsedText} · Live tracking
             </p>
           </button>
 

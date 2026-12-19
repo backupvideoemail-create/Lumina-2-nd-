@@ -448,7 +448,7 @@ const GenerationViewerContent: React.FC<GenerationViewerContentProps> = ({
             {/* Background Safety Notice + Minimize & Notify Controls */}
             <div className="w-full max-w-sm rounded-2xl bg-[#121218] border border-white/10 p-4 space-y-3 text-left">
               <p className="text-xs text-stone-300 leading-relaxed">
-                You can tap <strong className="text-white">Minimize</strong>, switch to another app, or close the app anytime — your video continues rendering in the cloud and saves automatically in <strong className="text-[#f5d77f]">My Creations</strong>.
+                Tap <strong className="text-white">Minimize</strong> to keep browsing other templates while we track progress live and notify you here. If you close the app, rendering stays safe with the provider and finishes saving to <strong className="text-[#f5d77f]">My Creations</strong> when you reopen the app.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2">
