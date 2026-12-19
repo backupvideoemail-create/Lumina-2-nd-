@@ -29,6 +29,7 @@ import {
   Lock
 } from 'lucide-react';
 import { Logo } from '../components/Logo';
+import { NotificationBell } from '../components/NotificationBell';
 import { TemplateCard } from '../components/TemplateCard';
 import { FaceSwapFeaturedCard } from '../components/FaceSwapFeaturedCard';
 import { FaceSwapSceneGallery } from '../components/FaceSwapSceneGallery';
@@ -764,6 +765,8 @@ export const HomeView: React.FC = () => {
           <Logo size="sm" />
         </div>
 
+        <div className="flex items-center gap-1.5 shrink-0">
+        <NotificationBell />
         {/* Pro / Credits Entry Button */}
         <button
           onClick={() => setPlansModalOpen(true)}
@@ -777,6 +780,7 @@ export const HomeView: React.FC = () => {
             ✦
           </span>
         </button>
+        </div>
       </header>
 
       {/* 2. ROTATING HERO CAROUSEL BANNER (Auto-cycles every 8.0 seconds) */}

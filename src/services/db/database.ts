@@ -74,7 +74,12 @@ import {
 // Authoritative Firebase Admin instances for server persistence & cryptographic auth
 let adminFirestoreDb: any = null;
 let adminAuthInstance: any = null;
+let adminAppInstance: any = null;
 export { adminFirestoreDb, adminAuthInstance, isSubscriptionEntitled };
+/** Firebase Admin app (null in isolated tests / blocked config). Used for FCM push delivery. */
+export function getFirebaseAdminApp(): any {
+  return adminAppInstance;
+}
 
 export const isIsolatedTestEnv = process.env.IS_ISOLATED_TEST === 'true' || process.env.NODE_ENV === 'test';
 
@@ -1022,6 +1027,7 @@ if (isIsolatedTestEnv) {
           }, 'lumina-admin-app-' + Date.now());
           // Canonical 1-argument default Firestore SDK initialization (never pass "(default)" string)
           adminFirestoreDb = getAdminFirestore(adminApp);
+          adminAppInstance = adminApp;
           runtimeDbGuardState.effectiveDatabaseId = CANONICAL_DATABASE_ID;
           runtimeDbGuardState.connectionSource = 'service_account';
           try {
@@ -1042,6 +1048,7 @@ if (isIsolatedTestEnv) {
         const adcApp = initAdminApp({ projectId }, 'lumina-admin-adc-' + Date.now());
         // Canonical 1-argument default Firestore SDK initialization
         adminFirestoreDb = getAdminFirestore(adcApp);
+        adminAppInstance = adcApp;
         runtimeDbGuardState.effectiveDatabaseId = CANONICAL_DATABASE_ID;
         runtimeDbGuardState.connectionSource = 'adc';
         try {
@@ -1537,6 +1544,23 @@ export class ProductionDatabase {
   }
 
   private isReportingBackgroundError = false;
+
+  // Durable-transition hook: fires once when a generation moves into 'completed' or 'failed'.
+  // Used by the notification service (bell + push). Listeners must be idempotent and never throw.
+  private generationTerminalListeners: Array<(gen: Generation, prevStatus: string | undefined) => void> = [];
+
+  public onGenerationTerminal(listener: (gen: Generation, prevStatus: string | undefined) => void): void {
+    this.generationTerminalListeners.push(listener);
+  }
+
+  private emitGenerationTerminal(prevStatus: string | undefined, next: Generation | null | undefined): void {
+    if (!next || (next.status !== 'completed' && next.status !== 'failed') || prevStatus === next.status) return;
+    for (const listener of this.generationTerminalListeners) {
+      try {
+        listener(next, prevStatus);
+      } catch {}
+    }
+  }
 
   public reportBackgroundFirestoreError(
     operation: string,
@@ -4083,12 +4107,14 @@ export class ProductionDatabase {
     const fsDb = this.firestoreDb;
     if (fsDb && typeof fsDb.runTransaction === 'function') {
       try {
-        return await fsDb.runTransaction(async (t: any) => {
+        const prevStatusHolder: { value?: string } = {};
+        const txResult = await fsDb.runTransaction(async (t: any) => {
           const genRef = fsDb.collection('generations').doc(genId);
           const snap = await t.get(genRef);
           const localFallback = this.db.generations.find(g => g.id === genId) || null;
           const genData = snap.exists ? (snap.data() as Generation) : localFallback;
           if (!genData) return null;
+          prevStatusHolder.value = genData.status;
 
           // Respect terminal state guards
           if (genData.status === 'failed' && extraUpdates?.status === 'completed') {
@@ -4115,6 +4141,8 @@ export class ProductionDatabase {
           this.save();
           return merged;
         });
+        this.emitGenerationTerminal(prevStatusHolder.value, txResult);
+        return txResult;
       } catch (err: any) {
         console.warn('[Firestore] releaseGenerationPollLease note:', err?.message || err);
       }
@@ -4379,9 +4407,11 @@ export class ProductionDatabase {
         return;
       }
 
+      const prevStatusSync = gen.status;
       Object.assign(gen, updates);
       this.save();
       this.fireAndForgetSync('generations', genId, gen, true);
+      this.emitGenerationTerminal(prevStatusSync, gen);
     }
   }
 
@@ -4409,9 +4439,11 @@ export class ProductionDatabase {
       return gen;
     }
 
+    const prevStatusAsync = gen.status;
     Object.assign(gen, updates);
     this.save();
     await this.syncToFirestore('generations', genId, gen);
+    this.emitGenerationTerminal(prevStatusAsync, gen);
     return gen;
   }
 
