@@ -307,7 +307,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         id: `avatar_lipsync_demo_${Date.now()}`,
         mode: 'lip_sync',
         avatarName: selectedAvatar.name,
-        avatarPhotoUrl: selectedAvatar.photoPreviewUrl,
+        avatarPhotoUrl: selectedAvatar.preparedAvatarPreviewUrl || selectedAvatar.photoPreviewUrl,
         audioName: audioName || 'Uploaded Audio Track',
         visualDirection: visualDirection.trim() || undefined,
         stage: 'creating_video',
@@ -413,7 +413,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
           mode: 'lip_sync',
           avatarProfileId: selectedAvatar.id,
           avatarName: selectedAvatar.name,
-          avatarPhotoUrl: selectedAvatar.photoPreviewUrl,
+          avatarPhotoUrl: selectedAvatar.preparedAvatarPreviewUrl || selectedAvatar.photoPreviewUrl,
           audioName: audioName || 'Uploaded Audio Track',
           visualDirection: visualDirection.trim() || undefined,
           resultVideoUrl: res.generation.resultMediaUrl,
@@ -551,7 +551,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
                   className={`${isSelected ? FRAME : FRAME_OFF} min-w-[190px] shrink-0 cursor-pointer text-left ${avatars.length === 1 ? 'w-full' : ''} ${FOCUS}`}
                 >
                   <span className={`${isSelected ? INNER : INNER_OFF} flex min-h-[52px] items-center gap-3 px-2.5`}>
-                    <AuthorizedAvatarImage src={avatar.photoPreviewUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-white/30" />
+                    <AuthorizedAvatarImage src={avatar.preparedAvatarPreviewUrl || avatar.photoPreviewUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover object-top ring-1 ring-white/30" />
                     <span className="min-w-0 flex-1 truncate text-base font-bold text-white">{avatar.name}</span>
                     {avatars.length === 1 && <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />}
                   </span>

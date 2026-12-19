@@ -45,6 +45,8 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     loadingAiAvatarProfiles,
     createAiAvatarProfile,
     updateAiAvatarProfile,
+    prepareAvatarProfileCustomLook,
+    fetchCustomLookTemplates,
     deleteAiAvatarProfile,
     setAuthModalOpen,
     setActiveTab,
@@ -127,6 +129,15 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         }}
         onCreateProfile={createAiAvatarProfile}
         onUpdateProfile={updateAiAvatarProfile}
+        onPrepareCustomLook={prepareAvatarProfileCustomLook}
+        onFetchLookTemplates={fetchCustomLookTemplates}
+        headSwapPaused={Boolean(
+          isGateOff ||
+          !isModeAReady ||
+          aiAvatarGate.headSwapEnabled === false ||
+          aiAvatarGate.headSwapKillSwitchEnabled === false ||
+          aiAvatarGate.headSwapSpendLimitReached === true
+        )}
         onSaveDemoProfile={(profile, goToLipSync) => {
           setDemoAvatars((prev) => {
             const exists = prev.some((p) => p.id === profile.id);
@@ -142,6 +153,21 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
           const next = goToLipSync ? 'lip_sync' : createReturnScreen;
           setCreateReturnScreen('home');
           setScreen(next);
+        }}
+        onOpenLipSync={() => {
+          setEditingProfile(null);
+          setCreateReturnScreen('home');
+          setScreen('lip_sync');
+        }}
+        onOpenSpeakScript={() => {
+          setEditingProfile(null);
+          setCreateReturnScreen('home');
+          setScreen('speak_script');
+        }}
+        onGoHome={() => {
+          setEditingProfile(null);
+          setCreateReturnScreen('home');
+          setScreen('home');
         }}
       />
     );
@@ -324,7 +350,6 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
       }}
       onSelectLipSync={() => setScreen('lip_sync')}
       onSelectSpeakScript={() => setScreen('speak_script')}
-      onSelectCustomLook={() => setScreen('custom_look')}
     />
   );
 };

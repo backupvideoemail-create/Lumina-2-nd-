@@ -392,8 +392,23 @@ interface AppContextType {
       voiceSampleName?: string;
       voiceConsentAccepted?: boolean;
       removeVoiceSample?: boolean;
+      removePreparedLook?: boolean;
     }
   ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  prepareAvatarProfileCustomLook: (
+    profileId: string,
+    payload: {
+      lookTemplateId: string;
+      headSwapConsentAccepted: boolean;
+      idempotencyKey?: string;
+    }
+  ) => Promise<{
+    ok: boolean;
+    profile?: AiAvatarProfile;
+    headSwapCustomerCredits?: number;
+    code?: string;
+    error?: string;
+  }>;
   deleteAiAvatarProfile: (profileId: string) => Promise<{ ok: boolean; error?: string }>;
   getAiAvatarQuote: (payload: {
     profileId: string;
@@ -514,6 +529,7 @@ interface AppContextType {
     headSwapGate?: {
       enabled: boolean;
       killSwitchEnabled: boolean;
+      spendLimitReached?: boolean;
       reason?: string;
       dailyLimit: number;
       dailyUsed: number;
@@ -998,6 +1014,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           headSwapDailyRemaining: parsed.data.headSwapDailyRemaining,
           headSwapKillSwitchEnabled: Boolean(parsed.data.headSwapKillSwitchEnabled),
           headSwapKillSwitchReason: parsed.data.headSwapKillSwitchReason || '',
+          headSwapSpendLimitReached: Boolean(parsed.data.headSwapSpendLimitReached),
           source: parsed.data.source || 'env_default_off',
           reason: parsed.data.reason || ''
         });
@@ -2725,6 +2742,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const prepareAvatarProfileCustomLook: AppContextType['prepareAvatarProfileCustomLook'] = async (
+    profileId,
+    payload
+  ) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to create a Custom Look Avatar.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          lookTemplateId: payload.lookTemplateId,
+          headSwapConsentAccepted: payload.headSwapConsentAccepted,
+          ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {})
+        })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        profile?: AiAvatarProfile;
+        headSwapCustomerCredits?: number;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        return {
+          ok: true,
+          profile: updated,
+          headSwapCustomerCredits: parsed.data.headSwapCustomerCredits ?? 0
+        };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not create your Custom Look right now.'
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        code: 'NETWORK_ERROR',
+        error: err?.message || 'Network error preparing Custom Look.'
+      };
+    }
+  };
+
   const deleteAiAvatarProfile: AppContextType['deleteAiAvatarProfile'] = async (profileId) => {
     if (!user) {
       setAuthModalOpen(true);
@@ -3064,6 +3132,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headSwapGate?: {
           enabled: boolean;
           killSwitchEnabled: boolean;
+          spendLimitReached?: boolean;
           reason?: string;
           dailyLimit: number;
           dailyUsed: number;
@@ -3395,6 +3464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshAiAvatarProfiles,
         createAiAvatarProfile,
         updateAiAvatarProfile,
+        prepareAvatarProfileCustomLook,
         deleteAiAvatarProfile,
         getAiAvatarQuote,
         startAiAvatarLipSync,

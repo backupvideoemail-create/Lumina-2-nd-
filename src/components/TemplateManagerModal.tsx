@@ -487,7 +487,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     adminRuns: number;
     customerFreeRuns: number;
     estimatedOwnerCostUsd: number;
+    ownerSpendLimitUsd?: number;
+    ownerSpendRemainingUsd?: number;
+    spendLimitReached?: boolean;
   } | null>(null);
+  const [ownerSpendLimitInput, setOwnerSpendLimitInput] = useState<string>('25');
   const [togglingHeadSwapGate, setTogglingHeadSwapGate] = useState(false);
 
   const fetchHeadSwapGate = useCallback(async () => {
@@ -497,7 +501,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       });
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
-      if (data?.gate) setHeadSwapGateState(data.gate);
+      if (data?.gate) {
+        setHeadSwapGateState(data.gate);
+        if (typeof data.gate.ownerSpendLimitUsd === 'number') {
+          setOwnerSpendLimitInput(String(data.gate.ownerSpendLimitUsd));
+        }
+      }
       if (data?.usageSummary) setHeadSwapUsageSummary(data.usageSummary);
     } catch {
       // Non-fatal
@@ -509,24 +518,61 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTogglingHeadSwapGate(true);
     try {
       const nextEnabled = !headSwapGateState.headSwapEnabled;
+      const parsedLimit = Number(ownerSpendLimitInput);
       const res = await fetch('/api/admin/ai-avatar/head-swap-gate', {
         method: 'PUT',
         headers: getAdminHeaders(),
         body: JSON.stringify({
           headSwapEnabled: nextEnabled,
           dailyLimitPerUser: headSwapGateState.dailyLimitPerUser || 3,
+          ...(Number.isFinite(parsedLimit) && parsedLimit >= 0 ? { ownerSpendLimitUsd: parsedLimit } : {}),
           reason: nextEnabled ? undefined : 'Temporarily paused by Admin for maintenance.'
         })
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.gate) {
         setHeadSwapGateState(data.gate);
+        if (data?.usageSummary) setHeadSwapUsageSummary(data.usageSummary);
         showNotification(`Custom Look Head Swap ${data.gate.headSwapEnabled ? 'RESUMED' : 'PAUSED'}.`);
       } else {
         showNotification(data?.error || 'Could not update Head Swap switch.', 'error');
       }
     } catch {
       showNotification('Network error updating Head Swap switch.', 'error');
+    } finally {
+      setTogglingHeadSwapGate(false);
+    }
+  };
+
+  const handleSaveOwnerSpendLimit = async () => {
+    if (!headSwapGateState || togglingHeadSwapGate) return;
+    const parsedLimit = Number(ownerSpendLimitInput);
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      showNotification('Enter a valid non-negative USD spend limit.', 'error');
+      return;
+    }
+    setTogglingHeadSwapGate(true);
+    try {
+      const res = await fetch('/api/admin/ai-avatar/head-swap-gate', {
+        method: 'PUT',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({
+          headSwapEnabled: headSwapGateState.headSwapEnabled,
+          dailyLimitPerUser: headSwapGateState.dailyLimitPerUser || 3,
+          ownerSpendLimitUsd: parsedLimit
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.gate) {
+        setHeadSwapGateState(data.gate);
+        setOwnerSpendLimitInput(String(data.gate.ownerSpendLimitUsd ?? parsedLimit));
+        if (data?.usageSummary) setHeadSwapUsageSummary(data.usageSummary);
+        showNotification(`Owner Head Swap spend limit updated to $${Number(data.gate.ownerSpendLimitUsd ?? parsedLimit).toFixed(2)}.`);
+      } else {
+        showNotification(data?.error || 'Could not update spend limit.', 'error');
+      }
+    } catch {
+      showNotification('Network error updating spend limit.', 'error');
     } finally {
       setTogglingHeadSwapGate(false);
     }
@@ -4511,27 +4557,50 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         <p className="text-[11px] text-stone-300 tabular-nums">
                           Launch Charge: FREE (0 Credits) · Limit: {headSwapGateState.dailyLimitPerUser}/user/day · Est. Owner Cost: $0.025/run
                           {headSwapUsageSummary
-                            ? ` · Runs: ${headSwapUsageSummary.totalRuns} (${headSwapUsageSummary.customerFreeRuns} free / ${headSwapUsageSummary.adminRuns} admin, $${headSwapUsageSummary.estimatedOwnerCostUsd.toFixed(3)})`
+                            ? ` · Runs: ${headSwapUsageSummary.totalRuns} (${headSwapUsageSummary.customerFreeRuns} free / ${headSwapUsageSummary.adminRuns} admin, $${headSwapUsageSummary.estimatedOwnerCostUsd.toFixed(3)} / $${(headSwapUsageSummary.ownerSpendLimitUsd ?? headSwapGateState.ownerSpendLimitUsd ?? 25).toFixed(2)})`
                             : ''}
+                          {headSwapUsageSummary?.spendLimitReached ? ' · SPEND LIMIT REACHED' : ''}
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={togglingHeadSwapGate}
-                      onClick={handleToggleHeadSwapGate}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 ${
-                        headSwapGateState.headSwapEnabled
-                          ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40'
-                          : 'bg-emerald-500 hover:bg-emerald-400 text-stone-950'
-                      }`}
-                    >
-                      {togglingHeadSwapGate
-                        ? 'Updating...'
-                        : headSwapGateState.headSwapEnabled
-                        ? 'Pause Head Swap'
-                        : 'Resume Head Swap'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1.5 text-[11px] text-stone-300">
+                        <span>Spend Cap $</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          step={1}
+                          value={ownerSpendLimitInput}
+                          onChange={(e) => setOwnerSpendLimitInput(e.target.value)}
+                          className="w-16 rounded-lg border border-white/15 bg-black/40 px-2 py-1 text-xs font-semibold text-white tabular-nums outline-none focus:border-[#f5d77f]"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={togglingHeadSwapGate}
+                        onClick={handleSaveOwnerSpendLimit}
+                        className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-stone-100 cursor-pointer disabled:opacity-50"
+                      >
+                        Save Cap
+                      </button>
+                      <button
+                        type="button"
+                        disabled={togglingHeadSwapGate}
+                        onClick={handleToggleHeadSwapGate}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 ${
+                          headSwapGateState.headSwapEnabled
+                            ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40'
+                            : 'bg-emerald-500 hover:bg-emerald-400 text-stone-950'
+                        }`}
+                      >
+                        {togglingHeadSwapGate
+                          ? 'Updating...'
+                          : headSwapGateState.headSwapEnabled
+                          ? 'Pause Head Swap'
+                          : 'Resume Head Swap'}
+                      </button>
+                    </div>
                   </div>
                 )}
 

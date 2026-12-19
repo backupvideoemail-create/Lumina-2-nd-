@@ -821,12 +821,22 @@ export const AVATAR_LOOK_CATEGORIES = [
 
 export type AvatarLookCategory = (typeof AVATAR_LOOK_CATEGORIES)[number];
 export type AvatarLookPose = 'sitting' | 'standing';
+export const AVATAR_LOOK_BODY_BUILDS = [
+  'slim',
+  'average',
+  'athletic_broad',
+  'fuller'
+] as const;
+export type AvatarLookBodyBuild = (typeof AVATAR_LOOK_BODY_BUILDS)[number];
 
 export interface AvatarLookMetadata {
   enabled: boolean;
   category: AvatarLookCategory;
   pose: AvatarLookPose;
   singlePersonVerified: boolean;
+  bodyBuild?: AvatarLookBodyBuild;
+  headAngle?: string;
+  backgroundSummary?: string;
   outfitSummary?: string;
   framingNote?: string;
 }
@@ -854,6 +864,7 @@ export interface AvatarHeadSwapGateConfig {
   headSwapEnabled: boolean;
   reason: string;
   dailyLimitPerUser: number;
+  ownerSpendLimitUsd?: number;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -871,6 +882,7 @@ export interface AiAvatarGateState {
   headSwapDailyRemaining?: number;
   headSwapKillSwitchEnabled?: boolean;
   headSwapKillSwitchReason?: string;
+  headSwapSpendLimitReached?: boolean;
   source: 'env_default_off' | 'runtime_config';
   reason: string;
 }
@@ -933,6 +945,16 @@ export interface AiAvatarProfile {
   voiceConsentAccepted: boolean;
   photoConsent?: AiAvatarConsentRecord;
   voiceConsent?: AiAvatarConsentRecord;
+  preparedAvatarPhotoFileId?: string;
+  preparedAvatarPreviewUrl?: string;
+  preparedAvatarLookTemplateId?: string;
+  preparedAvatarLookTitle?: string;
+  preparedAvatarLookCategory?: AvatarLookCategory;
+  preparedAvatarLookPose?: AvatarLookPose;
+  preparedAvatarSourcePhotoFileId?: string;
+  preparedAvatarSourcePhotoVersion?: number;
+  preparedAvatarCreatedAt?: string;
+  preparedAvatarConsentAuditRef?: string;
   status?: 'active' | 'deleted';
   createdAt: string;
   updatedAt?: string;

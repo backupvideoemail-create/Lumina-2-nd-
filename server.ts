@@ -188,6 +188,7 @@ import {
 import { normalizeFaceSwapCategoriesList } from './src/utils/templateCatalogFilter.ts';
 import {
   AVATAR_LOOK_CATEGORIES,
+  AVATAR_LOOK_BODY_BUILDS,
   AVATAR_PERFORMANCE_PRESETS
 } from './src/types/index.ts';
 import type {
@@ -219,6 +220,7 @@ import type {
   AvatarLookMetadata,
   AvatarLookCategory,
   AvatarLookPose,
+  AvatarLookBodyBuild,
   AvatarPerformanceStyle,
   AvatarLookTemplateItem,
   AiAvatarCustomLookQuoteResponse
@@ -4518,6 +4520,18 @@ function validateAndNormalizeAvatarLookMetadata(
     pose,
     singlePersonVerified
   };
+  if (
+    typeof obj.bodyBuild === 'string' &&
+    AVATAR_LOOK_BODY_BUILDS.includes(obj.bodyBuild as AvatarLookBodyBuild)
+  ) {
+    clean.bodyBuild = obj.bodyBuild as AvatarLookBodyBuild;
+  }
+  if (typeof obj.headAngle === 'string' && obj.headAngle.trim()) {
+    clean.headAngle = obj.headAngle.trim().slice(0, 80);
+  }
+  if (typeof obj.backgroundSummary === 'string' && obj.backgroundSummary.trim()) {
+    clean.backgroundSummary = obj.backgroundSummary.trim().slice(0, 120);
+  }
   if (typeof obj.outfitSummary === 'string' && obj.outfitSummary.trim()) {
     clean.outfitSummary = obj.outfitSummary.trim().slice(0, 120);
   }
@@ -4551,7 +4565,34 @@ function mapGenerationToAvatarStage(gen: Generation): AiAvatarJobStage {
   return 'preparing_audio';
 }
 
+function resolveEffectiveAvatarPhoto(profile: AiAvatarProfile): {
+  fileId: string;
+  previewUrl: string;
+  isPreparedCustomLook: boolean;
+} {
+  const hasMatchingPrepared =
+    Boolean(profile.preparedAvatarPhotoFileId) &&
+    Boolean(profile.photoFileId) &&
+    profile.preparedAvatarSourcePhotoFileId === profile.photoFileId;
+  if (hasMatchingPrepared && profile.preparedAvatarPhotoFileId) {
+    return {
+      fileId: profile.preparedAvatarPhotoFileId,
+      previewUrl: profile.preparedAvatarPreviewUrl || `/api/media/${profile.preparedAvatarPhotoFileId}`,
+      isPreparedCustomLook: true
+    };
+  }
+  return {
+    fileId: profile.photoFileId || '',
+    previewUrl: profile.photoPreviewUrl || (profile.photoFileId ? `/api/media/${profile.photoFileId}` : ''),
+    isPreparedCustomLook: false
+  };
+}
+
 function sanitizeAvatarProfileForClient(profile: AiAvatarProfile): AiAvatarProfile {
+  const hasMatchingPrepared =
+    Boolean(profile.preparedAvatarPhotoFileId) &&
+    Boolean(profile.photoFileId) &&
+    profile.preparedAvatarSourcePhotoFileId === profile.photoFileId;
   return {
     id: profile.id,
     userId: profile.userId,
@@ -4567,6 +4608,20 @@ function sanitizeAvatarProfileForClient(profile: AiAvatarProfile): AiAvatarProfi
     voiceConsentAccepted: Boolean(profile.voiceConsentAccepted && profile.voiceConsent?.accepted),
     photoConsent: profile.photoConsent,
     ...(profile.voiceConsent ? { voiceConsent: profile.voiceConsent } : {}),
+    ...(hasMatchingPrepared
+      ? {
+          preparedAvatarPhotoFileId: profile.preparedAvatarPhotoFileId,
+          preparedAvatarPreviewUrl: profile.preparedAvatarPreviewUrl,
+          preparedAvatarLookTemplateId: profile.preparedAvatarLookTemplateId,
+          preparedAvatarLookTitle: profile.preparedAvatarLookTitle,
+          preparedAvatarLookCategory: profile.preparedAvatarLookCategory,
+          preparedAvatarLookPose: profile.preparedAvatarLookPose,
+          preparedAvatarSourcePhotoFileId: profile.preparedAvatarSourcePhotoFileId,
+          preparedAvatarSourcePhotoVersion: profile.preparedAvatarSourcePhotoVersion,
+          preparedAvatarCreatedAt: profile.preparedAvatarCreatedAt,
+          preparedAvatarConsentAuditRef: profile.preparedAvatarConsentAuditRef
+        }
+      : {}),
     status: profile.status || 'active',
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt
@@ -4592,8 +4647,9 @@ function getAiAvatarGateState(): AiAvatarGateState {
   const modeBPresetReady = modeBEnabledByFlag && modeAReady && hasGeminiKey && geminiTtsRegistered;
   const modeBReady = modeBEnabledByFlag && (modeBMyVoiceReady || modeBPresetReady);
   const hsGate = prodDb.getHeadSwapGate();
-  const headSwapEnabled = Boolean(enabled && hsGate.headSwapEnabled !== false);
-  const headSwapReady = Boolean(modeAReady && headSwapRegistered && hsGate.headSwapEnabled !== false);
+  const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun);
+  const headSwapEnabled = Boolean(enabled && hsGate.headSwapEnabled !== false && !spendCheck.reached);
+  const headSwapReady = Boolean(modeAReady && headSwapRegistered && hsGate.headSwapEnabled !== false && !spendCheck.reached);
   return {
     enabled,
     providerReady: modeAReady,
@@ -4606,6 +4662,7 @@ function getAiAvatarGateState(): AiAvatarGateState {
     headSwapDailyLimit: hsGate.dailyLimitPerUser || 3,
     headSwapKillSwitchEnabled: hsGate.headSwapEnabled !== false,
     headSwapKillSwitchReason: hsGate.reason,
+    headSwapSpendLimitReached: spendCheck.reached,
     source: enabled ? 'runtime_config' : 'env_default_off',
     reason: !enabled
       ? 'AI Avatar Studio is currently unavailable (AI_AVATAR_ENABLED=false).'
@@ -4620,13 +4677,17 @@ function getAiAvatarGateState(): AiAvatarGateState {
 app.get('/api/features/ai-avatar', async (req, res) => {
   const baseGate = getAiAvatarGateState();
   const hsGate = await prodDb.getHeadSwapGateAuthoritative().catch(() => prodDb.getHeadSwapGate());
+  const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun);
   const gate: AiAvatarGateState = {
     ...baseGate,
-    headSwapEnabled: Boolean(baseGate.enabled && hsGate.headSwapEnabled !== false),
-    headSwapReady: Boolean(baseGate.modeAReady && getRegisteredModelEntry(HEAD_SWAP_MODEL_ID) && hsGate.headSwapEnabled !== false),
+    headSwapEnabled: Boolean(baseGate.enabled && hsGate.headSwapEnabled !== false && !spendCheck.reached),
+    headSwapReady: Boolean(baseGate.modeAReady && getRegisteredModelEntry(HEAD_SWAP_MODEL_ID) && hsGate.headSwapEnabled !== false && !spendCheck.reached),
     headSwapDailyLimit: hsGate.dailyLimitPerUser || 3,
     headSwapKillSwitchEnabled: hsGate.headSwapEnabled !== false,
-    headSwapKillSwitchReason: hsGate.reason
+    headSwapKillSwitchReason: spendCheck.reached
+      ? 'Custom Look setup is temporarily paused. You can still save your original Avatar Profile.'
+      : hsGate.reason,
+    headSwapSpendLimitReached: spendCheck.reached
   };
   const maybeUser = getAuthenticatedUser(req);
   if (maybeUser?.id) {
@@ -4653,13 +4714,14 @@ app.get('/api/admin/ai-avatar/head-swap-gate', requireAdmin, async (_req, res) =
 app.put('/api/admin/ai-avatar/head-swap-gate', requireAdmin, async (req, res) => {
   try {
     const adminUser = ((req as any).user as UserProfile) || getAuthenticatedUser(req);
-    const { headSwapEnabled, dailyLimitPerUser, reason } = req.body || {};
+    const { headSwapEnabled, dailyLimitPerUser, ownerSpendLimitUsd, reason } = req.body || {};
     if (typeof headSwapEnabled !== 'boolean') {
       return res.status(400).json({ error: 'headSwapEnabled boolean is required.' });
     }
     const gate = await prodDb.setHeadSwapGate({
       headSwapEnabled,
       dailyLimitPerUser: typeof dailyLimitPerUser === 'number' ? dailyLimitPerUser : undefined,
+      ownerSpendLimitUsd: typeof ownerSpendLimitUsd === 'number' ? ownerSpendLimitUsd : undefined,
       reason: typeof reason === 'string' ? reason : undefined,
       updatedBy: adminUser?.email || 'authorized_admin'
     });
@@ -4668,10 +4730,10 @@ app.put('/api/admin/ai-avatar/head-swap-gate', requireAdmin, async (req, res) =>
         actorEmail: adminUser.email,
         action: 'SYSTEM_CONFIG_UPDATED',
         targetId: 'avatar_head_swap_gate',
-        details: `Custom Look Head Swap gate set to ${gate.headSwapEnabled ? 'ENABLED' : 'PAUSED'} (dailyLimit=${gate.dailyLimitPerUser}/user).`
+        details: `Custom Look Head Swap gate set to ${gate.headSwapEnabled ? 'ENABLED' : 'PAUSED'} (dailyLimit=${gate.dailyLimitPerUser}/user, ownerSpendLimitUsd=$${gate.ownerSpendLimitUsd ?? 25}).`
       }).catch(() => {});
     }
-    return res.json({ success: true, gate });
+    return res.json({ success: true, gate, usageSummary: prodDb.getHeadSwapUsageSummary() });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to update Head Swap kill switch.' });
   }
@@ -4831,6 +4893,7 @@ app.patch('/api/ai-avatar/profiles/:profileId', requireAuth, rateLimit(60000, 20
     voiceSampleName,
     voiceConsentAccepted,
     removeVoiceSample,
+    removePreparedLook,
     videoClipBase64,
     videoClipUrl,
     videoClipName
@@ -4909,6 +4972,7 @@ app.patch('/api/ai-avatar/profiles/:profileId', requireAuth, rateLimit(60000, 20
           }
         : {}),
       ...(removeVoiceSample ? { removeVoiceSample: true } : {}),
+      ...(removePreparedLook === true ? { removePreparedLook: true } : {}),
       ...(newVoiceStored
         ? {
             newVoiceSampleFileId: newVoiceStored.fileId,
@@ -4965,6 +5029,397 @@ app.delete('/api/ai-avatar/profiles/:profileId', requireAuth, rateLimit(60000, 2
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to delete Avatar Profile.' });
+  }
+});
+
+// In-flight idempotency guard for one-time profile Custom Look Head Swap
+const profileHeadSwapLocks = new Map<string, { status: 'in_flight' | 'completed' | 'ambiguous'; updatedAtMs: number }>();
+
+// POST /api/ai-avatar/profiles/:profileId/prepare-custom-look
+// One-time Head Swap during Avatar Profile setup. Saves preparedAvatarPhotoFileId separately
+// so original photoFileId and consent remain intact. Mode A & Mode B reuse it automatically.
+app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, rateLimit(60000, 10), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const { profileId } = req.params;
+  const isAdminUser = isServerVerifiedAdmin(user);
+  const { lookTemplateId, headSwapConsentAccepted, idempotencyKey, body_image, bodyGuidePhotoBase64 } = req.body || {};
+
+  // Strictly refuse unsupported body_image parameter
+  if (body_image !== undefined) {
+    return res.status(400).json({
+      error: 'Unsupported parameter body_image rejected. Full Body Photo is a local template-matching guide only.',
+      code: 'UNSUPPORTED_BODY_IMAGE_PARAM'
+    });
+  }
+  // Full Body Photo is kept on-device only and never uploaded or stored
+  void bodyGuidePhotoBase64;
+
+  const cleanKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim().slice(0, 120) : '';
+  const lockKey = cleanKey ? `${user.id}:${profileId}:${cleanKey}` : '';
+  if (lockKey) {
+    const existingLock = profileHeadSwapLocks.get(lockKey);
+    if (existingLock && Date.now() - existingLock.updatedAtMs < 10 * 60 * 1000) {
+      if (existingLock.status === 'in_flight') {
+        return res.status(409).json({
+          error: 'Your Custom Look is already being prepared. Please wait a moment.',
+          code: 'HEAD_SWAP_IN_FLIGHT'
+        });
+      }
+      if (existingLock.status === 'ambiguous') {
+        return res.status(409).json({
+          error: 'A previous look preparation request had an uncertain status. Please refresh before trying again.',
+          code: 'HEAD_SWAP_SUBMISSION_UNKNOWN'
+        });
+      }
+      if (existingLock.status === 'completed') {
+        const refreshed = await prodDb.getAvatarProfileAuthoritative(profileId);
+        if (refreshed && refreshed.userId === user.id && refreshed.status !== 'deleted') {
+          return res.json({
+            success: true,
+            profile: sanitizeAvatarProfileForClient(refreshed),
+            headSwapCustomerCredits: 0,
+            idempotentReplay: true
+          });
+        }
+      }
+    }
+  }
+
+  const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
+  if (!profileCheck.ok) {
+    return res.status(profileCheck.status).json({ error: profileCheck.error, code: profileCheck.code });
+  }
+  const profile = profileCheck.profile;
+
+  if (headSwapConsentAccepted !== true) {
+    return res.status(400).json({
+      error: 'Please accept the Custom Look permission checkbox before creating your look.',
+      code: 'HEAD_SWAP_CONSENT_REQUIRED'
+    });
+  }
+
+  const baseGate = getAiAvatarGateState();
+  if (!baseGate.enabled || !baseGate.modeAReady || !getRegisteredModelEntry(HEAD_SWAP_MODEL_ID)) {
+    return res.status(503).json({
+      error: 'Custom Look setup is temporarily unavailable. You can still save your original Avatar.',
+      code: 'HEAD_SWAP_UNAVAILABLE'
+    });
+  }
+
+  const hsGate = await prodDb.getHeadSwapGateAuthoritative();
+  if (!hsGate.headSwapEnabled) {
+    return res.status(503).json({
+      error: hsGate.reason || 'Custom Look setup is temporarily paused. You can still save your original Avatar.',
+      code: 'HEAD_SWAP_PAUSED'
+    });
+  }
+
+  const launchPricing = resolveHeadSwapLaunchCharge({ isAdminFree: isAdminUser });
+  const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(launchPricing.ownerEstimatedCostUsd);
+  if (spendCheck.reached) {
+    return res.status(503).json({
+      error: 'Custom Look setup is temporarily paused. You can still save your original Avatar.',
+      code: 'HEAD_SWAP_SPEND_LIMIT_REACHED'
+    });
+  }
+
+  const dailyUsage = await prodDb.getHeadSwapDailyUsageAuthoritative(user.id);
+  if (!isAdminUser && dailyUsage.remaining <= 0) {
+    return res.status(429).json({
+      error: 'Custom Look setup limit reached for today. Please try again tomorrow, or keep your original Avatar.',
+      code: 'HEAD_SWAP_DAILY_LIMIT_REACHED'
+    });
+  }
+
+  const cleanTemplateId = typeof lookTemplateId === 'string' ? lookTemplateId.trim() : '';
+  if (!cleanTemplateId) {
+    return res.status(400).json({
+      error: 'Please select an Avatar Look template.',
+      code: 'LOOK_TEMPLATE_REQUIRED'
+    });
+  }
+
+  const template = prodDb.getTemplates().find((t) => t.id === cleanTemplateId && t.isActive !== false);
+  if (!template || template.isCouple === true || !template.avatarLook?.enabled || template.avatarLook.singlePersonVerified !== true) {
+    return res.status(400).json({
+      error: 'Selected Avatar Look template is not available for Custom Look setup.',
+      code: 'INVALID_LOOK_TEMPLATE'
+    });
+  }
+
+  if (lockKey) {
+    profileHeadSwapLocks.set(lockKey, { status: 'in_flight', updatedAtMs: Date.now() });
+  }
+
+  const hsRunId = `phs_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  let savedPrepared: { fileId: string; publicUrl: string } | null = null;
+  let usageRecorded = false;
+  let consumedDailyQuotaDateKey: string | null = null;
+
+  try {
+    // Load template image & existing original Face Photo (no duplicate upload required)
+    const [tplImgRes, faceLoaded] = await Promise.all([
+      resolveLookTemplateImageBuffer(template),
+      mediaStorage.getAuthorizedMediaBuffer(profile.photoFileId!, user.id)
+    ]);
+
+    if (!tplImgRes.ok) {
+      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      return res.status(tplImgRes.status).json({ error: sanitizeCustomLookCustomerError(tplImgRes.error), code: tplImgRes.code });
+    }
+    if (!faceLoaded || !faceLoaded.buffer || faceLoaded.buffer.length === 0) {
+      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      return res.status(404).json({ error: 'Saved face photo could not be read from private storage.', code: 'AVATAR_PHOTO_NOT_FOUND' });
+    }
+    const faceFmt = detectMediaFormatFromBuffer(faceLoaded.buffer);
+    if (!faceFmt || (faceFmt.ext !== 'jpg' && faceFmt.ext !== 'png' && faceFmt.ext !== 'webp')) {
+      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      return res.status(400).json({ error: 'Saved face photo format is invalid.', code: 'INVALID_AVATAR_PHOTO_FORMAT' });
+    }
+
+    const wsDeps = getWaveSpeedRuntimeDeps();
+    const [tplUpload, faceUpload] = await Promise.all([
+      aiRouter.uploadWaveSpeedAvatarMedia(
+        {
+          bytes: tplImgRes.buffer,
+          kind: 'image',
+          contentType: tplImgRes.mimeType,
+          originalFilename: `look_template.${tplImgRes.ext}`
+        },
+        wsDeps
+      ),
+      aiRouter.uploadWaveSpeedAvatarMedia(
+        {
+          bytes: faceLoaded.buffer,
+          kind: 'image',
+          contentType: faceFmt.mimeType,
+          originalFilename: `face.${faceFmt.ext}`
+        },
+        wsDeps
+      )
+    ]);
+
+    if (!tplUpload.ok || !faceUpload.ok) {
+      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      return res.status(502).json({
+        error: 'Could not prepare your photos right now. Please try again in a moment.',
+        code: 'HEAD_SWAP_UPLOAD_FAILED'
+      });
+    }
+
+    // Reserve daily quota before calling provider (non-admin)
+    if (!isAdminUser) {
+      const qRes = await prodDb.consumeHeadSwapDailyQuotaAuthoritative({
+        userId: user.id,
+        isAdmin: false,
+        dailyLimit: dailyUsage.limit,
+        ownerCostUsd: launchPricing.ownerEstimatedCostUsd
+      });
+      if (!qRes.allowed) {
+        if (lockKey) profileHeadSwapLocks.delete(lockKey);
+        return res.status(429).json({
+          error: 'Custom Look setup limit reached for today. Please try again tomorrow, or keep your original Avatar.',
+          code: 'HEAD_SWAP_DAILY_LIMIT_REACHED'
+        });
+      }
+      consumedDailyQuotaDateKey = qRes.dateKey;
+    }
+
+    // Submit ONCE to wavespeed-ai/image-head-swap (strictly NO body_image!)
+    const submitRes = await aiRouter.submitWaveSpeedHeadSwap(
+      {
+        templateImageUrl: tplUpload.downloadUrl,
+        faceImageUrl: faceUpload.downloadUrl,
+        outputFormat: 'jpeg'
+      },
+      wsDeps
+    );
+
+    if (submitRes.status === 'SUBMISSION_UNKNOWN') {
+      if (lockKey) profileHeadSwapLocks.set(lockKey, { status: 'ambiguous', updatedAtMs: Date.now() });
+      await prodDb.recordHeadSwapUsageLog({
+        userId: user.id,
+        isAdminFree: isAdminUser,
+        generationId: hsRunId,
+        lookTemplateId: template.id,
+        status: 'submitted',
+        ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
+        customerCredits: launchPricing.customerCredits
+      }).catch(() => {});
+      usageRecorded = true;
+      return res.status(502).json({
+        error: 'Could not confirm your Custom Look request. Please wait and check before retrying.',
+        code: 'HEAD_SWAP_SUBMISSION_UNKNOWN'
+      });
+    }
+
+    if (submitRes.status !== 'SUBMITTED') {
+      if (consumedDailyQuotaDateKey) {
+        await prodDb.releaseHeadSwapDailyQuotaAuthoritative(
+          user.id,
+          consumedDailyQuotaDateKey,
+          launchPricing.ownerEstimatedCostUsd
+        ).catch(() => {});
+        consumedDailyQuotaDateKey = null;
+      }
+      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      return res.status(502).json({
+        error: sanitizeCustomLookCustomerError((submitRes as any).message),
+        code: 'HEAD_SWAP_REJECTED'
+      });
+    }
+
+    await prodDb.recordHeadSwapUsageLog({
+      userId: user.id,
+      isAdminFree: isAdminUser,
+      generationId: hsRunId,
+      lookTemplateId: template.id,
+      status: 'submitted',
+      ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
+      customerCredits: launchPricing.customerCredits
+    }).catch(() => {});
+    usageRecorded = true;
+
+    // Bounded polling (zero blind POST retries)
+    let outputImageUrl = '';
+    let terminalFailure = '';
+    const maxPolls = isIsolatedTestEnv ? 6 : 24;
+    const pollDelayMs = isIsolatedTestEnv ? 20 : 2500;
+    for (let i = 0; i < maxPolls; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, pollDelayMs));
+      const pollRes = await aiRouter.pollWaveSpeedAvatarPrediction(
+        { predictionId: submitRes.predictionId, resultUrl: submitRes.resultUrl },
+        wsDeps
+      );
+      if (pollRes.state === 'completed' && pollRes.primaryOutputUrl) {
+        outputImageUrl = String(pollRes.primaryOutputUrl || '');
+        break;
+      }
+      if (pollRes.state === 'failed') {
+        terminalFailure = pollRes.providerError || 'Could not generate your Custom Look right now.';
+        break;
+      }
+    }
+
+    if (terminalFailure) {
+      if (consumedDailyQuotaDateKey) {
+        await prodDb.releaseHeadSwapDailyQuotaAuthoritative(
+          user.id,
+          consumedDailyQuotaDateKey,
+          launchPricing.ownerEstimatedCostUsd
+        ).catch(() => {});
+        consumedDailyQuotaDateKey = null;
+      }
+      await prodDb.recordHeadSwapUsageLog({
+        userId: user.id,
+        isAdminFree: isAdminUser,
+        generationId: hsRunId,
+        lookTemplateId: template.id,
+        status: 'failed',
+        ownerCostUsd: 0,
+        customerCredits: 0
+      }).catch(() => {});
+      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      return res.status(502).json({
+        error: sanitizeCustomLookCustomerError(terminalFailure),
+        code: 'HEAD_SWAP_FAILED'
+      });
+    }
+
+    if (!outputImageUrl) {
+      if (lockKey) profileHeadSwapLocks.set(lockKey, { status: 'ambiguous', updatedAtMs: Date.now() });
+      return res.status(202).json({
+        error: 'Your Custom Look is still processing. Please check back in a minute before trying again.',
+        code: 'HEAD_SWAP_STILL_PROCESSING'
+      });
+    }
+
+    // Download temporary provider URL promptly into Private R2 (never persist provider URL)
+    const downloaded = await safeFetchAllowedImageBuffer(outputImageUrl, {
+      strictR2Only: false,
+      maxBytes: 20 * 1024 * 1024,
+      timeoutMs: 25000,
+      ...(isIsolatedTestEnv && testWaveSpeedFetchOverride
+        ? {
+            fetchImpl: ((input: URL | RequestInfo, init?: RequestInit) => {
+              const targetUrl =
+                typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+              return testWaveSpeedFetchOverride!(targetUrl, init);
+            }) as typeof fetch
+          }
+        : {}),
+      ...(isIsolatedTestEnv && testWaveSpeedDnsOverride ? { dnsLookup: testWaveSpeedDnsOverride } : {})
+    });
+    const outFmt = detectMediaFormatFromBuffer(downloaded.buffer);
+    if (!outFmt || (outFmt.ext !== 'jpg' && outFmt.ext !== 'png' && outFmt.ext !== 'webp')) {
+      throw new Error('Generated Custom Look image format was invalid.');
+    }
+
+    savedPrepared = await mediaStorage.saveMedia(
+      downloaded.buffer,
+      'avatar_headswap',
+      `avatar_headswap_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${outFmt.ext}`,
+      user.id,
+      false,
+      { requireR2: shouldRequirePrivateR2ForAvatar() }
+    );
+
+    const updated = await prodDb.updateAvatarProfileAtomic({
+      userId: user.id,
+      profileId,
+      preparedLook: {
+        fileId: savedPrepared.fileId,
+        previewUrl: savedPrepared.publicUrl,
+        lookTemplateId: template.id,
+        lookTitle: template.title,
+        lookCategory: template.avatarLook.category,
+        lookPose: template.avatarLook.pose,
+        sourcePhotoFileId: profile.photoFileId!,
+        sourcePhotoVersion: profile.photoMediaVersion || 1,
+        consentPolicyVersion: 'avatar_head_swap_profile_v1'
+      }
+    });
+
+    await prodDb.recordHeadSwapUsageLog({
+      userId: user.id,
+      isAdminFree: isAdminUser,
+      generationId: hsRunId,
+      lookTemplateId: template.id,
+      status: 'completed',
+      ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
+      customerCredits: launchPricing.customerCredits
+    }).catch(() => {});
+
+    for (const oldFid of updated.replacedFileIds) {
+      if (!prodDb.isMediaFileReferencedByGenerationsOrProfiles(oldFid, profileId)) {
+        await mediaStorage.deleteMedia(oldFid).catch(() => {});
+      }
+    }
+
+    if (lockKey) profileHeadSwapLocks.set(lockKey, { status: 'completed', updatedAtMs: Date.now() });
+
+    return res.json({
+      success: true,
+      profile: sanitizeAvatarProfileForClient(updated.profile),
+      headSwapCustomerCredits: launchPricing.customerCredits
+    });
+  } catch (err: any) {
+    if (savedPrepared?.fileId) {
+      await mediaStorage.deleteMedia(savedPrepared.fileId).catch(() => {});
+    }
+    if (!usageRecorded && consumedDailyQuotaDateKey) {
+      await prodDb.releaseHeadSwapDailyQuotaAuthoritative(
+        user.id,
+        consumedDailyQuotaDateKey,
+        launchPricing.ownerEstimatedCostUsd
+      ).catch(() => {});
+      consumedDailyQuotaDateKey = null;
+    }
+    if (lockKey) profileHeadSwapLocks.delete(lockKey);
+    return res.status(500).json({
+      error: sanitizeCustomLookCustomerError(err?.message),
+      code: 'HEAD_SWAP_ERROR'
+    });
   }
 });
 
@@ -5156,8 +5611,9 @@ async function executeModeAQuoteWithWaveSpeed(params: {
     disclosureText: AVATAR_AUDIO_RIGHTS_DISCLOSURE
   });
 
-  // 4. Read Private Avatar Photo Bytes
-  const photoLoaded = await mediaStorage.getAuthorizedMediaBuffer(params.profile.photoFileId!, params.userId);
+  // 4. Read Private Avatar Photo Bytes (Central Resolver: Prepared Custom Look -> Original Photo)
+  const effectivePhoto = resolveEffectiveAvatarPhoto(params.profile);
+  const photoLoaded = await mediaStorage.getAuthorizedMediaBuffer(effectivePhoto.fileId, params.userId);
   if (!photoLoaded || !photoLoaded.buffer || photoLoaded.buffer.length === 0) {
     return {
       ok: false,
@@ -5301,7 +5757,7 @@ async function executeModeAQuoteWithWaveSpeed(params: {
     mode: 'lip_sync',
     userId: params.userId,
     profileId: params.profile.id,
-    photoFileId: params.profile.photoFileId!,
+    photoFileId: effectivePhoto.fileId,
     photoMediaVersion: params.profile.photoMediaVersion || 1,
     audioFileId,
     audioSha256,
@@ -5559,8 +6015,9 @@ async function executeModeBQuoteWithProviders(params: {
     };
   }
 
-  // Load saved Avatar portrait photo
-  const photoLoaded = await mediaStorage.getAuthorizedMediaBuffer(params.profile.photoFileId!, params.userId);
+  // Load saved Avatar portrait photo (Central Resolver: Prepared Custom Look -> Original Photo)
+  const effectivePhoto = resolveEffectiveAvatarPhoto(params.profile);
+  const photoLoaded = await mediaStorage.getAuthorizedMediaBuffer(effectivePhoto.fileId, params.userId);
   if (!photoLoaded || !photoLoaded.buffer || photoLoaded.buffer.length === 0) {
     return {
       ok: false,
@@ -5801,7 +6258,7 @@ async function executeModeBQuoteWithProviders(params: {
     mode: 'speak_script',
     userId: params.userId,
     profileId: params.profile.id,
-    photoFileId: params.profile.photoFileId!,
+    photoFileId: effectivePhoto.fileId,
     photoMediaVersion: params.profile.photoMediaVersion || 1,
     audioFileId: consentRefFileId,
     audioSha256: scriptSha256,
@@ -6502,6 +6959,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     let modeBVoiceConsentAuditRef: string | undefined;
     let audioRightsRecord: NonNullable<Generation['audioRightsConsent']>;
 
+    const effectiveProfilePhoto = resolveEffectiveAvatarPhoto(profile);
     if (isModeB && parsedModeB) {
       const canReuseModeBCache =
         Boolean(cachedQuote) &&
@@ -6509,7 +6967,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         cachedQuote!.userId === user.id &&
         cachedQuote!.profileId === profile.id &&
         cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
-        cachedQuote!.photoFileId === profile.photoFileId &&
+        cachedQuote!.photoFileId === effectiveProfilePhoto.fileId &&
         cachedQuote!.voiceMode === parsedModeB.voiceMode &&
         cachedQuote!.voiceLanguage === parsedModeB.voiceLanguage &&
         cachedQuote!.spokenScript === parsedModeB.spokenScript &&
@@ -6639,7 +7097,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         cachedQuote!.userId === user.id &&
         cachedQuote!.profileId === profile.id &&
         cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
-        cachedQuote!.photoFileId === profile.photoFileId &&
+        cachedQuote!.photoFileId === effectiveProfilePhoto.fileId &&
         (!audioFileId || cachedQuote!.audioFileId === extractMediaFileIdFromRef(String(audioFileId))) &&
         !audioBase64;
 
@@ -7002,11 +7460,11 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       status: 'processing',
       refundStatus: 'none',
       submissionState: 'DISPATCHING',
-      inputMediaUrl: `/api/media/${profile.photoFileId}`,
+      inputMediaUrl: `/api/media/${effectiveProfilePhoto.fileId}`,
       inputMediaFileIds:
         isModeB || !authoritativeQuote.audioFileId
-          ? [profile.photoFileId!]
-          : [profile.photoFileId!, authoritativeQuote.audioFileId],
+          ? [effectiveProfilePhoto.fileId]
+          : [effectiveProfilePhoto.fileId, authoritativeQuote.audioFileId],
       creditCost: requiredCredits,
       reservedCredits: requiredCredits,
       chargeStatus: isAuthorizedAdmin ? 'admin_free' : requiredCredits > 0 ? 'reserved' : 'admin_free',
@@ -7506,7 +7964,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           ...(presetTtsAudioFileId
             ? {
                 audioFileId: presetTtsAudioFileId,
-                inputMediaFileIds: [profile.photoFileId!, presetTtsAudioFileId],
+                inputMediaFileIds: [effectiveProfilePhoto.fileId, presetTtsAudioFileId],
                 speechStatus: 'completed' as const
               }
             : {}),
@@ -8188,6 +8646,10 @@ app.get('/api/ai-avatar/custom-look/templates', requireAuth, async (req, res) =>
       typeof req.query.category === 'string' && AVATAR_LOOK_CATEGORIES.includes(req.query.category as AvatarLookCategory)
         ? (req.query.category as AvatarLookCategory)
         : null;
+    const bodyBuildFilter =
+      typeof req.query.bodyBuild === 'string' && AVATAR_LOOK_BODY_BUILDS.includes(req.query.bodyBuild as AvatarLookBodyBuild)
+        ? (req.query.bodyBuild as AvatarLookBodyBuild)
+        : null;
 
     const allTemplates = prodDb.getTemplates();
     const items: AvatarLookTemplateItem[] = allTemplates
@@ -8195,6 +8657,7 @@ app.get('/api/ai-avatar/custom-look/templates', requireAuth, async (req, res) =>
         if (t.isActive === false || t.isCouple === true) return false;
         if (!t.avatarLook?.enabled || t.avatarLook?.singlePersonVerified !== true) return false;
         if (categoryFilter && t.avatarLook.category !== categoryFilter) return false;
+        if (bodyBuildFilter && t.avatarLook.bodyBuild !== bodyBuildFilter) return false;
         return true;
       })
       .sort((a, b) => (a.sortOrder ?? 9999) - (b.sortOrder ?? 9999))
@@ -8219,8 +8682,13 @@ app.get('/api/ai-avatar/custom-look/templates', requireAuth, async (req, res) =>
       templates: items,
       categories: AVATAR_LOOK_CATEGORIES,
       headSwapGate: {
-        enabled: gate.enabled && gate.modeAReady && hsGate.headSwapEnabled,
+        enabled:
+          gate.enabled &&
+          gate.modeAReady &&
+          hsGate.headSwapEnabled &&
+          !prodDb.isHeadSwapOwnerSpendLimitReached(HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun).reached,
         killSwitchEnabled: !hsGate.headSwapEnabled,
+        spendLimitReached: prodDb.isHeadSwapOwnerSpendLimitReached(HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun).reached,
         reason: !hsGate.headSwapEnabled ? hsGate.reason : gate.reason,
         dailyLimit: dailyUsage.limit,
         dailyUsed: dailyUsage.used,
@@ -19225,6 +19693,8 @@ app.delete('/api/generations/:id', requireAuth, async (req, res) => {
   for (const profile of Object.values(prodDb.raw.avatarProfiles || {})) {
     addProtectedRef(profile.photoFileId);
     addProtectedRef(profile.photoPreviewUrl);
+    addProtectedRef(profile.preparedAvatarPhotoFileId);
+    addProtectedRef(profile.preparedAvatarPreviewUrl);
     addProtectedRef(profile.voiceSampleFileId);
     addProtectedRef(profile.voiceSamplePreviewUrl);
   }

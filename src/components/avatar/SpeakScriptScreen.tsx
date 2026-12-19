@@ -380,7 +380,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
         id: `avatar_speak_demo_${Date.now()}`,
         mode: 'speak_script',
         avatarName: selectedAvatar.name,
-        avatarPhotoUrl: selectedAvatar.photoPreviewUrl,
+        avatarPhotoUrl: selectedAvatar.preparedAvatarPreviewUrl || selectedAvatar.photoPreviewUrl,
         spokenScript: trimmedScript,
         voiceMode,
         voiceLanguage,
@@ -498,7 +498,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           mode: 'speak_script',
           avatarProfileId: selectedAvatar.id,
           avatarName: selectedAvatar.name,
-          avatarPhotoUrl: selectedAvatar.photoPreviewUrl,
+          avatarPhotoUrl: selectedAvatar.preparedAvatarPreviewUrl || selectedAvatar.photoPreviewUrl,
           spokenScript: trimmedScript,
           voiceMode,
           voiceLanguage,
@@ -644,7 +644,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                   className={`${isSelected ? FRAME : FRAME_OFF} min-w-[190px] shrink-0 cursor-pointer text-left ${avatars.length === 1 ? 'w-full' : ''} ${FOCUS}`}
                 >
                   <span className={`${isSelected ? INNER : INNER_OFF} flex min-h-[52px] items-center gap-3 px-2.5`}>
-                    <AuthorizedAvatarImage src={avatar.photoPreviewUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-white/30" />
+                    <AuthorizedAvatarImage src={avatar.preparedAvatarPreviewUrl || avatar.photoPreviewUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover object-top ring-1 ring-white/30" />
                     <span className="min-w-0 flex-1 truncate text-base font-bold text-white">{avatar.name}</span>
                     {avatars.length === 1 && <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />}
                   </span>

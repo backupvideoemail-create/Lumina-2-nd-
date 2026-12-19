@@ -645,6 +645,15 @@ export function normalizeTemplateForFirestore(tpl: Template): Template {
       pose: rawLook.pose === 'sitting' ? 'sitting' : 'standing',
       singlePersonVerified: rawLook.singlePersonVerified === true
     };
+    if (typeof rawLook.bodyBuild === 'string' && ['slim', 'average', 'athletic_broad', 'fuller'].includes(rawLook.bodyBuild)) {
+      cleanLook.bodyBuild = rawLook.bodyBuild as AvatarLookMetadata['bodyBuild'];
+    }
+    if (typeof rawLook.headAngle === 'string' && rawLook.headAngle.trim()) {
+      cleanLook.headAngle = rawLook.headAngle.trim().slice(0, 80);
+    }
+    if (typeof rawLook.backgroundSummary === 'string' && rawLook.backgroundSummary.trim()) {
+      cleanLook.backgroundSummary = rawLook.backgroundSummary.trim().slice(0, 120);
+    }
     if (typeof rawLook.outfitSummary === 'string' && rawLook.outfitSummary.trim()) {
       cleanLook.outfitSummary = rawLook.outfitSummary.trim().slice(0, 120);
     }
@@ -1774,6 +1783,7 @@ export class ProductionDatabase {
           headSwapEnabled: true,
           reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
           dailyLimitPerUser: 3,
+          ownerSpendLimitUsd: 25,
           updatedAt: new Date().toISOString()
         },
         avatarHeadSwapDailyQuotas: {},
@@ -2448,6 +2458,7 @@ export class ProductionDatabase {
         headSwapEnabled: true,
         reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
         dailyLimitPerUser: 3,
+        ownerSpendLimitUsd: 25,
         updatedAt: new Date().toISOString()
       },
       avatarHeadSwapDailyQuotas: {},
@@ -6816,6 +6827,7 @@ export class ProductionDatabase {
       for (const [docId, prof] of profileMap.entries()) {
         if (preservedProfileIds.has(docId) || (prof.id && preservedProfileIds.has(prof.id))) {
           if (prof.photoFileId) preservedMediaFileIds.add(path.basename(prof.photoFileId));
+          if (prof.preparedAvatarPhotoFileId) preservedMediaFileIds.add(path.basename(prof.preparedAvatarPhotoFileId));
           if (prof.voiceSampleFileId) preservedMediaFileIds.add(path.basename(prof.voiceSampleFileId));
         }
       }
@@ -7818,14 +7830,22 @@ export class ProductionDatabase {
      TWO-PHOTO HEAD SWAP AVATAR GATE, DAILY QUOTA (3/DAY) & OWNER COST LOG
   ========================================================================= */
   public getHeadSwapGate(): AvatarHeadSwapGateConfig {
-    return (
-      this.db.avatarHeadSwapGate || {
-        headSwapEnabled: true,
-        reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
-        dailyLimitPerUser: 3,
-        updatedAt: new Date().toISOString()
-      }
-    );
+    const raw = this.db.avatarHeadSwapGate;
+    return raw
+      ? {
+          ...raw,
+          ownerSpendLimitUsd:
+            typeof raw.ownerSpendLimitUsd === 'number' && Number.isFinite(raw.ownerSpendLimitUsd) && raw.ownerSpendLimitUsd >= 0
+              ? Number(raw.ownerSpendLimitUsd.toFixed(2))
+              : 25
+        }
+      : {
+          headSwapEnabled: true,
+          reason: 'Custom Look AI Avatar (Two-Photo Head Swap) is active.',
+          dailyLimitPerUser: 3,
+          ownerSpendLimitUsd: 25,
+          updatedAt: new Date().toISOString()
+        };
   }
 
   public async getHeadSwapGateAuthoritative(): Promise<AvatarHeadSwapGateConfig> {
@@ -7846,6 +7866,10 @@ export class ProductionDatabase {
               typeof data.dailyLimitPerUser === 'number' && data.dailyLimitPerUser > 0
                 ? Math.min(20, Math.floor(data.dailyLimitPerUser))
                 : 3,
+            ownerSpendLimitUsd:
+              typeof data.ownerSpendLimitUsd === 'number' && Number.isFinite(data.ownerSpendLimitUsd) && data.ownerSpendLimitUsd >= 0
+                ? Math.min(10000, Number(data.ownerSpendLimitUsd.toFixed(2)))
+                : 25,
             updatedAt: data.updatedAt || new Date().toISOString(),
             updatedBy: data.updatedBy
           };
@@ -7863,6 +7887,7 @@ export class ProductionDatabase {
     headSwapEnabled: boolean;
     reason?: string;
     dailyLimitPerUser?: number;
+    ownerSpendLimitUsd?: number;
     updatedBy?: string;
   }): Promise<AvatarHeadSwapGateConfig> {
     const current = await this.getHeadSwapGateAuthoritative();
@@ -7870,6 +7895,14 @@ export class ProductionDatabase {
       typeof params.dailyLimitPerUser === 'number' && Number.isFinite(params.dailyLimitPerUser) && params.dailyLimitPerUser >= 1
         ? Math.min(20, Math.floor(params.dailyLimitPerUser))
         : current.dailyLimitPerUser || 3;
+    const ownerSpendLimitUsd =
+      typeof params.ownerSpendLimitUsd === 'number' &&
+      Number.isFinite(params.ownerSpendLimitUsd) &&
+      params.ownerSpendLimitUsd >= 0
+        ? Math.min(10000, Number(params.ownerSpendLimitUsd.toFixed(2)))
+        : typeof current.ownerSpendLimitUsd === 'number' && Number.isFinite(current.ownerSpendLimitUsd)
+        ? Number(current.ownerSpendLimitUsd.toFixed(2))
+        : 25;
     const updated: AvatarHeadSwapGateConfig = {
       headSwapEnabled: Boolean(params.headSwapEnabled),
       reason:
@@ -7878,6 +7911,7 @@ export class ProductionDatabase {
           ? 'Custom Look AI Avatar (Two-Photo Head Swap) is active.'
           : 'Custom Look Head Swap is temporarily paused by Admin to protect API budget.'),
       dailyLimitPerUser: limit,
+      ownerSpendLimitUsd,
       updatedAt: new Date().toISOString(),
       updatedBy: params.updatedBy || 'authorized_admin'
     };
@@ -8089,6 +8123,9 @@ export class ProductionDatabase {
     adminRuns: number;
     customerFreeRuns: number;
     estimatedOwnerCostUsd: number;
+    ownerSpendLimitUsd: number;
+    ownerSpendRemainingUsd: number;
+    spendLimitReached: boolean;
     recentRuns: Array<{
       id: string;
       userId: string;
@@ -8108,12 +8145,37 @@ export class ProductionDatabase {
     const estimatedOwnerCostUsd = Number(
       completedOrSubmitted.reduce((sum, l) => sum + (Number(l.ownerCostUsd) || 0), 0).toFixed(4)
     );
+    const gate = this.getHeadSwapGate();
+    const ownerSpendLimitUsd =
+      typeof gate.ownerSpendLimitUsd === 'number' && Number.isFinite(gate.ownerSpendLimitUsd) && gate.ownerSpendLimitUsd >= 0
+        ? gate.ownerSpendLimitUsd
+        : 25;
+    const ownerSpendRemainingUsd = Number(Math.max(0, ownerSpendLimitUsd - estimatedOwnerCostUsd).toFixed(4));
     return {
       totalRuns: completedOrSubmitted.length,
       adminRuns,
       customerFreeRuns,
       estimatedOwnerCostUsd,
+      ownerSpendLimitUsd,
+      ownerSpendRemainingUsd,
+      spendLimitReached: estimatedOwnerCostUsd >= ownerSpendLimitUsd,
       recentRuns: logs.slice(0, 25)
+    };
+  }
+
+  public isHeadSwapOwnerSpendLimitReached(nextEstimatedCostUsd = 0.025): {
+    reached: boolean;
+    estimatedOwnerCostUsd: number;
+    ownerSpendLimitUsd: number;
+    ownerSpendRemainingUsd: number;
+  } {
+    const summary = this.getHeadSwapUsageSummary();
+    const projected = summary.estimatedOwnerCostUsd + Math.max(0, Number(nextEstimatedCostUsd) || 0);
+    return {
+      reached: projected > summary.ownerSpendLimitUsd + 1e-9 || summary.estimatedOwnerCostUsd >= summary.ownerSpendLimitUsd,
+      estimatedOwnerCostUsd: summary.estimatedOwnerCostUsd,
+      ownerSpendLimitUsd: summary.ownerSpendLimitUsd,
+      ownerSpendRemainingUsd: summary.ownerSpendRemainingUsd
     };
   }
 
@@ -8707,6 +8769,19 @@ export class ProductionDatabase {
     voiceConsentAccepted?: boolean;
     voicePolicyVersion?: string;
     removeVoiceSample?: boolean;
+    removePreparedLook?: boolean;
+    preparedLook?: {
+      fileId: string;
+      previewUrl: string;
+      lookTemplateId: string;
+      lookTitle: string;
+      lookCategory: AvatarLookMetadata['category'];
+      lookPose: AvatarLookMetadata['pose'];
+      sourcePhotoFileId: string;
+      sourcePhotoVersion: number;
+      consentPolicyVersion?: string;
+      createdAt?: string;
+    };
   }): Promise<{
     profile: AiAvatarProfile;
     replacedFileIds: string[];
@@ -8770,6 +8845,22 @@ export class ProductionDatabase {
         photoConsentAccepted: true,
         photoConsent: nextPhotoConsent
       };
+
+      // Owner rule: Replacing the original Face Photo automatically invalidates any prepared Custom Look
+      // created from the previous face so stale looks are never overwritten or reused with a new face.
+      if (existing.preparedAvatarPhotoFileId && !params.preparedLook) {
+        replacedFileIds.push(existing.preparedAvatarPhotoFileId);
+        delete updated.preparedAvatarPhotoFileId;
+        delete updated.preparedAvatarPreviewUrl;
+        delete updated.preparedAvatarLookTemplateId;
+        delete updated.preparedAvatarLookTitle;
+        delete updated.preparedAvatarLookCategory;
+        delete updated.preparedAvatarLookPose;
+        delete updated.preparedAvatarSourcePhotoFileId;
+        delete updated.preparedAvatarSourcePhotoVersion;
+        delete updated.preparedAvatarCreatedAt;
+        delete updated.preparedAvatarConsentAuditRef;
+      }
     }
 
     if (params.removeVoiceSample) {
@@ -8830,6 +8921,57 @@ export class ProductionDatabase {
       };
     }
 
+    if (params.removePreparedLook) {
+      if (existing.preparedAvatarPhotoFileId) {
+        replacedFileIds.push(existing.preparedAvatarPhotoFileId);
+      }
+      delete updated.preparedAvatarPhotoFileId;
+      delete updated.preparedAvatarPreviewUrl;
+      delete updated.preparedAvatarLookTemplateId;
+      delete updated.preparedAvatarLookTitle;
+      delete updated.preparedAvatarLookCategory;
+      delete updated.preparedAvatarLookPose;
+      delete updated.preparedAvatarSourcePhotoFileId;
+      delete updated.preparedAvatarSourcePhotoVersion;
+      delete updated.preparedAvatarCreatedAt;
+      delete updated.preparedAvatarConsentAuditRef;
+    } else if (params.preparedLook) {
+      if (
+        existing.preparedAvatarPhotoFileId &&
+        existing.preparedAvatarPhotoFileId !== params.preparedLook.fileId
+      ) {
+        replacedFileIds.push(existing.preparedAvatarPhotoFileId);
+      }
+      const preparedConsentAuditRef = `audit_headswap_${crypto.randomBytes(6).toString('hex')}`;
+      const preparedConsentAudit: AiAvatarConsentRecord = {
+        id: `avc_hs_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        profileId: existing.id,
+        userId: params.userId,
+        consentType: 'photo_likeness',
+        mediaFileId: params.preparedLook.fileId,
+        mediaVersion: updated.photoMediaVersion || 1,
+        policyVersion: params.preparedLook.consentPolicyVersion || 'avatar_head_swap_profile_v1',
+        accepted: true,
+        acceptedAt: nowIso,
+        auditRef: preparedConsentAuditRef,
+        status: 'active'
+      };
+      auditsToWrite.push(preparedConsentAudit);
+      updated = {
+        ...updated,
+        preparedAvatarPhotoFileId: params.preparedLook.fileId,
+        preparedAvatarPreviewUrl: params.preparedLook.previewUrl,
+        preparedAvatarLookTemplateId: params.preparedLook.lookTemplateId,
+        preparedAvatarLookTitle: params.preparedLook.lookTitle,
+        preparedAvatarLookCategory: params.preparedLook.lookCategory,
+        preparedAvatarLookPose: params.preparedLook.lookPose,
+        preparedAvatarSourcePhotoFileId: params.preparedLook.sourcePhotoFileId,
+        preparedAvatarSourcePhotoVersion: params.preparedLook.sourcePhotoVersion,
+        preparedAvatarCreatedAt: params.preparedLook.createdAt || nowIso,
+        preparedAvatarConsentAuditRef: preparedConsentAuditRef
+      };
+    }
+
     const fsDb = this.firestoreDb;
     if (fsDb && typeof fsDb.runTransaction === 'function') {
       await fsDb.runTransaction(async (t: any) => {
@@ -8871,7 +9013,11 @@ export class ProductionDatabase {
     for (const p of allProfiles) {
       if (ignoreProfileId && p.id === ignoreProfileId) continue;
       if (p.status === 'deleted') continue;
-      if (p.photoFileId === fileId || p.voiceSampleFileId === fileId) return true;
+      if (
+        p.photoFileId === fileId ||
+        p.preparedAvatarPhotoFileId === fileId ||
+        p.voiceSampleFileId === fileId
+      ) return true;
     }
     return false;
   }
@@ -8916,9 +9062,11 @@ export class ProductionDatabase {
     this.db.avatarProfiles[profileId] = deletedProfile;
     this.save();
 
-    const candidateFiles = [existing.photoFileId, existing.voiceSampleFileId].filter(
-      (fid): fid is string => Boolean(fid && fid.trim())
-    );
+    const candidateFiles = [
+      existing.photoFileId,
+      existing.preparedAvatarPhotoFileId,
+      existing.voiceSampleFileId
+    ].filter((fid): fid is string => Boolean(fid && fid.trim()));
     const safeToDeleteMediaFileIds: string[] = [];
     const retainedMediaFileIds: string[] = [];
 
