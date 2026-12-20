@@ -137,6 +137,7 @@ const AppContent: React.FC = () => {
   const { activeTab, templateManagerOpen, setTemplateManagerOpen, diagnosticsModalOpen, setDiagnosticsModalOpen, adminDashboardOpen, setAdminDashboardOpen, selectedTemplate, setLegalModal, faceSwapHelpOpen, setFaceSwapHelpOpen, faceSwapHelpPlacement, faceSwapModalOpen } = useApp();
   const [screenshotWarning, setScreenshotWarning] = useState(false);
   const [isWindowBlurred, setIsWindowBlurred] = useState(false);
+  const [returnToAdminDashboard, setReturnToAdminDashboard] = useState(false);
 
   // Sync direct web URL routes (/privacy, /terms, /refund, /delete-account) used by Android & Play Console
   useEffect(() => {
@@ -323,13 +324,36 @@ const AppContent: React.FC = () => {
             />
           )}
           {templateManagerOpen && (
-            <TemplateManagerModal isOpen={templateManagerOpen} onClose={() => setTemplateManagerOpen(false)} />
+            <TemplateManagerModal
+              isOpen={templateManagerOpen}
+              onClose={() => {
+                setTemplateManagerOpen(false);
+                setReturnToAdminDashboard(false);
+              }}
+              onBackToParent={
+                returnToAdminDashboard
+                  ? () => {
+                      setTemplateManagerOpen(false);
+                      setReturnToAdminDashboard(false);
+                      setAdminDashboardOpen(true);
+                    }
+                  : undefined
+              }
+            />
           )}
           {diagnosticsModalOpen && (
             <DiagnosticsModal isOpen={diagnosticsModalOpen} onClose={() => setDiagnosticsModalOpen(false)} />
           )}
           {adminDashboardOpen && (
-            <AdminDashboardModal isOpen={adminDashboardOpen} onClose={() => setAdminDashboardOpen(false)} />
+            <AdminDashboardModal
+              isOpen={adminDashboardOpen}
+              onClose={() => setAdminDashboardOpen(false)}
+              onOpenContentStudio={() => {
+                setReturnToAdminDashboard(true);
+                setAdminDashboardOpen(false);
+                setTemplateManagerOpen(true);
+              }}
+            />
           )}
         </Suspense>
       </LazyViewErrorBoundary>

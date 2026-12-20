@@ -154,6 +154,10 @@ import {
   requiresCustomerPhotoPersonalization,
   computeTemplateConfigFingerprint,
   isExplicitCoupleTemplate,
+  isCoupleVideoTemplate,
+  isCoupleVideoVisuallyApproved,
+  orderAndValidateCoupleMedia,
+  classifyCoupleSlotRole,
   supportsIterativeChanges
 } from './src/services/validation/templateReadiness.ts';
 import {
@@ -3043,6 +3047,23 @@ app.get('/api/admin/templates/recommend-operation', requireAdmin, async (req, re
       durationSeconds: requestedDuration,
       resolution: requestedResolution
     });
+    if (compatibleModels.length === 0) {
+      try {
+        emitCloudMonitoringEvent(
+          'PROVIDER_ROUTING_MISMATCH',
+          'WARNING',
+          `AUTO Recipe recommendation found zero compatible models for operation ${operation}`,
+          {
+            source: 'cloud_monitoring',
+            endpoint: '/api/admin/templates/recommend-operation',
+            errorStage: 'auto_recipe_recommendation',
+            errorCode: 'NO_COMPATIBLE_MODELS',
+            operation,
+            templateType: templateType || 'unspecified'
+          }
+        );
+      } catch {}
+    }
     const selectedModel = typeof req.query.model === 'string' && req.query.model.trim()
       ? resolveCanonicalModelId(req.query.model.trim()) || req.query.model.trim()
       : recommendation.recommendedModelId;
@@ -3521,12 +3542,16 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       newTemplate.missingFields = readiness.missingFields;
       newTemplate.readinessErrors = readiness.errors;
     } else {
+      const requiresCoupleVideoGate = isCoupleVideoTemplate(newTemplate);
       newTemplate.readinessStatus = newTemplate.isActive === false ? 'PAUSED' : 'TEST_REQUIRED';
-      newTemplate.requiresVerificationBeforeCustomerUse = false;
+      newTemplate.requiresVerificationBeforeCustomerUse = requiresCoupleVideoGate;
       newTemplate.lastTestResult = 'UNTESTED';
+      newTemplate.visualAcceptanceStatus = requiresCoupleVideoGate ? 'PENDING_REVIEW' : 'NOT_REQUIRED';
       newTemplate.readinessReason =
         newTemplate.isActive === false
           ? 'Paused by Admin (hidden from customer generation).'
+          : requiresCoupleVideoGate
+          ? 'Couple Video requires real-input two-person Admin test and APPROVED visual acceptance before customers can generate.'
           : 'Published active template — live for customers; optional 1-click Admin test available.';
       newTemplate.missingFields = [];
       newTemplate.readinessErrors = [];
@@ -3534,6 +3559,24 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
 
     try {
       const saved = await prodDb.addTemplate(newTemplate);
+      if (savedAsDraft) {
+        try {
+          emitCloudMonitoringEvent(
+            'TEMPLATE_MISMATCH',
+            'WARNING',
+            `Template "${saved.title}" saved as Draft due to missing readiness fields`,
+            {
+              source: 'cloud_monitoring',
+              endpoint: '/api/admin/templates',
+              errorStage: 'template_readiness_validation',
+              errorCode: 'TEMPLATE_SAVED_AS_DRAFT',
+              templateId: saved.id,
+              templateTitle: saved.title,
+              missingFields: readiness.missingFields.slice(0, 8)
+            }
+          );
+        } catch {}
+      }
       const adminUser = ((req as any).user as UserProfile) || getAuthenticatedUser(req);
       if (adminUser?.email) {
         prodDb.logAdminActivity({
@@ -3859,9 +3902,43 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       }
     }
 
-    const existing = prodDb.getAllTemplatesAdmin().find((t) => t.id === id);
+    const resolvedExisting = await prodDb.resolveTemplateForAdminUpdate(id);
+    const existing = resolvedExisting.template;
     if (!existing) {
-      return res.status(404).json({ error: 'Template not found', correlationId: corrId });
+      if (resolvedExisting.status === 'TOMBSTONED') {
+        return res.status(404).json({
+          error: resolvedExisting.reason || `Template '${id}' was deleted (tombstoned).`,
+          code: 'TEMPLATE_TOMBSTONED',
+          lookupStatus: resolvedExisting.status,
+          templateId: id,
+          correlationId: corrId
+        });
+      }
+      if (resolvedExisting.status === 'QUARANTINED') {
+        return res.status(409).json({
+          error: resolvedExisting.reason || `Template '${id}' is quarantined due to invalid data.`,
+          code: 'TEMPLATE_QUARANTINED',
+          lookupStatus: resolvedExisting.status,
+          templateId: id,
+          correlationId: corrId
+        });
+      }
+      if (resolvedExisting.status === 'FIRESTORE_UNAVAILABLE') {
+        return res.status(503).json({
+          error: resolvedExisting.reason || 'Authoritative Firestore database is unavailable to verify template.',
+          code: 'AUTHORITATIVE_DB_UNAVAILABLE',
+          lookupStatus: resolvedExisting.status,
+          templateId: id,
+          correlationId: corrId
+        });
+      }
+      return res.status(404).json({
+        error: resolvedExisting.reason || `Template '${id}' not found in local catalog or Firestore templates/${id}.`,
+        code: 'TEMPLATE_NOT_FOUND',
+        lookupStatus: resolvedExisting.status,
+        templateId: id,
+        correlationId: corrId
+      });
     }
 
     const isReusableUrl = (val: unknown): boolean =>
@@ -4199,20 +4276,28 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       });
       const hadPassedVerification = mergedCheck.status === 'READY';
 
-      if (recipeChanged || !hadPassedVerification) {
+      const isMergedCoupleVideo = isCoupleVideoTemplate(mergedCandidate);
+      const coupleVideoStillApproved =
+        !recipeChanged &&
+        isMergedCoupleVideo &&
+        isCoupleVideoVisuallyApproved({ ...existing, ...updates, isActive: nextIsActive });
+
+      if (recipeChanged || !hadPassedVerification || (isMergedCoupleVideo && !coupleVideoStillApproved)) {
         updates.readinessStatus = !nextIsActive ? 'PAUSED' : 'TEST_REQUIRED';
-        updates.requiresVerificationBeforeCustomerUse = false;
+        updates.requiresVerificationBeforeCustomerUse = isMergedCoupleVideo;
         updates.lastTestResult = 'UNTESTED';
         updates.lastVerifiedAt = '';
         updates.lastTestError = '';
         updates.verifiedConfigFingerprint = '';
         updates.lastTestInputMode = undefined;
-        updates.visualAcceptanceStatus = 'NOT_REQUIRED';
+        updates.visualAcceptanceStatus = isMergedCoupleVideo ? 'PENDING_REVIEW' : 'NOT_REQUIRED';
         updates.visualAcceptanceAt = '';
         updates.visualAcceptanceBy = '';
         updates.visualAcceptanceNote = '';
         updates.readinessReason = !nextIsActive
           ? 'Paused by Admin.'
+          : isMergedCoupleVideo
+          ? 'Couple Video requires real-input two-person Admin test and APPROVED visual acceptance before going live for customers.'
           : recipeChanged
           ? 'Execution recipe/assets updated — live for customers; optional Admin spot-check available.'
           : 'Published active template — live for customers; optional Admin spot-check available.';
@@ -4326,6 +4411,11 @@ interface CachedAvatarQuoteEntry {
   perSecondVideoUsd?: number;
   visualDirection?: string;
   seed?: number;
+  includesPendingLookSetup?: boolean;
+  lookSetupCredits?: number;
+  videoCreditsOnly?: number;
+  pendingLookTemplateId?: string;
+  pendingLookTemplateTitle?: string;
   expiresAtMs: number;
 }
 const avatarQuoteMemoryCache = new Map<string, CachedAvatarQuoteEntry>();
@@ -4546,7 +4636,6 @@ function mapGenerationToAvatarStage(gen: Generation): AiAvatarJobStage {
   if (gen.status === 'failed') return 'failed';
   if (gen.status === 'submission_unknown') return 'saving_result';
   if (
-    gen.avatarMode === 'custom_look' &&
     gen.headSwapStatus === 'submitted' &&
     !gen.providerRequestId &&
     gen.speechStatus !== 'submitted'
@@ -4588,11 +4677,55 @@ function resolveEffectiveAvatarPhoto(profile: AiAvatarProfile): {
   };
 }
 
+function getValidPendingLookForProfile(profile: AiAvatarProfile): {
+  template: Template;
+  templateId: string;
+  title: string;
+  category: AvatarLookCategory;
+  pose: AvatarLookPose;
+} | null {
+  const hasMatchingPrepared =
+    Boolean(profile.preparedAvatarPhotoFileId) &&
+    Boolean(profile.photoFileId) &&
+    profile.preparedAvatarSourcePhotoFileId === profile.photoFileId;
+  if (hasMatchingPrepared) return null;
+  if (
+    !profile.pendingLookTemplateId ||
+    !profile.photoFileId ||
+    profile.pendingLookSourcePhotoFileId !== profile.photoFileId
+  ) {
+    return null;
+  }
+  const template = prodDb
+    .getTemplates()
+    .find((t) => t.id === profile.pendingLookTemplateId && t.isActive !== false);
+  if (
+    !template ||
+    template.isCouple === true ||
+    !template.avatarLook?.enabled ||
+    template.avatarLook.singlePersonVerified !== true
+  ) {
+    return null;
+  }
+  return {
+    template,
+    templateId: template.id,
+    title: profile.pendingLookTitle || template.title,
+    category: profile.pendingLookCategory || template.avatarLook.category,
+    pose: profile.pendingLookPose || template.avatarLook.pose
+  };
+}
+
 function sanitizeAvatarProfileForClient(profile: AiAvatarProfile): AiAvatarProfile {
   const hasMatchingPrepared =
     Boolean(profile.preparedAvatarPhotoFileId) &&
     Boolean(profile.photoFileId) &&
     profile.preparedAvatarSourcePhotoFileId === profile.photoFileId;
+  const hasMatchingPending =
+    !hasMatchingPrepared &&
+    Boolean(profile.pendingLookTemplateId) &&
+    Boolean(profile.photoFileId) &&
+    profile.pendingLookSourcePhotoFileId === profile.photoFileId;
   return {
     id: profile.id,
     userId: profile.userId,
@@ -4619,7 +4752,21 @@ function sanitizeAvatarProfileForClient(profile: AiAvatarProfile): AiAvatarProfi
           preparedAvatarSourcePhotoFileId: profile.preparedAvatarSourcePhotoFileId,
           preparedAvatarSourcePhotoVersion: profile.preparedAvatarSourcePhotoVersion,
           preparedAvatarCreatedAt: profile.preparedAvatarCreatedAt,
-          preparedAvatarConsentAuditRef: profile.preparedAvatarConsentAuditRef
+          preparedAvatarConsentAuditRef: profile.preparedAvatarConsentAuditRef,
+          preparedAvatarSourceType: profile.preparedAvatarSourceType || 'ai_head_swap'
+        }
+      : {}),
+    ...(hasMatchingPending
+      ? {
+          pendingLookTemplateId: profile.pendingLookTemplateId,
+          pendingLookTitle: profile.pendingLookTitle,
+          pendingLookCategory: profile.pendingLookCategory,
+          pendingLookPose: profile.pendingLookPose,
+          pendingLookSourcePhotoFileId: profile.pendingLookSourcePhotoFileId,
+          pendingLookSourcePhotoVersion: profile.pendingLookSourcePhotoVersion,
+          pendingLookConsentAccepted: Boolean(profile.pendingLookConsentAccepted),
+          pendingLookConsentAuditRef: profile.pendingLookConsentAuditRef,
+          pendingLookCreatedAt: profile.pendingLookCreatedAt
         }
       : {}),
     status: profile.status || 'active',
@@ -5032,17 +5179,407 @@ app.delete('/api/ai-avatar/profiles/:profileId', requireAuth, rateLimit(60000, 2
   }
 });
 
-// In-flight idempotency guard for one-time profile Custom Look Head Swap
-const profileHeadSwapLocks = new Map<string, { status: 'in_flight' | 'completed' | 'ambiguous'; updatedAtMs: number }>();
+// Durable-in-session preview job registry & idempotency guard for standalone Preview My Look
+// Strict Revision 3 flow: Quote -> Preflight -> 4-Credit Reserve -> Persist Job/Idem -> Single Provider Call
+interface ProfileHeadSwapPreviewJob {
+  jobId: string;
+  userId: string;
+  profileId: string;
+  idempotencyKey: string;
+  status: 'reserved' | 'in_flight' | 'submission_unknown' | 'completed' | 'failed';
+  lookTemplateId: string;
+  lookTitle: string;
+  lookCategory: AvatarLookCategory;
+  lookPose: AvatarLookPose;
+  sourcePhotoFileId: string;
+  sourcePhotoVersion: number;
+  reservedCredits: number;
+  ownerCostUsd: number;
+  isAdminFree: boolean;
+  consumedDailyQuotaDateKey: string | null;
+  predictionId?: string;
+  resultUrl?: string;
+  refunded: boolean;
+  error?: string;
+  updatedAtMs: number;
+}
+const profileHeadSwapLocks = new Map<string, ProfileHeadSwapPreviewJob>();
+const profileHeadSwapJobsById = new Map<string, ProfileHeadSwapPreviewJob>();
 
-// POST /api/ai-avatar/profiles/:profileId/prepare-custom-look
-// One-time Head Swap during Avatar Profile setup. Saves preparedAvatarPhotoFileId separately
-// so original photoFileId and consent remain intact. Mode A & Mode B reuse it automatically.
+async function refundPreviewJobOnce(job: ProfileHeadSwapPreviewJob, reason: string): Promise<boolean> {
+  if (job.refunded) return true;
+  let refunded = true;
+  if (!job.isAdminFree && job.reservedCredits > 0) {
+    const existingTx = await prodDb.getReservationByReference(job.userId, job.jobId).catch(() => null);
+    if (existingTx && existingTx.refunds.length > 0) {
+      refunded = true;
+    } else if (existingTx && existingTx.reservation) {
+      try {
+        await prodDb.refundCredits(job.userId, job.reservedCredits, reason, job.jobId);
+        refunded = true;
+      } catch (err: any) {
+        console.warn('[PreviewRefund] Refund deferred:', err?.message || err);
+        refunded = false;
+      }
+    }
+  }
+  if (job.consumedDailyQuotaDateKey) {
+    await prodDb
+      .releaseHeadSwapDailyQuotaAuthoritative(job.userId, job.consumedDailyQuotaDateKey, job.ownerCostUsd)
+      .catch(() => {});
+    job.consumedDailyQuotaDateKey = null;
+  }
+  if (refunded) job.refunded = true;
+  job.updatedAtMs = Date.now();
+  return refunded;
+}
+
+// Route B: POST /api/ai-avatar/profiles/:profileId/ready-look
+// Zero AI API calls, zero extra look credits. Enforces separate same-person / authorized-person likeness consent.
+app.post('/api/ai-avatar/profiles/:profileId/ready-look', requireAuth, rateLimit(60000, 15), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const { profileId } = req.params;
+  const { photoBase64, readyLookConsentAccepted } = req.body || {};
+
+  const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
+  if (!profileCheck.ok) {
+    return res.status(profileCheck.status).json({ error: profileCheck.error, code: profileCheck.code });
+  }
+  const profile = profileCheck.profile;
+
+  if (readyLookConsentAccepted !== true) {
+    return res.status(400).json({
+      error: 'Please confirm that this ready look photo shows the same person as your original Avatar photo, or someone whose explicit permission you have.',
+      code: 'READY_LOOK_CONSENT_REQUIRED'
+    });
+  }
+
+  const pCheck = validateAvatarPhotoPayload(photoBase64);
+  if (!pCheck.ok) {
+    return res.status(400).json({ error: pCheck.error, code: pCheck.code });
+  }
+
+  let savedReady: { fileId: string; publicUrl: string } | null = null;
+  try {
+    savedReady = await mediaStorage.saveMedia(
+      pCheck.buffer,
+      'avatar_photo',
+      `avatar_ready_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${pCheck.ext}`,
+      user.id,
+      false,
+      { requireR2: shouldRequirePrivateR2ForAvatar() }
+    );
+
+    const updated = await prodDb.updateAvatarProfileAtomic({
+      userId: user.id,
+      profileId,
+      preparedLook: {
+        fileId: savedReady.fileId,
+        previewUrl: savedReady.publicUrl,
+        lookTemplateId: 'ready_look_upload',
+        lookTitle: 'Uploaded Ready Look',
+        lookCategory: 'Business / Professional',
+        lookPose: 'standing',
+        sourcePhotoFileId: profile.photoFileId!,
+        sourcePhotoVersion: profile.photoMediaVersion || 1,
+        sourceType: 'ready_look_upload',
+        consentPolicyVersion: 'avatar_ready_look_upload_v1'
+      }
+    });
+
+    for (const oldFid of updated.replacedFileIds) {
+      if (!prodDb.isMediaFileReferencedByGenerationsOrProfiles(oldFid, profileId)) {
+        await mediaStorage.deleteMedia(oldFid).catch(() => {});
+      }
+    }
+
+    return res.json({
+      success: true,
+      profile: sanitizeAvatarProfileForClient(updated.profile),
+      creditsCharged: 0,
+      aiCallsMade: 0
+    });
+  } catch (err: any) {
+    if (savedReady?.fileId) await mediaStorage.deleteMedia(savedReady.fileId).catch(() => {});
+    const msg = String(err?.message || 'Failed to save Ready Look photo.');
+    if (msg.includes('Cloudflare R2')) {
+      return res.status(503).json({ error: msg, code: 'PRIVATE_R2_REQUIRED' });
+    }
+    return res.status(500).json({ error: msg });
+  }
+});
+
+// Route C (Save Without Preview): POST /api/ai-avatar/profiles/:profileId/pending-look
+// Zero AI API calls, zero credits deducted now. Combined Quote shown on first Mode A or Mode B video.
+app.post('/api/ai-avatar/profiles/:profileId/pending-look', requireAuth, rateLimit(60000, 20), async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const { profileId } = req.params;
+  const { lookTemplateId, pendingLookConsentAccepted } = req.body || {};
+
+  const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
+  if (!profileCheck.ok) {
+    return res.status(profileCheck.status).json({ error: profileCheck.error, code: profileCheck.code });
+  }
+  const profile = profileCheck.profile;
+
+  if (pendingLookConsentAccepted !== true) {
+    return res.status(400).json({
+      error: 'Please accept the look permission checkbox before saving this template.',
+      code: 'PENDING_LOOK_CONSENT_REQUIRED'
+    });
+  }
+
+  const cleanTemplateId = typeof lookTemplateId === 'string' ? lookTemplateId.trim() : '';
+  const template = prodDb.getTemplates().find((t) => t.id === cleanTemplateId && t.isActive !== false);
+  if (
+    !template ||
+    template.isCouple === true ||
+    !template.avatarLook?.enabled ||
+    template.avatarLook.singlePersonVerified !== true
+  ) {
+    return res.status(400).json({
+      error: 'Selected look template is not available right now.',
+      code: 'INVALID_LOOK_TEMPLATE'
+    });
+  }
+
+  try {
+    const updated = await prodDb.updateAvatarProfileAtomic({
+      userId: user.id,
+      profileId,
+      pendingLook: {
+        templateId: template.id,
+        title: template.title,
+        category: template.avatarLook.category,
+        pose: template.avatarLook.pose,
+        sourcePhotoFileId: profile.photoFileId!,
+        sourcePhotoVersion: profile.photoMediaVersion || 1,
+        consentAccepted: true,
+        consentPolicyVersion: 'avatar_pending_look_v1'
+      }
+    });
+
+    for (const oldFid of updated.replacedFileIds) {
+      if (!prodDb.isMediaFileReferencedByGenerationsOrProfiles(oldFid, profileId)) {
+        await mediaStorage.deleteMedia(oldFid).catch(() => {});
+      }
+    }
+
+    return res.json({
+      success: true,
+      profile: sanitizeAvatarProfileForClient(updated.profile),
+      creditsCharged: 0,
+      aiCallsMade: 0,
+      pendingLook: true
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to save pending look.' });
+  }
+});
+
+// Route C (Preview Quote): GET /api/ai-avatar/profiles/:profileId/prepare-custom-look/quote
+// Zero API calls, zero credits deducted. Returns flat owner-approved 4-credit setup quote (0% markup).
+app.get('/api/ai-avatar/profiles/:profileId/prepare-custom-look/quote', requireAuth, async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const { profileId } = req.params;
+  const isAdminUser = isServerVerifiedAdmin(user);
+  const cleanTemplateId = typeof req.query.lookTemplateId === 'string' ? req.query.lookTemplateId.trim() : '';
+
+  const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
+  if (!profileCheck.ok) {
+    return res.status(profileCheck.status).json({ error: profileCheck.error, code: profileCheck.code });
+  }
+
+  const template = cleanTemplateId
+    ? prodDb.getTemplates().find((t) => t.id === cleanTemplateId && t.isActive !== false)
+    : undefined;
+  if (
+    !template ||
+    template.isCouple === true ||
+    !template.avatarLook?.enabled ||
+    template.avatarLook.singlePersonVerified !== true
+  ) {
+    return res.status(400).json({ error: 'Selected look template is not available.', code: 'INVALID_LOOK_TEMPLATE' });
+  }
+
+  const baseGate = getAiAvatarGateState();
+  const hsGate = await prodDb.getHeadSwapGateAuthoritative();
+  const launchPricing = resolveHeadSwapLaunchCharge({ isAdminFree: isAdminUser });
+  const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(launchPricing.ownerEstimatedCostUsd);
+  const dailyUsage = await prodDb.getHeadSwapDailyUsageAuthoritative(user.id);
+  const wallet = await prodDb.getWalletAuthoritative(user.id);
+
+  return res.json({
+    success: true,
+    quote: {
+      lookTemplateId: template.id,
+      lookTemplateTitle: template.title,
+      creditsRequired: launchPricing.customerCredits,
+      markupApplied: false,
+      markupPercent: 0,
+      isAdminFree: isAdminUser,
+      currentBalance: wallet.balance,
+      hasSufficientBalance: isAdminUser || wallet.balance >= launchPricing.customerCredits,
+      headSwapEnabled: Boolean(baseGate.enabled && baseGate.modeAReady && hsGate.headSwapEnabled && !spendCheck.reached),
+      spendLimitReached: spendCheck.reached,
+      dailyRemaining: dailyUsage.remaining
+    }
+  });
+});
+
+// Route C (Preview Status Check): GET /api/ai-avatar/profiles/:profileId/prepare-custom-look/status
+// Checks an existing SUBMISSION_UNKNOWN or in-flight preview job; NEVER submits a blind retry.
+app.get('/api/ai-avatar/profiles/:profileId/prepare-custom-look/status', requireAuth, async (req, res) => {
+  const user = (req as any).user as UserProfile;
+  const { profileId } = req.params;
+  const jobId = typeof req.query.jobId === 'string' ? req.query.jobId.trim() : '';
+  const job = jobId ? profileHeadSwapJobsById.get(jobId) : undefined;
+  if (!job || job.userId !== user.id || job.profileId !== profileId) {
+    return res.status(404).json({ error: 'Preview request was not found.', code: 'PREVIEW_JOB_NOT_FOUND' });
+  }
+
+  if (job.status === 'completed') {
+    const refreshed = await prodDb.getAvatarProfileAuthoritative(profileId);
+    return res.json({
+      success: true,
+      status: 'completed',
+      previewJobId: job.jobId,
+      profile: refreshed ? sanitizeAvatarProfileForClient(refreshed) : undefined,
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+    });
+  }
+  if (job.status === 'failed') {
+    return res.json({
+      success: false,
+      status: 'failed',
+      previewJobId: job.jobId,
+      refunded: job.refunded,
+      error: job.error || 'Could not generate your look right now.',
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+    });
+  }
+
+  if (job.predictionId && job.resultUrl) {
+    const wsDeps = getWaveSpeedRuntimeDeps();
+    const pollRes = await aiRouter.pollWaveSpeedAvatarPrediction(
+      { predictionId: job.predictionId, resultUrl: job.resultUrl },
+      wsDeps
+    );
+    if (pollRes.state === 'completed' && pollRes.primaryOutputUrl) {
+      const downloaded = await safeFetchAllowedImageBuffer(pollRes.primaryOutputUrl, {
+        strictR2Only: false,
+        maxBytes: 20 * 1024 * 1024,
+        timeoutMs: 25000,
+        ...(isIsolatedTestEnv && testWaveSpeedFetchOverride
+          ? {
+              fetchImpl: ((input: URL | RequestInfo, init?: RequestInit) => {
+                const targetUrl =
+                  typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+                return testWaveSpeedFetchOverride!(targetUrl, init);
+              }) as typeof fetch
+            }
+          : {}),
+        ...(isIsolatedTestEnv && testWaveSpeedDnsOverride ? { dnsLookup: testWaveSpeedDnsOverride } : {})
+      });
+      const outFmt = detectMediaFormatFromBuffer(downloaded.buffer);
+      if (outFmt && (outFmt.ext === 'jpg' || outFmt.ext === 'png' || outFmt.ext === 'webp')) {
+        const savedPrepared = await mediaStorage.saveMedia(
+          downloaded.buffer,
+          'avatar_headswap',
+          `avatar_headswap_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${outFmt.ext}`,
+          user.id,
+          false,
+          { requireR2: shouldRequirePrivateR2ForAvatar() }
+        );
+        const updated = await prodDb.updateAvatarProfileAtomic({
+          userId: user.id,
+          profileId,
+          preparedLook: {
+            fileId: savedPrepared.fileId,
+            previewUrl: savedPrepared.publicUrl,
+            lookTemplateId: job.lookTemplateId,
+            lookTitle: job.lookTitle,
+            lookCategory: job.lookCategory,
+            lookPose: job.lookPose,
+            sourcePhotoFileId: job.sourcePhotoFileId,
+            sourcePhotoVersion: job.sourcePhotoVersion,
+            sourceType: 'ai_head_swap',
+            consentPolicyVersion: 'avatar_head_swap_profile_v1'
+          }
+        });
+        job.status = 'completed';
+        job.updatedAtMs = Date.now();
+        await prodDb.recordHeadSwapUsageLog({
+          userId: user.id,
+          isAdminFree: job.isAdminFree,
+          generationId: job.jobId,
+          lookTemplateId: job.lookTemplateId,
+          status: 'completed',
+          ownerCostUsd: job.ownerCostUsd,
+          customerCredits: job.reservedCredits
+        }).catch(() => {});
+        for (const oldFid of updated.replacedFileIds) {
+          if (!prodDb.isMediaFileReferencedByGenerationsOrProfiles(oldFid, profileId)) {
+            await mediaStorage.deleteMedia(oldFid).catch(() => {});
+          }
+        }
+        return res.json({
+          success: true,
+          status: 'completed',
+          previewJobId: job.jobId,
+          profile: sanitizeAvatarProfileForClient(updated.profile),
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+    }
+    if (pollRes.state === 'failed') {
+      job.status = 'failed';
+      job.error = sanitizeCustomLookCustomerError(pollRes.providerError);
+      await refundPreviewJobOnce(job, 'Refund: Look preview failed during status verification');
+      await prodDb.recordHeadSwapUsageLog({
+        userId: user.id,
+        isAdminFree: job.isAdminFree,
+        generationId: job.jobId,
+        lookTemplateId: job.lookTemplateId,
+        status: 'failed',
+        ownerCostUsd: 0,
+        customerCredits: 0
+      }).catch(() => {});
+      return res.json({
+        success: false,
+        status: 'failed',
+        previewJobId: job.jobId,
+        refunded: job.refunded,
+        error: job.error,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    }
+  }
+
+  return res.status(202).json({
+    success: true,
+    status: job.status,
+    submissionUnknown: job.status === 'submission_unknown',
+    previewJobId: job.jobId,
+    message: 'Your look request is still being verified. Please check again shortly.',
+    remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+  });
+});
+
+// Route C (Preview My Look): POST /api/ai-avatar/profiles/:profileId/prepare-custom-look
+// Strict Revision 3 order: Quote -> Preflight -> 4-Credit Reservation -> Persist Job/Idempotency -> Single Provider Call.
 app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, rateLimit(60000, 10), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const { profileId } = req.params;
   const isAdminUser = isServerVerifiedAdmin(user);
-  const { lookTemplateId, headSwapConsentAccepted, idempotencyKey, body_image, bodyGuidePhotoBase64 } = req.body || {};
+  const {
+    lookTemplateId,
+    headSwapConsentAccepted,
+    confirmedCreditCost,
+    idempotencyKey,
+    body_image,
+    bodyGuidePhotoBase64
+  } = req.body || {};
 
   // Strictly refuse unsupported body_image parameter
   if (body_image !== undefined) {
@@ -5057,77 +5594,120 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
   const cleanKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim().slice(0, 120) : '';
   const lockKey = cleanKey ? `${user.id}:${profileId}:${cleanKey}` : '';
   if (lockKey) {
-    const existingLock = profileHeadSwapLocks.get(lockKey);
-    if (existingLock && Date.now() - existingLock.updatedAtMs < 10 * 60 * 1000) {
-      if (existingLock.status === 'in_flight') {
+    const existingJob = profileHeadSwapLocks.get(lockKey);
+    if (existingJob && Date.now() - existingJob.updatedAtMs < 30 * 60 * 1000) {
+      if (existingJob.status === 'in_flight' || existingJob.status === 'reserved') {
         return res.status(409).json({
           error: 'Your Custom Look is already being prepared. Please wait a moment.',
-          code: 'HEAD_SWAP_IN_FLIGHT'
+          code: 'HEAD_SWAP_IN_FLIGHT',
+          previewJobId: existingJob.jobId
         });
       }
-      if (existingLock.status === 'ambiguous') {
-        return res.status(409).json({
-          error: 'A previous look preparation request had an uncertain status. Please refresh before trying again.',
-          code: 'HEAD_SWAP_SUBMISSION_UNKNOWN'
+      if (existingJob.status === 'submission_unknown') {
+        return res.status(202).json({
+          success: true,
+          submissionUnknown: true,
+          previewJobId: existingJob.jobId,
+          error: 'We are still confirming your previous look request. Check status before retrying.',
+          code: 'HEAD_SWAP_SUBMISSION_UNKNOWN',
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
         });
       }
-      if (existingLock.status === 'completed') {
+      if (existingJob.status === 'completed') {
         const refreshed = await prodDb.getAvatarProfileAuthoritative(profileId);
         if (refreshed && refreshed.userId === user.id && refreshed.status !== 'deleted') {
           return res.json({
             success: true,
+            previewJobId: existingJob.jobId,
             profile: sanitizeAvatarProfileForClient(refreshed),
-            headSwapCustomerCredits: 0,
-            idempotentReplay: true
+            headSwapCustomerCredits: existingJob.reservedCredits,
+            idempotentReplay: true,
+            remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
           });
         }
       }
     }
   }
 
+  // 1. Preflight validations (zero credits deducted on failure)
   const profileCheck = await loadAndValidateAvatarProfileForGeneration(user.id, profileId);
   if (!profileCheck.ok) {
-    return res.status(profileCheck.status).json({ error: profileCheck.error, code: profileCheck.code });
+    return res.status(profileCheck.status).json({ error: profileCheck.error, code: profileCheck.code, zeroCreditsDeducted: true });
   }
   const profile = profileCheck.profile;
 
   if (headSwapConsentAccepted !== true) {
     return res.status(400).json({
-      error: 'Please accept the Custom Look permission checkbox before creating your look.',
-      code: 'HEAD_SWAP_CONSENT_REQUIRED'
+      error: 'Please accept the look permission checkbox before creating your look.',
+      code: 'HEAD_SWAP_CONSENT_REQUIRED',
+      zeroCreditsDeducted: true
     });
   }
 
   const baseGate = getAiAvatarGateState();
   if (!baseGate.enabled || !baseGate.modeAReady || !getRegisteredModelEntry(HEAD_SWAP_MODEL_ID)) {
     return res.status(503).json({
-      error: 'Custom Look setup is temporarily unavailable. You can still save your original Avatar.',
-      code: 'HEAD_SWAP_UNAVAILABLE'
+      error: 'Custom Look setup is temporarily unavailable. You can still save your original Avatar or upload a Ready Look.',
+      code: 'HEAD_SWAP_UNAVAILABLE',
+      zeroCreditsDeducted: true
     });
   }
 
   const hsGate = await prodDb.getHeadSwapGateAuthoritative();
   if (!hsGate.headSwapEnabled) {
     return res.status(503).json({
-      error: hsGate.reason || 'Custom Look setup is temporarily paused. You can still save your original Avatar.',
-      code: 'HEAD_SWAP_PAUSED'
+      error: hsGate.reason || 'Custom Look setup is temporarily paused. You can still save your original Avatar or upload a Ready Look.',
+      code: 'HEAD_SWAP_PAUSED',
+      zeroCreditsDeducted: true
     });
   }
 
   const launchPricing = resolveHeadSwapLaunchCharge({ isAdminFree: isAdminUser });
+  const requiredCredits = isAdminUser ? 0 : launchPricing.customerCredits;
   const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(launchPricing.ownerEstimatedCostUsd);
   if (spendCheck.reached) {
+    try {
+      emitCloudMonitoringEvent(
+        'GENERATION_PIPELINE_FAILURE',
+        'WARNING',
+        'WaveSpeed Head Swap paused because owner spend limit was reached',
+        {
+          source: 'generation_failure',
+          endpoint: '/api/ai-avatar/profiles/:profileId/prepare-custom-look',
+          errorStage: 'head_swap_spend_limit',
+          errorCode: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
+          provider: 'wavespeed',
+          model: HEAD_SWAP_MODEL_ID
+        }
+      );
+    } catch {}
     return res.status(503).json({
-      error: 'Custom Look setup is temporarily paused. You can still save your original Avatar.',
-      code: 'HEAD_SWAP_SPEND_LIMIT_REACHED'
+      error: 'Custom Look setup is temporarily paused. You can still save your original Avatar or upload a Ready Look.',
+      code: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
+      zeroCreditsDeducted: true
     });
+  }
+
+  // Quote confirmation gate (no silent debit)
+  if (!isAdminUser && requiredCredits > 0) {
+    const confirmed = Number(confirmedCreditCost);
+    if (!Number.isFinite(confirmed) || confirmed < requiredCredits) {
+      return res.status(409).json({
+        error: `Please confirm the one-time setup fee of ${requiredCredits} credits before generating your preview.`,
+        code: 'PRICE_INCREASE_CONFIRMATION_REQUIRED',
+        requiredCredits,
+        markupApplied: false,
+        zeroCreditsDeducted: true
+      });
+    }
   }
 
   const dailyUsage = await prodDb.getHeadSwapDailyUsageAuthoritative(user.id);
   if (!isAdminUser && dailyUsage.remaining <= 0) {
     return res.status(429).json({
-      error: 'Custom Look setup limit reached for today. Please try again tomorrow, or keep your original Avatar.',
-      code: 'HEAD_SWAP_DAILY_LIMIT_REACHED'
+      error: 'Look setup limit reached for today. Please try again tomorrow, or keep your original Avatar.',
+      code: 'HEAD_SWAP_DAILY_LIMIT_REACHED',
+      zeroCreditsDeducted: true
     });
   }
 
@@ -5135,27 +5715,74 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
   if (!cleanTemplateId) {
     return res.status(400).json({
       error: 'Please select an Avatar Look template.',
-      code: 'LOOK_TEMPLATE_REQUIRED'
+      code: 'LOOK_TEMPLATE_REQUIRED',
+      zeroCreditsDeducted: true
     });
   }
 
   const template = prodDb.getTemplates().find((t) => t.id === cleanTemplateId && t.isActive !== false);
   if (!template || template.isCouple === true || !template.avatarLook?.enabled || template.avatarLook.singlePersonVerified !== true) {
     return res.status(400).json({
-      error: 'Selected Avatar Look template is not available for Custom Look setup.',
-      code: 'INVALID_LOOK_TEMPLATE'
+      error: 'Selected Avatar Look template is not available right now.',
+      code: 'INVALID_LOOK_TEMPLATE',
+      zeroCreditsDeducted: true
     });
   }
 
-  if (lockKey) {
-    profileHeadSwapLocks.set(lockKey, { status: 'in_flight', updatedAtMs: Date.now() });
+  // 2. Wallet check + deterministic 4-credit reservation BEFORE any provider call
+  const hsRunId = `phs_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  if (!isAdminUser && requiredCredits > 0) {
+    const walletCheck = await prodDb.getWalletAuthoritative(user.id);
+    if (walletCheck.balance < requiredCredits) {
+      return res.status(402).json({
+        error: `Insufficient credits. Need ${requiredCredits} credits, balance is ${walletCheck.balance}.`,
+        code: 'INSUFFICIENT_CREDITS',
+        requiredCredits,
+        currentBalance: walletCheck.balance,
+        zeroCreditsDeducted: true
+      });
+    }
+    const reserved = await prodDb.reserveCredits(
+      user.id,
+      requiredCredits,
+      `AI Avatar Look Setup (${template.title})`,
+      hsRunId,
+      { deterministicTxId: true }
+    );
+    if (!reserved) {
+      return res.status(402).json({
+        error: 'Insufficient credits to start look setup.',
+        code: 'INSUFFICIENT_CREDITS',
+        requiredCredits,
+        zeroCreditsDeducted: true
+      });
+    }
   }
 
-  const hsRunId = `phs_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  let savedPrepared: { fileId: string; publicUrl: string } | null = null;
-  let usageRecorded = false;
-  let consumedDailyQuotaDateKey: string | null = null;
+  // 3. Persist Job & Idempotency Lock BEFORE calling provider
+  const previewJob: ProfileHeadSwapPreviewJob = {
+    jobId: hsRunId,
+    userId: user.id,
+    profileId,
+    idempotencyKey: cleanKey || hsRunId,
+    status: 'reserved',
+    lookTemplateId: template.id,
+    lookTitle: template.title,
+    lookCategory: template.avatarLook.category,
+    lookPose: template.avatarLook.pose,
+    sourcePhotoFileId: profile.photoFileId!,
+    sourcePhotoVersion: profile.photoMediaVersion || 1,
+    reservedCredits: requiredCredits,
+    ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
+    isAdminFree: isAdminUser,
+    consumedDailyQuotaDateKey: null,
+    refunded: false,
+    updatedAtMs: Date.now()
+  };
+  profileHeadSwapJobsById.set(hsRunId, previewJob);
+  if (lockKey) profileHeadSwapLocks.set(lockKey, previewJob);
 
+  let savedPrepared: { fileId: string; publicUrl: string } | null = null;
   try {
     // Load template image & existing original Face Photo (no duplicate upload required)
     const [tplImgRes, faceLoaded] = await Promise.all([
@@ -5164,17 +5791,38 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
     ]);
 
     if (!tplImgRes.ok) {
-      if (lockKey) profileHeadSwapLocks.delete(lockKey);
-      return res.status(tplImgRes.status).json({ error: sanitizeCustomLookCustomerError(tplImgRes.error), code: tplImgRes.code });
+      previewJob.status = 'failed';
+      previewJob.error = sanitizeCustomLookCustomerError(tplImgRes.error);
+      await refundPreviewJobOnce(previewJob, 'Refund: Look template could not be loaded');
+      return res.status(tplImgRes.status).json({
+        error: previewJob.error,
+        code: tplImgRes.code,
+        refunded: previewJob.refunded,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
     }
     if (!faceLoaded || !faceLoaded.buffer || faceLoaded.buffer.length === 0) {
-      if (lockKey) profileHeadSwapLocks.delete(lockKey);
-      return res.status(404).json({ error: 'Saved face photo could not be read from private storage.', code: 'AVATAR_PHOTO_NOT_FOUND' });
+      previewJob.status = 'failed';
+      previewJob.error = 'Saved face photo could not be read from private storage.';
+      await refundPreviewJobOnce(previewJob, 'Refund: Face photo unavailable for look preview');
+      return res.status(404).json({
+        error: previewJob.error,
+        code: 'AVATAR_PHOTO_NOT_FOUND',
+        refunded: previewJob.refunded,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
     }
     const faceFmt = detectMediaFormatFromBuffer(faceLoaded.buffer);
     if (!faceFmt || (faceFmt.ext !== 'jpg' && faceFmt.ext !== 'png' && faceFmt.ext !== 'webp')) {
-      if (lockKey) profileHeadSwapLocks.delete(lockKey);
-      return res.status(400).json({ error: 'Saved face photo format is invalid.', code: 'INVALID_AVATAR_PHOTO_FORMAT' });
+      previewJob.status = 'failed';
+      previewJob.error = 'Saved face photo format is invalid.';
+      await refundPreviewJobOnce(previewJob, 'Refund: Invalid face photo format');
+      return res.status(400).json({
+        error: previewJob.error,
+        code: 'INVALID_AVATAR_PHOTO_FORMAT',
+        refunded: previewJob.refunded,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
     }
 
     const wsDeps = getWaveSpeedRuntimeDeps();
@@ -5200,10 +5848,14 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
     ]);
 
     if (!tplUpload.ok || !faceUpload.ok) {
-      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      previewJob.status = 'failed';
+      previewJob.error = 'Could not prepare your photos right now. Please try again in a moment.';
+      await refundPreviewJobOnce(previewJob, 'Refund: Media upload failed before look generation');
       return res.status(502).json({
-        error: 'Could not prepare your photos right now. Please try again in a moment.',
-        code: 'HEAD_SWAP_UPLOAD_FAILED'
+        error: previewJob.error,
+        code: 'HEAD_SWAP_UPLOAD_FAILED',
+        refunded: previewJob.refunded,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }
 
@@ -5216,16 +5868,22 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
         ownerCostUsd: launchPricing.ownerEstimatedCostUsd
       });
       if (!qRes.allowed) {
-        if (lockKey) profileHeadSwapLocks.delete(lockKey);
+        previewJob.status = 'failed';
+        previewJob.error = 'Look setup limit reached for today. Please try again tomorrow, or keep your original Avatar.';
+        await refundPreviewJobOnce(previewJob, 'Refund: Daily look setup limit reached');
         return res.status(429).json({
-          error: 'Custom Look setup limit reached for today. Please try again tomorrow, or keep your original Avatar.',
-          code: 'HEAD_SWAP_DAILY_LIMIT_REACHED'
+          error: previewJob.error,
+          code: 'HEAD_SWAP_DAILY_LIMIT_REACHED',
+          refunded: previewJob.refunded,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
         });
       }
-      consumedDailyQuotaDateKey = qRes.dateKey;
+      previewJob.consumedDailyQuotaDateKey = qRes.dateKey;
     }
 
-    // Submit ONCE to wavespeed-ai/image-head-swap (strictly NO body_image!)
+    // 4. Single provider call (strictly NO body_image!)
+    previewJob.status = 'in_flight';
+    previewJob.updatedAtMs = Date.now();
     const submitRes = await aiRouter.submitWaveSpeedHeadSwap(
       {
         templateImageUrl: tplUpload.downloadUrl,
@@ -5236,7 +5894,10 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
     );
 
     if (submitRes.status === 'SUBMISSION_UNKNOWN') {
-      if (lockKey) profileHeadSwapLocks.set(lockKey, { status: 'ambiguous', updatedAtMs: Date.now() });
+      // NEVER blind retry or auto-refund while submission outcome is unknown
+      previewJob.status = 'submission_unknown';
+      previewJob.error = 'Could not confirm your look request yet. Check status before trying again.';
+      previewJob.updatedAtMs = Date.now();
       await prodDb.recordHeadSwapUsageLog({
         userId: user.id,
         isAdminFree: isAdminUser,
@@ -5244,30 +5905,51 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
         lookTemplateId: template.id,
         status: 'submitted',
         ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
-        customerCredits: launchPricing.customerCredits
+        customerCredits: requiredCredits
       }).catch(() => {});
-      usageRecorded = true;
-      return res.status(502).json({
-        error: 'Could not confirm your Custom Look request. Please wait and check before retrying.',
-        code: 'HEAD_SWAP_SUBMISSION_UNKNOWN'
+      try {
+        emitCloudMonitoringEvent(
+          'GENERATION_PIPELINE_FAILURE',
+          'WARNING',
+          'WaveSpeed Head Swap submission outcome unknown — reconciliation required',
+          {
+            source: 'generation_failure',
+            endpoint: '/api/ai-avatar/profiles/:profileId/prepare-custom-look',
+            errorStage: 'head_swap_dispatch',
+            errorCode: 'HEAD_SWAP_SUBMISSION_UNKNOWN',
+            provider: 'wavespeed',
+            model: HEAD_SWAP_MODEL_ID,
+            templateId: template.id,
+            templateTitle: template.title,
+            generationId: hsRunId
+          }
+        );
+      } catch {}
+      return res.status(202).json({
+        success: true,
+        submissionUnknown: true,
+        previewJobId: hsRunId,
+        error: previewJob.error,
+        code: 'HEAD_SWAP_SUBMISSION_UNKNOWN',
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }
 
     if (submitRes.status !== 'SUBMITTED') {
-      if (consumedDailyQuotaDateKey) {
-        await prodDb.releaseHeadSwapDailyQuotaAuthoritative(
-          user.id,
-          consumedDailyQuotaDateKey,
-          launchPricing.ownerEstimatedCostUsd
-        ).catch(() => {});
-        consumedDailyQuotaDateKey = null;
-      }
-      if (lockKey) profileHeadSwapLocks.delete(lockKey);
+      previewJob.status = 'failed';
+      previewJob.error = sanitizeCustomLookCustomerError((submitRes as any).message);
+      await refundPreviewJobOnce(previewJob, 'Refund: Look generation request was rejected');
       return res.status(502).json({
-        error: sanitizeCustomLookCustomerError((submitRes as any).message),
-        code: 'HEAD_SWAP_REJECTED'
+        error: previewJob.error,
+        code: 'HEAD_SWAP_REJECTED',
+        refunded: previewJob.refunded,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }
+
+    previewJob.predictionId = submitRes.predictionId;
+    previewJob.resultUrl = submitRes.resultUrl;
+    previewJob.updatedAtMs = Date.now();
 
     await prodDb.recordHeadSwapUsageLog({
       userId: user.id,
@@ -5276,9 +5958,8 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
       lookTemplateId: template.id,
       status: 'submitted',
       ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
-      customerCredits: launchPricing.customerCredits
+      customerCredits: requiredCredits
     }).catch(() => {});
-    usageRecorded = true;
 
     // Bounded polling (zero blind POST retries)
     let outputImageUrl = '';
@@ -5302,14 +5983,9 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
     }
 
     if (terminalFailure) {
-      if (consumedDailyQuotaDateKey) {
-        await prodDb.releaseHeadSwapDailyQuotaAuthoritative(
-          user.id,
-          consumedDailyQuotaDateKey,
-          launchPricing.ownerEstimatedCostUsd
-        ).catch(() => {});
-        consumedDailyQuotaDateKey = null;
-      }
+      previewJob.status = 'failed';
+      previewJob.error = sanitizeCustomLookCustomerError(terminalFailure);
+      await refundPreviewJobOnce(previewJob, 'Refund: Look generation failed');
       await prodDb.recordHeadSwapUsageLog({
         userId: user.id,
         isAdminFree: isAdminUser,
@@ -5319,18 +5995,24 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
         ownerCostUsd: 0,
         customerCredits: 0
       }).catch(() => {});
-      if (lockKey) profileHeadSwapLocks.delete(lockKey);
       return res.status(502).json({
-        error: sanitizeCustomLookCustomerError(terminalFailure),
-        code: 'HEAD_SWAP_FAILED'
+        error: previewJob.error,
+        code: 'HEAD_SWAP_FAILED',
+        refunded: previewJob.refunded,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }
 
     if (!outputImageUrl) {
-      if (lockKey) profileHeadSwapLocks.set(lockKey, { status: 'ambiguous', updatedAtMs: Date.now() });
+      previewJob.status = 'submission_unknown';
+      previewJob.updatedAtMs = Date.now();
       return res.status(202).json({
-        error: 'Your Custom Look is still processing. Please check back in a minute before trying again.',
-        code: 'HEAD_SWAP_STILL_PROCESSING'
+        success: true,
+        submissionUnknown: true,
+        previewJobId: hsRunId,
+        error: 'Your Custom Look is still processing. Please check status shortly before trying again.',
+        code: 'HEAD_SWAP_STILL_PROCESSING',
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }
 
@@ -5352,7 +6034,7 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
     });
     const outFmt = detectMediaFormatFromBuffer(downloaded.buffer);
     if (!outFmt || (outFmt.ext !== 'jpg' && outFmt.ext !== 'png' && outFmt.ext !== 'webp')) {
-      throw new Error('Generated Custom Look image format was invalid.');
+      throw new Error('Generated look image format was invalid.');
     }
 
     savedPrepared = await mediaStorage.saveMedia(
@@ -5376,6 +6058,7 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
         lookPose: template.avatarLook.pose,
         sourcePhotoFileId: profile.photoFileId!,
         sourcePhotoVersion: profile.photoMediaVersion || 1,
+        sourceType: 'ai_head_swap',
         consentPolicyVersion: 'avatar_head_swap_profile_v1'
       }
     });
@@ -5387,7 +6070,7 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
       lookTemplateId: template.id,
       status: 'completed',
       ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
-      customerCredits: launchPricing.customerCredits
+      customerCredits: requiredCredits
     }).catch(() => {});
 
     for (const oldFid of updated.replacedFileIds) {
@@ -5396,29 +6079,30 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
       }
     }
 
-    if (lockKey) profileHeadSwapLocks.set(lockKey, { status: 'completed', updatedAtMs: Date.now() });
+    previewJob.status = 'completed';
+    previewJob.updatedAtMs = Date.now();
 
     return res.json({
       success: true,
+      previewJobId: hsRunId,
       profile: sanitizeAvatarProfileForClient(updated.profile),
-      headSwapCustomerCredits: launchPricing.customerCredits
+      headSwapCustomerCredits: requiredCredits,
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
     });
   } catch (err: any) {
     if (savedPrepared?.fileId) {
       await mediaStorage.deleteMedia(savedPrepared.fileId).catch(() => {});
     }
-    if (!usageRecorded && consumedDailyQuotaDateKey) {
-      await prodDb.releaseHeadSwapDailyQuotaAuthoritative(
-        user.id,
-        consumedDailyQuotaDateKey,
-        launchPricing.ownerEstimatedCostUsd
-      ).catch(() => {});
-      consumedDailyQuotaDateKey = null;
+    if (previewJob.status !== 'submission_unknown') {
+      previewJob.status = 'failed';
+      previewJob.error = sanitizeCustomLookCustomerError(err?.message);
+      await refundPreviewJobOnce(previewJob, 'Refund: Unexpected error during look preview');
     }
-    if (lockKey) profileHeadSwapLocks.delete(lockKey);
     return res.status(500).json({
-      error: sanitizeCustomLookCustomerError(err?.message),
-      code: 'HEAD_SWAP_ERROR'
+      error: previewJob.error || sanitizeCustomLookCustomerError(err?.message),
+      code: 'HEAD_SWAP_ERROR',
+      refunded: previewJob.refunded,
+      remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
     });
   }
 });
@@ -5470,6 +6154,7 @@ async function executeModeAQuoteWithWaveSpeed(params: {
   audioRightsAcknowledged: boolean;
   visualDirection?: string;
   seed?: number;
+  isAdminFree?: boolean;
 }): Promise<
   | {
       ok: true;
@@ -5726,6 +6411,14 @@ async function executeModeAQuoteWithWaveSpeed(params: {
     };
   }
 
+  const pendingLook = getValidPendingLookForProfile(params.profile);
+  const hsLaunch = pendingLook
+    ? resolveHeadSwapLaunchCharge({ isAdminFree: params.isAdminFree === true })
+    : null;
+  const lookSetupCredits = pendingLook && hsLaunch ? hsLaunch.customerCredits : 0;
+  const videoCreditsOnly = customerQuote.creditsRequired;
+  const combinedTotalCredits = videoCreditsOnly + lookSetupCredits;
+
   const nowMs = Date.now();
   const quoteId = `avq_${nowMs}_${crypto.randomBytes(5).toString('hex')}`;
   const quoteResponse: AiAvatarQuoteResponse = {
@@ -5746,7 +6439,19 @@ async function executeModeAQuoteWithWaveSpeed(params: {
     fxFetchedAt: customerQuote.fxFetchedAt || new Date().toISOString(),
     markupPercent: customerQuote.markupPercent,
     estimatedInrCost: customerQuote.estimatedInrCost,
-    creditsRequired: customerQuote.creditsRequired,
+    creditsRequired: combinedTotalCredits,
+    ...(pendingLook
+      ? {
+          includesPendingLookSetup: true,
+          lookSetupCredits,
+          lookMarkupApplied: false,
+          pendingLookTemplateId: pendingLook.templateId,
+          pendingLookTemplateTitle: pendingLook.title,
+          videoCreditsOnly,
+          videoMarkupPercent: customerQuote.markupPercent,
+          combinedTotalCredits
+        }
+      : {}),
     quotedAt: new Date(nowMs).toISOString(),
     expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
   };
@@ -5765,6 +6470,15 @@ async function executeModeAQuoteWithWaveSpeed(params: {
     waveSpeedAudioUrl: audioUpload.downloadUrl,
     visualDirection: params.visualDirection,
     seed: params.seed,
+    ...(pendingLook
+      ? {
+          includesPendingLookSetup: true,
+          lookSetupCredits,
+          videoCreditsOnly,
+          pendingLookTemplateId: pendingLook.templateId,
+          pendingLookTemplateTitle: pendingLook.title
+        }
+      : {}),
     expiresAtMs: nowMs + AVATAR_QUOTE_CACHE_TTL_MS
   });
 
@@ -5952,6 +6666,7 @@ async function executeModeBQuoteWithProviders(params: {
   profile: AiAvatarProfile;
   jobSessionId: string;
   input: ParsedModeBInput;
+  isAdminFree?: boolean;
 }): Promise<
   | {
       ok: true;
@@ -6211,6 +6926,14 @@ async function executeModeBQuoteWithProviders(params: {
     disclosureText: AVATAR_AUDIO_RIGHTS_DISCLOSURE
   });
 
+  const pendingLook = getValidPendingLookForProfile(params.profile);
+  const hsLaunch = pendingLook
+    ? resolveHeadSwapLaunchCharge({ isAdminFree: params.isAdminFree === true })
+    : null;
+  const lookSetupCredits = pendingLook && hsLaunch ? hsLaunch.customerCredits : 0;
+  const videoCreditsOnly = aggQuote.creditsRequired;
+  const combinedTotalCredits = videoCreditsOnly + lookSetupCredits;
+
   const nowMs = Date.now();
   const quoteId = `avqb_${nowMs}_${crypto.randomBytes(5).toString('hex')}`;
   const quoteResponse: AiAvatarQuoteResponse = {
@@ -6247,7 +6970,19 @@ async function executeModeBQuoteWithProviders(params: {
     fxFetchedAt: aggQuote.fxFetchedAt || new Date(nowMs).toISOString(),
     markupPercent: aggQuote.markupPercent,
     estimatedInrCost: aggQuote.estimatedInrCost,
-    creditsRequired: aggQuote.creditsRequired,
+    creditsRequired: combinedTotalCredits,
+    ...(pendingLook
+      ? {
+          includesPendingLookSetup: true,
+          lookSetupCredits,
+          lookMarkupApplied: false,
+          pendingLookTemplateId: pendingLook.templateId,
+          pendingLookTemplateTitle: pendingLook.title,
+          videoCreditsOnly,
+          videoMarkupPercent: aggQuote.markupPercent,
+          combinedTotalCredits
+        }
+      : {}),
     quotedAt: new Date(nowMs).toISOString(),
     expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
   };
@@ -6276,6 +7011,15 @@ async function executeModeBQuoteWithProviders(params: {
     perSecondVideoUsd,
     visualDirection: params.input.visualDirection,
     seed: params.input.seed,
+    ...(pendingLook
+      ? {
+          includesPendingLookSetup: true,
+          lookSetupCredits,
+          videoCreditsOnly,
+          pendingLookTemplateId: pendingLook.templateId,
+          pendingLookTemplateTitle: pendingLook.title
+        }
+      : {}),
     expiresAtMs: nowMs + AVATAR_QUOTE_CACHE_TTL_MS
   });
 
@@ -6531,7 +7275,8 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
       userId: user.id,
       profile: profileCheck.profile,
       jobSessionId: resolvedJobSessionId,
-      input: parsedB.data
+      input: parsedB.data,
+      isAdminFree: isServerVerifiedAdmin(user)
     });
 
     if (!modeBOutcome.ok) {
@@ -6573,7 +7318,8 @@ app.post('/api/ai-avatar/quote', requireAuth, rateLimit(60000, 30), async (req, 
     audioFileId,
     audioRightsAcknowledged: audioRightsAcknowledged === true,
     visualDirection: typeof visualDirection === 'string' ? visualDirection.trim().slice(0, 400) : undefined,
-    seed: typeof seed === 'number' && Number.isInteger(seed) ? seed : undefined
+    seed: typeof seed === 'number' && Number.isInteger(seed) ? seed : undefined,
+    isAdminFree: isServerVerifiedAdmin(user)
   });
 
   if (!quoteOutcome.ok) {
@@ -6960,6 +7706,69 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
     let audioRightsRecord: NonNullable<Generation['audioRightsConsent']>;
 
     const effectiveProfilePhoto = resolveEffectiveAvatarPhoto(profile);
+    const activePendingLook = getValidPendingLookForProfile(profile);
+    const pendingLookLaunchPricing = activePendingLook
+      ? resolveHeadSwapLaunchCharge({ isAdminFree: isAuthorizedAdmin })
+      : null;
+    const pendingLookSetupCredits = activePendingLook && pendingLookLaunchPricing
+      ? pendingLookLaunchPricing.customerCredits
+      : 0;
+    let pendingLookDailyLimit: number = HEAD_SWAP_LAUNCH_PRICING_CONFIG.dailyFreeCustomerLimit;
+
+    if (activePendingLook && pendingLookLaunchPricing) {
+      const hsGate = await prodDb.getHeadSwapGateAuthoritative();
+      if (!hsGate.headSwapEnabled) {
+        const pausedMsg = 'Custom Look setup is paused right now. Please choose another photo or try again later.';
+        await releasePreSubmitLockIfNeeded(503, 'HEAD_SWAP_PAUSED', pausedMsg);
+        return res.status(503).json({
+          error: pausedMsg,
+          code: 'HEAD_SWAP_PAUSED',
+          zeroCreditsDeducted: true,
+          waveSpeedCallsMade: 0
+        });
+      }
+      const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(pendingLookLaunchPricing.ownerEstimatedCostUsd);
+      if (spendCheck.reached) {
+        try {
+          emitCloudMonitoringEvent(
+            'GENERATION_PIPELINE_FAILURE',
+            'WARNING',
+            'Pending-look Head Swap paused because owner spend limit was reached',
+            {
+              source: 'generation_failure',
+              endpoint: '/api/ai-avatar/generate',
+              errorStage: 'pending_look_spend_limit',
+              errorCode: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
+              provider: 'wavespeed',
+              model: HEAD_SWAP_MODEL_ID,
+              templateId: activePendingLook.templateId,
+              templateTitle: activePendingLook.title
+            }
+          );
+        } catch {}
+        const limitMsg = 'Custom Look setup is paused right now. Please try again later or revert to your original photo.';
+        await releasePreSubmitLockIfNeeded(503, 'HEAD_SWAP_SPEND_LIMIT_REACHED', limitMsg);
+        return res.status(503).json({
+          error: limitMsg,
+          code: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
+          zeroCreditsDeducted: true,
+          waveSpeedCallsMade: 0
+        });
+      }
+      const dailyUsage = await prodDb.getHeadSwapDailyUsageAuthoritative(user.id);
+      pendingLookDailyLimit = dailyUsage.limit;
+      if (!isAuthorizedAdmin && dailyUsage.remaining <= 0) {
+        const dailyMsg = 'Look setup limit reached for today. Please try again tomorrow, or revert to your original photo.';
+        await releasePreSubmitLockIfNeeded(429, 'HEAD_SWAP_DAILY_LIMIT_REACHED', dailyMsg);
+        return res.status(429).json({
+          error: dailyMsg,
+          code: 'HEAD_SWAP_DAILY_LIMIT_REACHED',
+          zeroCreditsDeducted: true,
+          waveSpeedCallsMade: 0
+        });
+      }
+    }
+
     if (isModeB && parsedModeB) {
       const canReuseModeBCache =
         Boolean(cachedQuote) &&
@@ -6968,6 +7777,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         cachedQuote!.profileId === profile.id &&
         cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
         cachedQuote!.photoFileId === effectiveProfilePhoto.fileId &&
+        (cachedQuote!.pendingLookTemplateId || '') === (activePendingLook?.templateId || '') &&
         cachedQuote!.voiceMode === parsedModeB.voiceMode &&
         cachedQuote!.voiceLanguage === parsedModeB.voiceLanguage &&
         cachedQuote!.spokenScript === parsedModeB.spokenScript &&
@@ -7047,6 +7857,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
             })
           ).record;
         const nowMs = Date.now();
+        const combinedBTotal = reAgg.creditsRequired + pendingLookSetupCredits;
         authoritativeQuote = {
           ...cachedQuote.quote,
           speechCredits: reAgg.speechCredits,
@@ -7059,7 +7870,19 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           fxFetchedAt: reAgg.fxFetchedAt || new Date(nowMs).toISOString(),
           markupPercent: reAgg.markupPercent,
           estimatedInrCost: reAgg.estimatedInrCost,
-          creditsRequired: reAgg.creditsRequired,
+          creditsRequired: combinedBTotal,
+          ...(activePendingLook
+            ? {
+                includesPendingLookSetup: true,
+                lookSetupCredits: pendingLookSetupCredits,
+                lookMarkupApplied: false,
+                pendingLookTemplateId: activePendingLook.templateId,
+                pendingLookTemplateTitle: activePendingLook.title,
+                videoCreditsOnly: reAgg.creditsRequired,
+                videoMarkupPercent: reAgg.markupPercent,
+                combinedTotalCredits: combinedBTotal
+              }
+            : {}),
           quotedAt: new Date(nowMs).toISOString(),
           expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
         };
@@ -7072,7 +7895,8 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           userId: user.id,
           profile,
           jobSessionId: resolvedJobSessionId,
-          input: parsedModeB
+          input: parsedModeB,
+          isAdminFree: isAuthorizedAdmin
         });
         if (!freshB.ok) {
           await releasePreSubmitLockIfNeeded(freshB.status, freshB.code, freshB.error);
@@ -7098,6 +7922,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         cachedQuote!.profileId === profile.id &&
         cachedQuote!.photoMediaVersion === (profile.photoMediaVersion || 1) &&
         cachedQuote!.photoFileId === effectiveProfilePhoto.fileId &&
+        (cachedQuote!.pendingLookTemplateId || '') === (activePendingLook?.templateId || '') &&
         (!audioFileId || cachedQuote!.audioFileId === extractMediaFileIdFromRef(String(audioFileId))) &&
         !audioBase64;
 
@@ -7189,6 +8014,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         }
 
         const nowMs = Date.now();
+        const combinedATotal = custReQuote.creditsRequired + pendingLookSetupCredits;
         authoritativeQuote = {
           ...cachedQuote.quote,
           providerDiscountedPriceUsd: custReQuote.discountedPriceUsd!,
@@ -7199,7 +8025,19 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           fxFetchedAt: custReQuote.fxFetchedAt || new Date(nowMs).toISOString(),
           markupPercent: custReQuote.markupPercent,
           estimatedInrCost: custReQuote.estimatedInrCost,
-          creditsRequired: custReQuote.creditsRequired,
+          creditsRequired: combinedATotal,
+          ...(activePendingLook
+            ? {
+                includesPendingLookSetup: true,
+                lookSetupCredits: pendingLookSetupCredits,
+                lookMarkupApplied: false,
+                pendingLookTemplateId: activePendingLook.templateId,
+                pendingLookTemplateTitle: activePendingLook.title,
+                videoCreditsOnly: custReQuote.creditsRequired,
+                videoMarkupPercent: custReQuote.markupPercent,
+                combinedTotalCredits: combinedATotal
+              }
+            : {}),
           quotedAt: new Date(nowMs).toISOString(),
           expiresAt: new Date(nowMs + AVATAR_QUOTE_CACHE_TTL_MS).toISOString()
         };
@@ -7216,7 +8054,8 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
           audioFileId,
           audioRightsAcknowledged: audioRightsAcknowledged === true,
           visualDirection: cleanVisualDirection,
-          seed: parsedSeed
+          seed: parsedSeed,
+          isAdminFree: isAuthorizedAdmin
         });
         if (!freshOutcome.ok) {
           await releasePreSubmitLockIfNeeded(freshOutcome.status, freshOutcome.code, freshOutcome.error);
@@ -7489,8 +8328,19 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
             ...(parsedModeB.visualDirection ? { visualDirection: parsedModeB.visualDirection } : {}),
             voiceSpeed: parsedModeB.voiceSpeed,
             speechModelId: modeBSpeechModelId,
-            speechStatus: 'not_needed' as const,
+            speechStatus: activePendingLook
+              ? (parsedModeB.voiceMode === 'my_voice' ? ('pending_after_headswap' as const) : ('pending_preset_tts_after_headswap' as const))
+              : ('not_needed' as const),
             speechProviderCostUsd: modeBSpeechCostUsd
+          }
+        : {}),
+      ...(activePendingLook && pendingLookLaunchPricing
+        ? {
+            headSwapStatus: 'pending' as const,
+            headSwapCostUsd: pendingLookLaunchPricing.ownerEstimatedCostUsd,
+            headSwapCustomerCredits: pendingLookSetupCredits,
+            lookTemplateId: activePendingLook.templateId,
+            lookTemplateTitle: activePendingLook.title
           }
         : {}),
       likenessConsent: {
@@ -7617,6 +8467,221 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     };
+
+    // ---- Stage 1a: Pending Look Head Swap (Runs BEFORE Voice/TTS & Video so setup is created once and reused) ----
+    if (activePendingLook && pendingLookLaunchPricing) {
+      if (!(await preSendGuard())) {
+        return await supersededResponse();
+      }
+      let consumedDailyDateKey: string | null = null;
+      if (!isAuthorizedAdmin) {
+        const qRes = await prodDb.consumeHeadSwapDailyQuotaAuthoritative({
+          userId: user.id,
+          isAdmin: false,
+          dailyLimit: pendingLookDailyLimit,
+          ownerCostUsd: pendingLookLaunchPricing.ownerEstimatedCostUsd
+        });
+        if (!qRes.allowed) {
+          const ri = await prodDb.recordAvatarDispatchOutcome({
+            lockId: leader.lockId,
+            attempt: leader.attempt,
+            dispatchEpoch,
+            outcome: 'REFUND_INTENT'
+          });
+          if (!ri.accepted) return await supersededResponse();
+          const rr = await completeAvatarAttemptRefund({
+            lockId: leader.lockId,
+            reason: 'Refund: Daily look setup limit reached',
+            errorMsg: 'Look setup limit reached for today. Please try again tomorrow, or revert to your original photo.',
+            providerStatus: 'rejected'
+          });
+          return res.status(429).json({
+            error: 'Look setup limit reached for today. Please try again tomorrow, or revert to your original photo.',
+            code: 'HEAD_SWAP_DAILY_LIMIT_REACHED',
+            refunded: rr.refunded,
+            generation: rr.generation,
+            remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+          });
+        }
+        consumedDailyDateKey = qRes.dateKey;
+      }
+
+      const [tplImgRes, faceLoaded] = await Promise.all([
+        resolveLookTemplateImageBuffer(activePendingLook.template),
+        mediaStorage.getAuthorizedMediaBuffer(profile.photoFileId!, user.id)
+      ]);
+      const faceFmt = faceLoaded?.buffer ? detectMediaFormatFromBuffer(faceLoaded.buffer) : null;
+      if (!tplImgRes.ok || !faceLoaded?.buffer || !faceFmt || (faceFmt.ext !== 'jpg' && faceFmt.ext !== 'png' && faceFmt.ext !== 'webp')) {
+        if (consumedDailyDateKey) {
+          await prodDb.releaseHeadSwapDailyQuotaAuthoritative(user.id, consumedDailyDateKey).catch(() => {});
+        }
+        const loadErr = !tplImgRes.ok
+          ? sanitizeCustomLookCustomerError(tplImgRes.error)
+          : 'Saved face photo could not be loaded for your selected look.';
+        const ri = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!ri.accepted) return await supersededResponse();
+        const rr = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: Look inputs unavailable before generation',
+          errorMsg: loadErr,
+          providerStatus: 'rejected'
+        });
+        return res.status(!tplImgRes.ok ? tplImgRes.status : 400).json({
+          error: loadErr,
+          code: !tplImgRes.ok ? tplImgRes.code : 'AVATAR_PHOTO_NOT_FOUND',
+          refunded: rr.refunded,
+          generation: rr.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const wsDepsHs = getWaveSpeedRuntimeDeps();
+      const [tplUp, faceUp] = await Promise.all([
+        aiRouter.uploadWaveSpeedAvatarMedia(
+          { bytes: tplImgRes.buffer, kind: 'image', contentType: tplImgRes.mimeType, originalFilename: `look_template.${tplImgRes.ext}` },
+          wsDepsHs
+        ),
+        aiRouter.uploadWaveSpeedAvatarMedia(
+          { bytes: faceLoaded.buffer, kind: 'image', contentType: faceFmt.mimeType, originalFilename: `face.${faceFmt.ext}` },
+          wsDepsHs
+        )
+      ]);
+      if (!tplUp.ok || !faceUp.ok) {
+        if (consumedDailyDateKey) {
+          await prodDb.releaseHeadSwapDailyQuotaAuthoritative(user.id, consumedDailyDateKey).catch(() => {});
+        }
+        const upErr = 'Could not prepare your photos for look creation. Your credits were refunded.';
+        const ri = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'REFUND_INTENT'
+        });
+        if (!ri.accepted) return await supersededResponse();
+        const rr = await completeAvatarAttemptRefund({
+          lockId: leader.lockId,
+          reason: 'Refund: Look photo upload failed',
+          errorMsg: upErr,
+          providerStatus: 'rejected'
+        });
+        return res.status(502).json({
+          error: upErr,
+          code: 'HEAD_SWAP_UPLOAD_FAILED',
+          refunded: rr.refunded,
+          generation: rr.generation,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      const hsSubmit = await aiRouter.submitWaveSpeedHeadSwap(
+        {
+          templateImageUrl: tplUp.downloadUrl,
+          faceImageUrl: faceUp.downloadUrl,
+          outputFormat: 'jpeg'
+        },
+        getWaveSpeedRuntimeDeps({ preSendGuard })
+      );
+      await avatarFaultPoint('after_post_before_record');
+
+      if (hsSubmit.status === 'SUBMITTED') {
+        const rec = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'SUBMITTED',
+          genPatch: {
+            headSwapStatus: 'submitted',
+            headSwapProviderRequestId: hsSubmit.predictionId,
+            headSwapProviderStatusUrl: hsSubmit.resultUrl,
+            providerStatus: 'creating_look',
+            providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/image-head-swap',
+            providerSubmittedAt: nowIso,
+            submissionState: 'SUBMITTED'
+          }
+        });
+        if (!rec.accepted) {
+          if (rec.orphan) {
+            await quarantineLateProviderResult({ genId, predictionId: hsSubmit.predictionId, source: 'late_pending_look_dispatch' });
+          }
+          return await supersededResponse();
+        }
+        await prodDb.recordHeadSwapUsageLog({
+          userId: user.id,
+          isAdminFree: isAuthorizedAdmin,
+          generationId: genId,
+          lookTemplateId: activePendingLook.templateId,
+          status: 'submitted',
+          ownerCostUsd: pendingLookLaunchPricing.ownerEstimatedCostUsd,
+          customerCredits: pendingLookSetupCredits
+        });
+        const updatedGen = (await prodDb.getGenerationAuthoritative(genId)) || boundGen || genRecord;
+        return res.json({
+          success: true,
+          generation: updatedGen,
+          stage: mapGenerationToAvatarStage(updatedGen),
+          quote: authoritativeQuote,
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      if (hsSubmit.status === 'SUBMISSION_UNKNOWN') {
+        const rec = await prodDb.recordAvatarDispatchOutcome({
+          lockId: leader.lockId,
+          attempt: leader.attempt,
+          dispatchEpoch,
+          outcome: 'SUBMISSION_UNKNOWN',
+          genPatch: {
+            status: 'submission_unknown',
+            submissionState: 'SUBMISSION_UNKNOWN',
+            providerStatus: 'submission_unknown',
+            error: sanitizeCustomLookCustomerError(hsSubmit.message)
+          }
+        });
+        if (!rec.accepted && rec.orphan) return await supersededResponse();
+        const unknownGen =
+          (await prodDb.getGenerationAuthoritative(genId)) ||
+          ({ ...genRecord, status: 'submission_unknown' as const, submissionState: 'SUBMISSION_UNKNOWN' as const, error: sanitizeCustomLookCustomerError(hsSubmit.message) } as Generation);
+        return res.status(202).json({
+          success: true,
+          submissionUnknown: true,
+          generation: unknownGen,
+          stage: 'saving_result',
+          message: 'Your Avatar request is taking longer than expected. Please check My Creations.',
+          remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+        });
+      }
+
+      if (consumedDailyDateKey) {
+        await prodDb.releaseHeadSwapDailyQuotaAuthoritative(user.id, consumedDailyDateKey).catch(() => {});
+      }
+      const rejectErr = sanitizeCustomLookCustomerError(hsSubmit.message);
+      const ri = await prodDb.recordAvatarDispatchOutcome({
+        lockId: leader.lockId,
+        attempt: leader.attempt,
+        dispatchEpoch,
+        outcome: 'REFUND_INTENT'
+      });
+      if (!ri.accepted) return await supersededResponse();
+      const rr = await completeAvatarAttemptRefund({
+        lockId: leader.lockId,
+        reason: `Refund: Avatar look creation rejected (${hsSubmit.code})`,
+        errorMsg: rejectErr,
+        providerStatus: 'rejected'
+      });
+      return res.status(hsSubmit.code === 'INVALID_INPUT' ? 400 : 502).json({
+        error: rejectErr,
+        code: hsSubmit.code,
+        refunded: rr.refunded,
+        refundStatus: rr.refundStatus,
+        generation: rr.generation,
+        remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
+      });
+    }
 
     // ---- Mode B Path B2: My Voice -> Stage 1 OmniVoice Clone (async; Stage 2 InfiniteTalk triggers on completion) ----
     if (isModeB && parsedModeB && parsedModeB.voiceMode === 'my_voice') {
@@ -15305,6 +16370,21 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
     if (templateId && prevGenRecord.templateId !== templateId) {
+      try {
+        emitCloudMonitoringEvent(
+          'TEMPLATE_MISMATCH',
+          'WARNING',
+          `Generation template mismatch rejected for template ${templateId}`,
+          {
+            source: 'generation_failure',
+            endpoint: '/api/generate',
+            errorStage: 'validation',
+            errorCode: 'TEMPLATE_MISMATCH',
+            templateId,
+            generationId: prevGenRecord.id
+          }
+        );
+      } catch {}
       return res.status(400).json({
         error: 'Previous generation does not match the selected template.',
         code: 'TEMPLATE_MISMATCH',
@@ -15766,22 +16846,17 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     const configuredDef = (template.requiredInputs || []).find((s) => s.id === slotId || (s as any).slotId === slotId);
     let resolvedRole = (configuredDef as any)?.role;
     if (isCoupleTemplate) {
-      if (
-        slotId === 'partner_1' ||
-        slotId === 'slot_1' ||
-        (configuredDef as any)?.role === 'person_a' ||
-        (configuredDef as any)?.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_A'
-      ) {
+      const slotClass = classifyCoupleSlotRole({
+        slotId,
+        role: (configuredDef as any)?.role || rawSlot?.role
+      });
+      if (slotClass === 'person_a') {
         resolvedRole = 'person_a';
-      } else if (
-        slotId === 'partner_2' ||
-        slotId === 'slot_2' ||
-        (configuredDef as any)?.role === 'person_b' ||
-        (configuredDef as any)?.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_B'
-      ) {
+      } else if (slotClass === 'person_b') {
         resolvedRole = 'person_b';
-      } else if (!resolvedRole) {
-        resolvedRole = mIdx === 0 ? 'person_a' : 'person_b';
+      } else {
+        // Never guess unrecognized Couple slots by upload index; fail closed in Couple validation below.
+        resolvedRole = undefined;
       }
     } else {
       const candidateRole = resolvedRole || rawSlot?.role;
@@ -15953,17 +17028,18 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     });
   }
 
-  // Strict Couple upload check: verify exactly one Person A and one Person B slot are present
+  // Strict Couple upload check & deterministic ordering: ALWAYS Person A (index 0) before Person B (index 1)
   if (isCoupleTemplate) {
-    const personASlotsPresent = sanitizedStructuredMedia.filter((m) => m.role === 'person_a' || m.slotId === 'partner_1' || m.slotId === 'slot_1');
-    const personBSlotsPresent = sanitizedStructuredMedia.filter((m) => m.role === 'person_b' || m.slotId === 'partner_2' || m.slotId === 'slot_2');
-    if (personASlotsPresent.length !== 1 || personBSlotsPresent.length !== 1) {
+    const coupleOrder = orderAndValidateCoupleMedia(sanitizedStructuredMedia);
+    if (!coupleOrder.ok) {
       return res.status(400).json({
-        error: 'Couple templates require exactly one upload for Person A (partner_1) and one for Person B (partner_2).',
-        code: 'INVALID_COUPLE_SLOTS',
+        error: coupleOrder.error,
+        code: coupleOrder.code,
         stage: 'validation'
       });
     }
+    sanitizedStructuredMedia.length = 0;
+    sanitizedStructuredMedia.push(...coupleOrder.ordered);
   }
 
   const persistentMediaList = sanitizedStructuredMedia.map(m => m.mediaUrl);
@@ -16546,6 +17622,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
           const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
             videoUrl: segTrim?.signedUrl || providerVideoUrl,
             imageUrls: persistentMediaList,
+            inputMedia: sanitizedStructuredMedia,
             masterRecipePrompt: effectivePrompt,
             customInstructions: sanitizedCustomPrompt,
             provider: templateConfiguredProvider,
@@ -18318,6 +19395,43 @@ async function advanceGenerationIfNeeded(
               customerCredits: leasedGen.headSwapCustomerCredits || 0
             });
 
+            const headSwapSetupCredits = leasedGen.headSwapCustomerCredits || 0;
+            const isAdminFreeJobHs = leasedGen.chargeStatus === 'admin_free';
+            const reservedHs = leasedGen.reservedCredits ?? leasedGen.creditCost;
+            let profileAttached = false;
+            if (leasedGen.avatarProfileId) {
+              try {
+                const ownerProfile = await prodDb.getAvatarProfileAuthoritative(leasedGen.avatarProfileId);
+                if (ownerProfile && ownerProfile.userId === leasedGen.userId && ownerProfile.photoFileId) {
+                  const lookTpl = leasedGen.lookTemplateId
+                    ? prodDb.getTemplates().find((t) => t.id === leasedGen.lookTemplateId)
+                    : undefined;
+                  await prodDb.updateAvatarProfileAtomic({
+                    userId: leasedGen.userId,
+                    profileId: ownerProfile.id,
+                    preparedLook: {
+                      fileId: headSwapFileId,
+                      previewUrl: headSwapPreviewUrl,
+                      lookTemplateId: leasedGen.lookTemplateId || 'custom_look',
+                      lookTitle: leasedGen.lookTemplateTitle || lookTpl?.title || 'Custom Look',
+                      lookCategory: lookTpl?.avatarLook?.category || 'Business / Professional',
+                      lookPose: lookTpl?.avatarLook?.pose || 'standing',
+                      sourcePhotoFileId: ownerProfile.photoFileId,
+                      sourcePhotoVersion: ownerProfile.photoMediaVersion || 1,
+                      sourceType: 'ai_head_swap',
+                      consentPolicyVersion: 'avatar_head_swap_profile_v1'
+                    }
+                  });
+                  profileAttached = true;
+                }
+              } catch (attachErr) {
+                console.warn('[AvatarPoller] Could not attach prepared look to profile:', (attachErr as any)?.message);
+              }
+            }
+            const postLookRefundCredits = isAdminFreeJobHs
+              ? 0
+              : Math.max(0, reservedHs - (profileAttached ? headSwapSetupCredits : 0));
+
             // Branch 1: My Voice (OmniVoice clone) pending after headswap
             if (leasedGen.speechStatus === 'pending_after_headswap') {
               const profiles = await prodDb.getUserAvatarProfilesAuthoritative(leasedGen.userId);
@@ -18339,15 +19453,15 @@ async function advanceGenerationIfNeeded(
                   headSwapPreviewUrl,
                   videoRetryEligible: true,
                   error: vErr,
-                  refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                  refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
                 });
                 const r = await attemptDurableGenerationRefund({
                   genId,
                   userId: leasedGen.userId,
-                  creditCost: leasedGen.creditCost,
-                  reason: 'Refund: Personal voice sample missing after Head Swap',
+                  creditCost: postLookRefundCredits,
+                  reason: 'Refund: Personal voice sample missing after Head Swap (unused voice/video credits)',
                   errorMsg: vErr,
-                  shouldRefund: leasedGen.creditCost > 0
+                  shouldRefund: postLookRefundCredits > 0
                 });
                 return r.generation || (await prodDb.getGenerationAuthoritative(genId));
               }
@@ -18370,15 +19484,15 @@ async function advanceGenerationIfNeeded(
                   headSwapPreviewUrl,
                   videoRetryEligible: true,
                   error: upMsg,
-                  refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                  refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
                 });
                 const r = await attemptDurableGenerationRefund({
                   genId,
                   userId: leasedGen.userId,
-                  creditCost: leasedGen.creditCost,
-                  reason: 'Refund: Personal voice upload failed after Head Swap',
+                  creditCost: postLookRefundCredits,
+                  reason: 'Refund: Personal voice upload failed after Head Swap (unused voice/video credits)',
                   errorMsg: upMsg,
-                  shouldRefund: leasedGen.creditCost > 0
+                  shouldRefund: postLookRefundCredits > 0
                 });
                 return r.generation || (await prodDb.getGenerationAuthoritative(genId));
               }
@@ -18400,15 +19514,15 @@ async function advanceGenerationIfNeeded(
                   videoRetryEligible: true,
                   speechStatus: 'failed',
                   error: oMsg,
-                  refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                  refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
                 });
                 const r = await attemptDurableGenerationRefund({
                   genId,
                   userId: leasedGen.userId,
-                  creditCost: leasedGen.creditCost,
+                  creditCost: postLookRefundCredits,
                   reason: `Refund: Voice synthesis failed after Head Swap (${omniSub.status})`,
                   errorMsg: oMsg,
-                  shouldRefund: leasedGen.creditCost > 0
+                  shouldRefund: postLookRefundCredits > 0
                 });
                 return r.generation || (await prodDb.getGenerationAuthoritative(genId));
               }
@@ -18458,15 +19572,15 @@ async function advanceGenerationIfNeeded(
                   videoRetryEligible: true,
                   speechStatus: 'failed',
                   error: ttsErrMsg,
-                  refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                  refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
                 });
                 const r = await attemptDurableGenerationRefund({
                   genId,
                   userId: leasedGen.userId,
-                  creditCost: leasedGen.creditCost,
-                  reason: 'Refund: Preset speech synthesis failed after Head Swap',
+                  creditCost: postLookRefundCredits,
+                  reason: 'Refund: Preset speech synthesis failed after Head Swap (unused voice/video credits)',
                   errorMsg: ttsErrMsg,
-                  shouldRefund: leasedGen.creditCost > 0
+                  shouldRefund: postLookRefundCredits > 0
                 });
                 return r.generation || (await prodDb.getGenerationAuthoritative(genId));
               }
@@ -18496,15 +19610,15 @@ async function advanceGenerationIfNeeded(
                   headSwapPreviewUrl,
                   videoRetryEligible: true,
                   error: aErr,
-                  refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                  refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
                 });
                 const r = await attemptDurableGenerationRefund({
                   genId,
                   userId: leasedGen.userId,
-                  creditCost: leasedGen.creditCost,
-                  reason: 'Refund: Audio missing after Head Swap',
+                  creditCost: postLookRefundCredits,
+                  reason: 'Refund: Audio missing after Head Swap (unused video credits)',
                   errorMsg: aErr,
-                  shouldRefund: leasedGen.creditCost > 0
+                  shouldRefund: postLookRefundCredits > 0
                 });
                 return r.generation || (await prodDb.getGenerationAuthoritative(genId));
               }
@@ -18546,15 +19660,15 @@ async function advanceGenerationIfNeeded(
                 audioFileId: finalAudioFileId,
                 videoRetryEligible: true,
                 error: upMsg,
-                refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
               });
               const r = await attemptDurableGenerationRefund({
                 genId,
                 userId: leasedGen.userId,
-                creditCost: leasedGen.creditCost,
-                reason: 'Refund: Stage 2 upload failed after Head Swap',
+                creditCost: postLookRefundCredits,
+                reason: 'Refund: Stage 2 upload failed after Head Swap (unused voice/video credits)',
                 errorMsg: upMsg,
-                shouldRefund: leasedGen.creditCost > 0
+                shouldRefund: postLookRefundCredits > 0
               });
               return r.generation || (await prodDb.getGenerationAuthoritative(genId));
             }
@@ -18579,27 +19693,48 @@ async function advanceGenerationIfNeeded(
                 audioFileId: finalAudioFileId,
                 videoRetryEligible: true,
                 error: qMsg,
-                refundStatus: leasedGen.creditCost > 0 ? 'refund_pending' : 'none'
+                refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
               });
               const r = await attemptDurableGenerationRefund({
                 genId,
                 userId: leasedGen.userId,
-                creditCost: leasedGen.creditCost,
-                reason: 'Refund: Stage 2 quote failed after Head Swap',
+                creditCost: postLookRefundCredits,
+                reason: 'Refund: Stage 2 quote failed after Head Swap (unused voice/video credits)',
                 errorMsg: qMsg,
-                shouldRefund: leasedGen.creditCost > 0
+                shouldRefund: postLookRefundCredits > 0
               });
               return r.generation || (await prodDb.getGenerationAuthoritative(genId));
             }
 
             const isAdminFreeJob = leasedGen.chargeStatus === 'admin_free';
             const reserved = leasedGen.reservedCredits ?? leasedGen.creditCost;
-            const exactTotal = calculateExactModeBTotalCredits({
-              speechCostUsd: leasedGen.speechProviderCostUsd || 0,
-              videoCostUsd: s2Quote.discountedPrice,
-              fxRateOverride: leasedGen.pricingSnapshot?.usdToInrRate
-            });
-            const excessRefundCredits = isAdminFreeJob ? 0 : Math.max(0, reserved - exactTotal.credits);
+            const isLipSyncJob = leasedGen.avatarMode === 'lip_sync';
+            const exactStage2 = isLipSyncJob
+              ? (() => {
+                  const cq = calculateWaveSpeedAvatarCustomerQuote({
+                    modelId: INFINITETALK_FAST_MODEL_ID,
+                    discountedPriceUsd: s2Quote.discountedPrice,
+                    listPriceUsd: s2Quote.price,
+                    currency: s2Quote.currency
+                  });
+                  return {
+                    credits: cq.status === 'QUOTED' ? cq.creditsRequired : Math.max(0, reserved - headSwapSetupCredits),
+                    totalUsd: Number((s2Quote.discountedPrice + (leasedGen.headSwapCostUsd || 0)).toFixed(6))
+                  };
+                })()
+              : (() => {
+                  const exactTotal = calculateExactModeBTotalCredits({
+                    speechCostUsd: leasedGen.speechProviderCostUsd || 0,
+                    videoCostUsd: s2Quote.discountedPrice,
+                    fxRateOverride: leasedGen.pricingSnapshot?.usdToInrRate
+                  });
+                  return {
+                    credits: exactTotal.credits,
+                    totalUsd: Number((exactTotal.totalUsd + (leasedGen.headSwapCostUsd || 0)).toFixed(6))
+                  };
+                })();
+            const combinedExactCredits = exactStage2.credits + headSwapSetupCredits;
+            const excessRefundCredits = isAdminFreeJob ? 0 : Math.max(0, reserved - combinedExactCredits);
 
             const s2Submit = await aiRouter.submitWaveSpeedLipSync(
               {
@@ -18624,9 +19759,9 @@ async function advanceGenerationIfNeeded(
                 providerStatus: s2Submit.providerStatus,
                 providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/infinitetalk-fast',
                 providerSubmittedAt: new Date().toISOString(),
-                reconciledCostCredits: isAdminFreeJob ? 0 : Math.min(reserved, exactTotal.credits),
+                reconciledCostCredits: isAdminFreeJob ? 0 : Math.min(reserved, combinedExactCredits),
                 ...(excessRefundCredits > 0 ? { excessRefundCredits } : {}),
-                actualProviderCostUsd: exactTotal.totalUsd
+                actualProviderCostUsd: exactStage2.totalUsd
               });
             }
 
@@ -18639,16 +19774,16 @@ async function advanceGenerationIfNeeded(
               audioFileId: finalAudioFileId,
               videoRetryEligible: true,
               error: s2ErrMsg,
-              refundStatus: reserved > 0 ? 'refund_pending' : 'none'
+              refundStatus: postLookRefundCredits > 0 ? 'refund_pending' : 'none'
             });
             const r = await attemptDurableGenerationRefund({
               genId,
               userId: leasedGen.userId,
-              creditCost: reserved,
+              creditCost: postLookRefundCredits,
               reason: `Refund: Avatar video step failed after Head Swap (${s2Submit.status})`,
               errorMsg: s2ErrMsg,
               providerStatus: 'rejected',
-              shouldRefund: reserved > 0
+              shouldRefund: postLookRefundCredits > 0
             });
             await resumePendingAccountDeletionIfReady(leasedGen.userId);
             return r.generation || (await prodDb.getGenerationAuthoritative(genId));
@@ -18899,7 +20034,10 @@ async function advanceGenerationIfNeeded(
               return r.generation || (await prodDb.getGenerationAuthoritative(genId));
             }
 
-            const excessRefundCredits = isAdminFreeJob ? 0 : Math.max(0, reserved - exactTotal.credits);
+            const completedSetupCredits =
+              leasedGen.headSwapStatus === 'completed' ? leasedGen.headSwapCustomerCredits || 0 : 0;
+            const combinedS2ExactCredits = exactTotal.credits + completedSetupCredits;
+            const excessRefundCredits = isAdminFreeJob ? 0 : Math.max(0, reserved - combinedS2ExactCredits);
             const stage2Submit = await aiRouter.submitWaveSpeedLipSync(
               {
                 modelId: INFINITETALK_FAST_MODEL_ID,
@@ -18920,9 +20058,9 @@ async function advanceGenerationIfNeeded(
                 providerStatus: stage2Submit.providerStatus,
                 providerEndpoint: 'https://api.wavespeed.ai/api/v3/wavespeed-ai/infinitetalk-fast',
                 providerSubmittedAt: new Date().toISOString(),
-                reconciledCostCredits: isAdminFreeJob ? 0 : exactTotal.credits,
+                reconciledCostCredits: isAdminFreeJob ? 0 : Math.min(reserved, combinedS2ExactCredits),
                 ...(excessRefundCredits > 0 ? { excessRefundCredits } : {}),
-                actualProviderCostUsd: exactTotal.totalUsd
+                actualProviderCostUsd: Number((exactTotal.totalUsd + (leasedGen.headSwapStatus === 'completed' ? leasedGen.headSwapCostUsd || 0 : 0)).toFixed(6))
               });
             }
 
@@ -18955,22 +20093,23 @@ async function advanceGenerationIfNeeded(
               return await prodDb.getGenerationAuthoritative(genId);
             }
 
-            // Stage 2 definitive REJECTED -> refund 100% of reserve cleanly
+            // Stage 2 definitive REJECTED -> refund unused Voice/Video reserve (preserve setup credit if Head Swap already completed & attached)
+            const s2RefundCredits = isAdminFreeJob ? 0 : Math.max(0, reserved - completedSetupCredits);
             await prodDb.releaseGenerationPollLease(genId, leaseOwner, {
               status: 'failed',
               speechStatus: 'completed',
               audioFileId: storedSpeech.fileId,
               error: stage2Submit.message,
-              refundStatus: reserved > 0 ? 'refund_pending' : 'none'
+              refundStatus: s2RefundCredits > 0 ? 'refund_pending' : 'none'
             });
             const r = await attemptDurableGenerationRefund({
               genId,
               userId: leasedGen.userId,
-              creditCost: reserved,
+              creditCost: s2RefundCredits,
               reason: `Refund: InfiniteTalk Fast Stage 2 rejected (${stage2Submit.code})`,
               errorMsg: stage2Submit.message,
               providerStatus: 'rejected',
-              shouldRefund: reserved > 0
+              shouldRefund: s2RefundCredits > 0
             });
             await resumePendingAccountDeletionIfReady(leasedGen.userId);
             return r.generation || (await prodDb.getGenerationAuthoritative(genId));

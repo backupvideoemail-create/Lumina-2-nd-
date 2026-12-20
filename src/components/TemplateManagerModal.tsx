@@ -18,6 +18,8 @@ import {
   Layers,
   ArrowUp,
   ArrowDown,
+  ArrowLeft,
+  Clock,
   RefreshCw,
   Flame,
   Zap,
@@ -59,6 +61,8 @@ import {
   MAX_CUSTOM_OPTION_LABEL_LENGTH,
   MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH,
   AVATAR_LOOK_CATEGORIES,
+  AVATAR_LOOK_BODY_BUILDS,
+  AvatarLookBodyBuild,
   AvatarLookCategory,
   AvatarLookPose,
   AvatarHeadSwapGateConfig
@@ -96,6 +100,7 @@ import { DEFAULT_CATEGORY_PROMPTS } from '../config/categoryPromptsConfig';
 import { CATEGORIES } from '../data/templatesData';
 import { getStoredSessionToken } from '../utils/authSession';
 import { AdminBroadcastForm } from './AdminBroadcastForm';
+import { AdminNotificationBell, type AdminAlertJumpTarget } from './AdminNotificationBell';
 import {
   FACE_SWAP_COMPATIBLE_COMBINATIONS,
   getRegisteredModelEntry,
@@ -119,6 +124,7 @@ const SMART_CANVAS_WORKFLOW_OPTIONS: Array<{ value: string; label: string; type:
 interface TemplateManagerModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onBackToParent?: () => void;
 }
 
 export interface BulkTemplateItem {
@@ -135,7 +141,8 @@ export const CATEGORY_PROMPT_PRESETS: Record<string, string> = DEFAULT_CATEGORY_
 
 export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   isOpen,
-  onClose
+  onClose,
+  onBackToParent
 }) => {
   const {
     user,
@@ -328,6 +335,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
   const [adminTemplates, setAdminTemplates] = useState<Template[]>([]);
+  const [adminTemplatesLoaded, setAdminTemplatesLoaded] = useState<boolean>(false);
   const [adminCatalogMeta, setAdminCatalogMeta] = useState<{
     firestoreConnected?: boolean;
     databaseGuardBlocked?: boolean;
@@ -337,6 +345,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     lastFirestoreError?: string | null;
   } | null>(null);
   const [loadingAdminTemplates, setLoadingAdminTemplates] = useState<boolean>(false);
+  const workspaceScrollRef = useRef<HTMLDivElement>(null);
+  const [showQuarantineDetailsModal, setShowQuarantineDetailsModal] = useState<boolean>(false);
+  const [loadingQuarantined, setLoadingQuarantined] = useState<boolean>(false);
+  const [quarantinedError, setQuarantinedError] = useState<string | null>(null);
+  const [quarantinedItems, setQuarantinedItems] = useState<
+    Array<{ template: any; reason: string; quarantinedAt: string }>
+  >([]);
+  const [showUnsavedDiscardModal, setShowUnsavedDiscardModal] = useState<boolean>(false);
+  const [pendingExitAction, setPendingExitAction] = useState<'list' | 'close' | 'back_parent' | null>(null);
+  const templateFormBaselineRef = useRef<string | null>(null);
   const [readinessFilter, setReadinessFilter] = useState<'ALL' | 'READY' | 'NOT READY'>('ALL');
   const [testingTemplateId, setTestingTemplateId] = useState<string | null>(null);
   const [testingSceneId, setTestingSceneId] = useState<string | null>(null);
@@ -391,7 +409,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setIsDeletingItem(true);
     try {
       if (itemToDelete.type === 'template') {
-        const res = await fetch(`/api/admin/templates/${itemToDelete.id}`, {
+        const res = await fetch(`/api/admin/templates/${encodeURIComponent(itemToDelete.id)}`, {
           method: 'DELETE',
           headers: getAdminHeaders()
         });
@@ -471,11 +489,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         }
         if (Array.isArray(data?.templates)) {
           setAdminTemplates(data.templates);
+          setAdminTemplatesLoaded(true);
           return;
         }
       }
+      setAdminTemplatesLoaded(true);
     } catch (err: any) {
       console.warn('[TemplateManager] Failed to fetch admin templates:', err.message);
+      setAdminTemplatesLoaded(true);
     } finally {
       setLoadingAdminTemplates(false);
     }
@@ -586,7 +607,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   }, [isOpen, fetchAdminTemplates, refreshGenerationGate, fetchHeadSwapGate]);
 
-  const displayTemplates = adminTemplates.length > 0 ? adminTemplates : templates;
+  const displayTemplates = adminTemplatesLoaded ? adminTemplates : [];
 
   // Unified list of all known categories (predefined + any custom categories in templates or prompt map)
   const allKnownCategories = Array.from(
@@ -660,6 +681,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [tplAvatarLookCategory, setTplAvatarLookCategory] = useState<AvatarLookCategory>('Business / Professional');
   const [tplAvatarLookPose, setTplAvatarLookPose] = useState<AvatarLookPose>('standing');
   const [tplAvatarLookSingleVerified, setTplAvatarLookSingleVerified] = useState<boolean>(false);
+  const [tplAvatarLookBodyBuild, setTplAvatarLookBodyBuild] = useState<AvatarLookBodyBuild | ''>('');
+  const [tplAvatarLookOutfit, setTplAvatarLookOutfit] = useState<string>('');
+  const [tplAvatarLookHeadAngle, setTplAvatarLookHeadAngle] = useState<string>('');
+  const [tplAvatarLookBackground, setTplAvatarLookBackground] = useState<string>('');
+  const [tplAvatarLookFraming, setTplAvatarLookFraming] = useState<string>('');
   const [adapterAuditList, setAdapterAuditList] = useState<any[]>([]);
   const [isLoadingAdapters, setIsLoadingAdapters] = useState<boolean>(false);
 
@@ -854,6 +880,231 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
     setTutorialError(null);
   }, [activeTutorialPlacement, guidesMap]);
+
+  // Capture clean baseline signature whenever entering Add/Edit template form (no false positives when inspecting)
+  const getTemplateFormSignature = useCallback(() => {
+    return JSON.stringify({
+      title: tplTitle,
+      description: tplDescription,
+      category: tplCategory,
+      aspectRatio: tplAspectRatio,
+      isActive: tplIsActive,
+      isFeatured: tplIsFeatured,
+      costUsd: tplCostUsd,
+      provider: recipeProvider,
+      model: recipeModel,
+      workflow: recipeWorkflow,
+      prompt: recipePrompt,
+      avatarLookEnabled: tplAvatarLookEnabled
+    });
+  }, [
+    tplTitle,
+    tplDescription,
+    tplCategory,
+    tplAspectRatio,
+    tplIsActive,
+    tplIsFeatured,
+    tplCostUsd,
+    recipeProvider,
+    recipeModel,
+    recipeWorkflow,
+    recipePrompt,
+    tplAvatarLookEnabled
+  ]);
+
+  const formSignatureRef = useRef(getTemplateFormSignature);
+  formSignatureRef.current = getTemplateFormSignature;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeTab === 'templates' && (subTab === 'add' || subTab === 'edit')) {
+      const raf = requestAnimationFrame(() => {
+        templateFormBaselineRef.current = formSignatureRef.current();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    templateFormBaselineRef.current = null;
+  }, [isOpen, activeTab, subTab, editingTemplate?.id]);
+
+  // Smoothly scroll workspace back to top on tab or sub-tab switches
+  useEffect(() => {
+    if (!isOpen) return;
+    if (workspaceScrollRef.current) {
+      workspaceScrollRef.current.scrollTo({ top: 0 });
+    }
+  }, [isOpen, activeTab, subTab, faceSwapSubTab]);
+
+  const isCurrentTemplateFormDirty = useCallback((): boolean => {
+    if (activeTab !== 'templates' || (subTab !== 'add' && subTab !== 'edit')) return false;
+    if (templateFormBaselineRef.current === null) return false;
+    return formSignatureRef.current() !== templateFormBaselineRef.current;
+  }, [activeTab, subTab]);
+
+  const executeExitAction = useCallback(
+    (action: 'list' | 'close' | 'back_parent') => {
+      templateFormBaselineRef.current = null;
+      setShowUnsavedDiscardModal(false);
+      setPendingExitAction(null);
+      if (action === 'list') {
+        setSubTab('list');
+        setEditingTemplate(null);
+      } else if (action === 'back_parent') {
+        if (onBackToParent) onBackToParent();
+        else onClose();
+      } else {
+        onClose();
+      }
+    },
+    [onBackToParent, onClose]
+  );
+
+  // Read-only Quarantine Details fetch reusing existing GET /api/admin/templates/quarantined
+  const fetchQuarantinedTemplates = useCallback(async () => {
+    setLoadingQuarantined(true);
+    setQuarantinedError(null);
+    try {
+      const res = await fetch('/api/admin/templates/quarantined', {
+        headers: getAdminHeaders()
+      });
+      if (!res.ok) {
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) errDetail = String(errJson.error);
+        } catch {}
+        setQuarantinedError(`Unable to load quarantined templates (${errDetail}).`);
+        return;
+      }
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.quarantinedTemplates)) {
+        setQuarantinedItems(data.quarantinedTemplates);
+      } else {
+        setQuarantinedError('Unexpected response format from quarantined templates endpoint.');
+      }
+    } catch (err: any) {
+      setQuarantinedError(err?.message || 'Network error while fetching quarantined templates.');
+    } finally {
+      setLoadingQuarantined(false);
+    }
+  }, []);
+
+  const openQuarantineDetails = useCallback(() => {
+    setShowQuarantineDetailsModal(true);
+    fetchQuarantinedTemplates();
+  }, [fetchQuarantinedTemplates]);
+
+  // Hierarchical Back navigation: Nested Dialog -> Form -> Template List -> Parent (Admin Dashboard / Main App)
+  // NEVER calls logout() or clearStoredSessionToken().
+  const handleStudioBack = useCallback((): boolean => {
+    if (itemToDelete) {
+      setItemToDelete(null);
+      return true;
+    }
+    if (showUnsavedDiscardModal) {
+      setShowUnsavedDiscardModal(false);
+      setPendingExitAction(null);
+      return true;
+    }
+    if (showQuarantineDetailsModal) {
+      setShowQuarantineDetailsModal(false);
+      return true;
+    }
+    if (showStorageDiagnostics) {
+      setShowStorageDiagnostics(false);
+      return true;
+    }
+    if (showPasteJsonModal) {
+      setShowPasteJsonModal(false);
+      return true;
+    }
+    if (activeTab === 'templates' && subTab !== 'list') {
+      if ((subTab === 'add' || subTab === 'edit') && isCurrentTemplateFormDirty()) {
+        setPendingExitAction('list');
+        setShowUnsavedDiscardModal(true);
+        return true;
+      }
+      executeExitAction('list');
+      return true;
+    }
+    if (activeTab === 'banners' && subTab !== 'list') {
+      setSubTab('list');
+      return true;
+    }
+    if ((activeTab === 'faceswap' || activeTab === 'demo') && faceSwapSubTab !== 'list') {
+      setFaceSwapSubTab('list');
+      return true;
+    }
+    if (activeTab !== 'templates') {
+      setActiveTab('templates');
+      setSubTab('list');
+      return true;
+    }
+    if (onBackToParent) {
+      onBackToParent();
+    } else {
+      onClose();
+    }
+    return false;
+  }, [
+    itemToDelete,
+    showUnsavedDiscardModal,
+    showQuarantineDetailsModal,
+    showStorageDiagnostics,
+    showPasteJsonModal,
+    activeTab,
+    subTab,
+    faceSwapSubTab,
+    isCurrentTemplateFormDirty,
+    executeExitAction,
+    onBackToParent,
+    onClose
+  ]);
+
+  const handleCloseButton = useCallback(() => {
+    if (isCurrentTemplateFormDirty()) {
+      setPendingExitAction('close');
+      setShowUnsavedDiscardModal(true);
+      return;
+    }
+    onClose();
+  }, [isCurrentTemplateFormDirty, onClose]);
+
+  const handleStudioBackRef = useRef(handleStudioBack);
+  handleStudioBackRef.current = handleStudioBack;
+
+  // Scoped Android hardware / browser Back (popstate) listener strictly while Content Studio is open
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    const sentinelKey = '__luminaContentStudioGuard';
+    let pushedGuard = false;
+    try {
+      window.history.pushState({ ...(window.history.state || {}), [sentinelKey]: true }, '');
+      pushedGuard = true;
+    } catch {}
+
+    const handlePopState = () => {
+      const handledInternally = handleStudioBackRef.current();
+      if (handledInternally) {
+        try {
+          window.history.pushState({ ...(window.history.state || {}), [sentinelKey]: true }, '');
+        } catch {}
+      } else {
+        pushedGuard = false;
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (pushedGuard) {
+        try {
+          if (window.history.state && window.history.state[sentinelKey]) {
+            window.history.replaceState({ ...window.history.state, [sentinelKey]: false }, '');
+          }
+        } catch {}
+      }
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -1494,6 +1745,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplAvatarLookCategory(tpl.avatarLook?.category || 'Business / Professional');
     setTplAvatarLookPose(tpl.avatarLook?.pose || 'standing');
     setTplAvatarLookSingleVerified(Boolean(!tpl.isCouple && tpl.avatarLook?.singlePersonVerified));
+    setTplAvatarLookBodyBuild(tpl.avatarLook?.bodyBuild || '');
+    setTplAvatarLookOutfit(tpl.avatarLook?.outfitSummary || '');
+    setTplAvatarLookHeadAngle(tpl.avatarLook?.headAngle || '');
+    setTplAvatarLookBackground(tpl.avatarLook?.backgroundSummary || '');
+    setTplAvatarLookFraming(tpl.avatarLook?.framingNote || '');
     if (tpl.requiredInputs && tpl.requiredInputs.length > 0) {
       setTplRequiredInputs(tpl.requiredInputs);
     } else if (tpl.category === 'Couple') {
@@ -1846,7 +2102,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   enabled: true,
                   category: tplAvatarLookCategory,
                   pose: tplAvatarLookPose,
-                  singlePersonVerified: tplAvatarLookSingleVerified
+                  singlePersonVerified: tplAvatarLookSingleVerified,
+                  ...(tplAvatarLookBodyBuild ? { bodyBuild: tplAvatarLookBodyBuild } : {}),
+                  ...(tplAvatarLookOutfit.trim() ? { outfitSummary: tplAvatarLookOutfit.trim() } : {}),
+                  ...(tplAvatarLookHeadAngle.trim() ? { headAngle: tplAvatarLookHeadAngle.trim() } : {}),
+                  ...(tplAvatarLookBackground.trim() ? { backgroundSummary: tplAvatarLookBackground.trim() } : {}),
+                  ...(tplAvatarLookFraming.trim() ? { framingNote: tplAvatarLookFraming.trim() } : {})
                 }
               : {
                   enabled: false,
@@ -1924,7 +2185,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             updateBody.drivingVideoUrl = uploadedDrivingVideo;
           }
 
-          const res = await fetch(`/api/admin/templates/${editingTemplate.id}`, {
+          const res = await fetch(`/api/admin/templates/${encodeURIComponent(editingTemplate.id)}`, {
             method: 'PUT',
             headers: getAdminHeaders(),
             body: JSON.stringify(updateBody),
@@ -1958,11 +2219,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             setSubTab('list');
             setEditingTemplate(null);
           } else {
-            const errMsg =
+            const baseErr =
               resData?.error ||
               (res.status === 403
                 ? 'Admin authorization failed. Account is not an authorized administrator.'
                 : `Failed to update template (HTTP ${res.status})`);
+            const errMsg = resData?.code ? `${baseErr} [${resData.code}]` : baseErr;
             setTplSaveError(errMsg);
             showNotification(errMsg, 'error');
             if (res.status === 403) {
@@ -1998,7 +2260,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     enabled: true,
                     category: tplAvatarLookCategory,
                     pose: tplAvatarLookPose,
-                    singlePersonVerified: tplAvatarLookSingleVerified
+                    singlePersonVerified: tplAvatarLookSingleVerified,
+                    ...(tplAvatarLookBodyBuild ? { bodyBuild: tplAvatarLookBodyBuild } : {}),
+                    ...(tplAvatarLookOutfit.trim() ? { outfitSummary: tplAvatarLookOutfit.trim() } : {}),
+                    ...(tplAvatarLookHeadAngle.trim() ? { headAngle: tplAvatarLookHeadAngle.trim() } : {}),
+                    ...(tplAvatarLookBackground.trim() ? { backgroundSummary: tplAvatarLookBackground.trim() } : {}),
+                    ...(tplAvatarLookFraming.trim() ? { framingNote: tplAvatarLookFraming.trim() } : {})
                   }
                 }
               : {}),
@@ -4261,36 +4528,102 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   };
 
+  const handleAdminBellNavigate = (target: AdminAlertJumpTarget) => {
+    if (target === 'templates') {
+      setActiveTab('templates');
+      setSubTab('list');
+    } else if (target === 'catalog') {
+      setActiveTab('catalog');
+      if (catalogItems.length === 0) fetchProviderCatalog();
+    } else if (target === 'adapters') {
+      setActiveTab('adapters');
+      fetchAdapterAudit();
+    }
+  };
+
+  const studioBackLabel =
+    activeTab === 'templates' && subTab !== 'list'
+      ? 'Back to Template List'
+      : activeTab === 'banners' && subTab !== 'list'
+      ? 'Back to Banners List'
+      : (activeTab === 'faceswap' || activeTab === 'demo') && faceSwapSubTab !== 'list'
+      ? 'Back to Scenes List'
+      : activeTab !== 'templates'
+      ? 'Back to Template List'
+      : onBackToParent
+      ? 'Back to Admin Dashboard'
+      : 'Back to App';
+
+  const studioLocationSubtitle =
+    activeTab === 'templates'
+      ? subTab === 'edit'
+        ? 'Templates → Edit Template'
+        : subTab === 'add'
+        ? 'Templates → Add Template'
+        : subTab === 'bulk'
+        ? 'Templates → Bulk Upload'
+        : 'Templates, banners और AI settings प्रबंधित करें'
+      : activeTab === 'catalog'
+      ? 'Provider Catalog'
+      : activeTab === 'banners'
+      ? 'Hero Banners'
+      : activeTab === 'pricing_banner'
+      ? 'Pricing Banner'
+      : activeTab === 'adapters'
+      ? 'Adapter Audit'
+      : 'Face Swap Studio';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/90 backdrop-blur-xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0d0d12] overflow-hidden">
       <motion.div
-        initial={{ opacity: 0, scale: 0.96 }}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.96 }}
-        className="relative w-full max-w-2xl bg-[#0d0d12] border border-white/15 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.16 }}
+        className="relative w-full h-[100dvh] bg-[#0d0d12] flex flex-col overflow-hidden"
       >
-        {/* Top Header */}
-        <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-stone-950/80">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#ff9f00]/20 border border-[#ff9f00]/30 flex items-center justify-center text-[#ff9f00]">
-              <Sliders className="w-5 h-5" />
+        {/* Compact Sticky Top Header ONLY (Safe-Area Ready) */}
+        <div className="shrink-0 pt-[max(0.65rem,env(safe-area-inset-top))] pb-2.5 px-3 sm:px-6 lg:px-10 xl:px-12 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-white/10 flex items-center justify-between gap-2 bg-stone-950/95 backdrop-blur-md">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={handleStudioBack}
+              aria-label={studioBackLabel}
+              title={studioBackLabel}
+              className="min-h-[40px] min-w-[40px] p-2 text-stone-200 hover:text-white rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
+            <div className="hidden sm:flex w-9 h-9 rounded-2xl bg-[#ff9f00]/20 border border-[#ff9f00]/30 items-center justify-center text-[#ff9f00] shrink-0">
+              <Sliders className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                Content Studio
-                <span className="text-[10px] font-black tracking-wider uppercase px-2 py-0.5 rounded-full bg-[#ff9f00] text-black">
-                  Mobile Admin
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 truncate">
+                <span className="truncate">Content Studio</span>
+                <span className="text-[10px] font-black tracking-wider uppercase px-1.5 py-0.5 rounded-full bg-[#ff9f00] text-black shrink-0 hidden sm:inline">
+                  Admin
                 </span>
               </h3>
-              <p className="text-xs text-stone-400">Manage templates, hero banners & demo video from your phone</p>
+              <p className="text-[11px] text-stone-400 truncate">{studioLocationSubtitle}</p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 text-stone-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isAdminVerified === true && (
+              <AdminNotificationBell
+                isAuthorizedAdmin={true}
+                adminScopeKey={user?.id || user?.email || 'studio_admin'}
+                onNavigate={handleAdminBellNavigate}
+              />
+            )}
+            <button
+              type="button"
+              onClick={handleCloseButton}
+              aria-label="Close Content Studio"
+              className="min-h-[40px] min-w-[40px] p-2 text-stone-300 hover:text-white rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 transition-colors cursor-pointer flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Authoritative Server Verification Gate */}
@@ -4333,16 +4666,18 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           </div>
         ) : (
           <>
+            {/* Unified Scrollable Workspace: Banner + Tabs + Content scroll together smoothly */}
+            <div ref={workspaceScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar">
             {/* Admin Authorization Status Banner */}
-            <div className="px-4 pt-3">
-              <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between">
-                <div className="flex items-center gap-2">
+            <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-2.5">
+              <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-xs font-semibold text-emerald-300">
+                  <span className="text-xs font-semibold text-emerald-300 truncate">
                     Verified Studio Admin Access Active ({user?.email || 'Authorized Lead'})
                   </span>
                 </div>
-                <span className="text-[10px] font-mono text-emerald-400/80 bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                <span className="text-[10px] font-mono text-emerald-400/80 bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/30 shrink-0">
                   Server-Authenticated
                 </span>
               </div>
@@ -4387,8 +4722,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           </div>
         )}
 
-        {/* Studio Top Navigation Tabs (Mobile-Friendly Responsive Layout) */}
-        <div className="border-b border-white/10 bg-stone-900/60 p-2 px-3 sm:px-4">
+        {/* Studio Navigation Tabs (Inside Vertical Scroll Flow for Maximum Working Height) */}
+        <div className="border-b border-white/10 bg-stone-900/60 py-2 px-4 sm:px-6 lg:px-10 xl:px-12 mt-2">
           <div className="grid grid-cols-2 sm:flex sm:flex-row gap-1.5">
             <button
               onClick={() => {
@@ -4484,7 +4819,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 1: TEMPLATES MANAGEMENT */}
         {activeTab === 'templates' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4">
             {subTab === 'list' && (
               <div className="space-y-3">
                 {/* Customer Generation Gate Banner */}
@@ -4608,24 +4943,35 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                 <AdminBroadcastForm getAdminHeaders={getAdminHeaders} />
 
                 {adminCatalogMeta && (adminCatalogMeta.databaseGuardBlocked || adminCatalogMeta.firestoreConnected === false || (adminCatalogMeta.quarantinedCount ?? 0) > 0) && (
-                  <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <p className="font-bold text-rose-100">
-                        {adminCatalogMeta.databaseGuardBlocked
-                          ? 'Firestore Database Guard Blocked'
-                          : adminCatalogMeta.firestoreConnected === false
-                          ? 'Firestore Disconnected (Live Templates Unavailable)'
-                          : `${adminCatalogMeta.quarantinedCount} Template(s) Quarantined`}
-                      </p>
-                      <p className="text-[11px] text-rose-200/80">
-                        {adminCatalogMeta.blockedReason ||
-                          adminCatalogMeta.lastFirestoreError ||
-                          (adminCatalogMeta.quarantinedCount
-                            ? `${adminCatalogMeta.quarantinedCount} template record(s) skipped validation during catalog load.`
-                            : 'Check Firestore target ai-prime-studio / (default) and Admin SDK credentials in System Health.')}
-                      </p>
+                  <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex flex-wrap items-start justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="font-bold text-rose-100">
+                          {adminCatalogMeta.databaseGuardBlocked
+                            ? 'Firestore Database Guard Blocked'
+                            : adminCatalogMeta.firestoreConnected === false
+                            ? 'Firestore Disconnected (Live Templates Unavailable)'
+                            : `${adminCatalogMeta.quarantinedCount} Template(s) Quarantined`}
+                        </p>
+                        <p className="text-[11px] text-rose-200/80">
+                          {adminCatalogMeta.blockedReason ||
+                            adminCatalogMeta.lastFirestoreError ||
+                            (adminCatalogMeta.quarantinedCount
+                              ? `${adminCatalogMeta.quarantinedCount} template record(s) skipped validation during catalog load.`
+                              : 'Check Firestore target ai-prime-studio / (default) and Admin SDK credentials in System Health.')}
+                        </p>
+                      </div>
                     </div>
+                    {(adminCatalogMeta.quarantinedCount ?? 0) > 0 && !adminCatalogMeta.databaseGuardBlocked && adminCatalogMeta.firestoreConnected !== false && (
+                      <button
+                        type="button"
+                        onClick={openQuarantineDetails}
+                        className="shrink-0 min-h-[34px] px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/45 text-rose-100 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        View Details
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -5966,6 +6312,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       </button>
                     </div>
                   </div>
+                  <p className="text-[11px] text-stone-400 leading-snug">
+                    <span className="text-stone-300 font-semibold">Execution Recipe:</span> यह तय करता है कि Template पर कौन-सा AI Operation चलेगा।{' '}
+                    <span className="text-emerald-300/90 font-semibold">AUTO (RECOMMENDED):</span> सिस्टम अपने आप उपलब्ध जानकारी के आधार पर सही Provider और Model चुनता है।
+                  </p>
 
                   {/* Operation Selector (Operation-First Auto Routing) */}
                   <div className="space-y-2">
@@ -6983,8 +7333,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         <span className="text-xs font-bold text-white block">
                           Avatar Look (Two-Photo Head Swap)
                         </span>
-                        <span className="text-[10px] text-stone-400 block">
-                          Enable to show this verified single-person template in Custom Look AI Avatar.
+                        <span className="text-[10.5px] text-stone-400 block">
+                          चालू (ON) करने पर यह Verified single-person photo template AI Avatar Look Gallery में भी दिखेगा (Main Photo से अलग WaveSpeed route)।
                         </span>
                       </div>
                       <button
@@ -7037,6 +7387,67 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             </select>
                           </div>
                         </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Body Build (Optional)</label>
+                            <select
+                              value={tplAvatarLookBodyBuild}
+                              onChange={(e) => setTplAvatarLookBodyBuild(e.target.value as AvatarLookBodyBuild | '')}
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs"
+                            >
+                              <option value="">Not specified</option>
+                              {AVATAR_LOOK_BODY_BUILDS.map((fit) => (
+                                <option key={fit} value={fit}>
+                                  {fit === 'athletic_broad' ? 'Athletic / Broad' : fit.charAt(0).toUpperCase() + fit.slice(1)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Head Angle (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookHeadAngle}
+                              onChange={(e) => setTplAvatarLookHeadAngle(e.target.value)}
+                              maxLength={80}
+                              placeholder="e.g., Front-facing"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Outfit Summary (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookOutfit}
+                              onChange={(e) => setTplAvatarLookOutfit(e.target.value)}
+                              maxLength={120}
+                              placeholder="e.g., Navy blazer, white shirt"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Camera Framing (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookFraming}
+                              onChange={(e) => setTplAvatarLookFraming(e.target.value)}
+                              maxLength={80}
+                              placeholder="e.g., Waist-up portrait"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] font-bold text-stone-300">Background Summary (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookBackground}
+                              onChange={(e) => setTplAvatarLookBackground(e.target.value)}
+                              maxLength={120}
+                              placeholder="e.g., Soft warm studio office"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                        </div>
                         <label className="flex items-center gap-2 text-[11px] text-stone-200 cursor-pointer">
                           <input
                             type="checkbox"
@@ -7044,7 +7455,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             onChange={(e) => setTplAvatarLookSingleVerified(e.target.checked)}
                             className="h-4 w-4 accent-emerald-500"
                           />
-                          <span>Verified single clear person in this template (required before showing to customers)</span>
+                          <span>
+                            Single Person Verified — जाँचें कि फोटो में केवल एक ही स्पष्ट व्यक्ति है (customers को दिखाने से पहले आवश्यक)।
+                          </span>
                         </label>
                       </div>
                     ) : null}
@@ -7105,25 +7518,35 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </div>
 
                   {/* Switches: Featured & Active */}
-                  <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-stone-900/70 border border-white/10">
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-white">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-stone-900/70 border border-white/10">
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-bold text-white">
                       <input
                         type="checkbox"
                         checked={tplIsFeatured}
                         onChange={(e) => setTplIsFeatured(e.target.checked)}
-                        className="rounded accent-[#ff9f00] w-4 h-4"
+                        className="rounded accent-[#ff9f00] w-4 h-4 mt-0.5 shrink-0"
                       />
-                      <span>Featured Rail</span>
+                      <span>
+                        Featured Rail
+                        <span className="block text-[10px] font-normal text-stone-400">
+                          वैकल्पिक — केवल Featured हाइलाइट सेक्शन के लिए।
+                        </span>
+                      </span>
                     </label>
 
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-white">
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-bold text-white">
                       <input
                         type="checkbox"
                         checked={tplIsActive}
                         onChange={(e) => setTplIsActive(e.target.checked)}
-                        className="rounded accent-emerald-500 w-4 h-4"
+                        className="rounded accent-emerald-500 w-4 h-4 mt-0.5 shrink-0"
                       />
-                      <span>Active Live</span>
+                      <span>
+                        Active Live
+                        <span className="block text-[10px] font-normal text-stone-400">
+                          इस Template को Customer Gallery में प्रकाशित करें।
+                        </span>
+                      </span>
                     </label>
                   </div>
                 </div>
@@ -7367,7 +7790,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 2: HERO BANNERS MANAGEMENT */}
         {activeTab === 'banners' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4">
             {subTab === 'list' ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -7904,7 +8327,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB: PRICING PAGE MULTI-BANNER ROTATION POOL MANAGEMENT */}
         {activeTab === 'pricing_banner' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4">
             {/* Header & Quick Stats */}
             <div className="p-4 rounded-2xl bg-stone-900/60 border border-white/10 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -8414,7 +8837,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 3: FACE SWAP STUDIO (Scenes Manager, Global Demo Video & Help Tutorial Video) */}
         {(activeTab === 'faceswap' || activeTab === 'demo') && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4">
             {/* Sub-navigation pills: Scenes & Templates vs Global Demo Video vs Help Tutorial Video */}
             <div className="flex flex-wrap items-center gap-2 p-1 rounded-2xl bg-black/40 border border-white/10">
               <button
@@ -10142,7 +10565,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 4: PROVIDER CATALOG (Higgsfield API + Google Veo + Gemini) */}
         {activeTab === 'catalog' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4">
             {/* Catalog Header & Refresh Button */}
             <div className="p-3.5 rounded-2xl bg-stone-900/90 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
               <div>
@@ -10294,7 +10717,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 5: ADAPTER & INFRASTRUCTURE AUDIT (Live Provider Capability Check) */}
         {activeTab === 'adapters' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4">
             <div className="p-4 rounded-2xl bg-stone-900/80 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
               <div>
                 <h4 className="text-sm font-bold text-white flex items-center gap-2">
@@ -10475,6 +10898,178 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+            </div>
+
+        {/* QUARANTINED TEMPLATES DETAILS MODAL (READ-ONLY — ZERO AUTO-PUBLISH/DELETE) */}
+        {showQuarantineDetailsModal && (
+          <div className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <div className="w-full max-w-2xl max-h-[85dvh] rounded-3xl bg-[#121118] border border-rose-500/40 flex flex-col overflow-hidden shadow-2xl">
+              <div className="shrink-0 p-4 sm:p-5 border-b border-white/10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-2xl bg-rose-500/20 border border-rose-500/35 flex items-center justify-center text-rose-300 shrink-0">
+                    <AlertCircle className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm sm:text-base font-bold text-white truncate">
+                      Quarantined Templates Details
+                    </h4>
+                    <p className="text-[11px] text-stone-400 truncate">
+                      Read-only validation records · GET /api/admin/templates/quarantined
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={fetchQuarantinedTemplates}
+                    disabled={loadingQuarantined}
+                    aria-label="Refresh Quarantined List"
+                    className="min-h-[36px] min-w-[36px] p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-stone-200 cursor-pointer flex items-center justify-center disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingQuarantined ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuarantineDetailsModal(false)}
+                    aria-label="Close Quarantined Details"
+                    className="min-h-[36px] min-w-[36px] p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-stone-200 cursor-pointer flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3">
+                {loadingQuarantined ? (
+                  <div className="py-12 flex flex-col items-center justify-center text-center gap-2.5">
+                    <RefreshCw className="w-6 h-6 text-rose-300 animate-spin" />
+                    <p className="text-xs font-semibold text-stone-200">Loading quarantined templates...</p>
+                  </div>
+                ) : quarantinedError ? (
+                  <div className="p-4 rounded-2xl bg-rose-950/50 border border-rose-500/45 space-y-2.5 text-xs">
+                    <div className="flex items-center gap-2 font-bold text-rose-200">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>Failed to Load Quarantine List</span>
+                    </div>
+                    <p className="text-rose-100/90 leading-relaxed">{quarantinedError}</p>
+                    <button
+                      type="button"
+                      onClick={fetchQuarantinedTemplates}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-rose-100 font-bold cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : quarantinedItems.length === 0 ? (
+                  <div className="py-10 text-center space-y-1.5">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-400 mx-auto" />
+                    <p className="text-sm font-bold text-white">No Quarantined Templates Found</p>
+                    <p className="text-xs text-stone-400">
+                      Server currently reports zero quarantined template records.
+                    </p>
+                  </div>
+                ) : (
+                  quarantinedItems.map((entry, idx) => {
+                    const tpl = entry?.template || {};
+                    const tplId = tpl?.id || 'UNKNOWN_ID';
+                    const tplName = tpl?.title || 'Untitled Template';
+                    const tsText = entry?.quarantinedAt
+                      ? new Date(entry.quarantinedAt).toLocaleString()
+                      : 'Timestamp unavailable';
+                    return (
+                      <div
+                        key={`${tplId}-${idx}`}
+                        className="p-3.5 sm:p-4 rounded-2xl bg-black/50 border border-rose-500/25 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm font-bold text-white truncate">{tplName}</p>
+                            <p className="text-[11px] font-mono text-stone-400 break-all">
+                              ID: {tplId}
+                            </p>
+                          </div>
+                          {tpl?.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowQuarantineDetailsModal(false);
+                                setActiveTab('templates');
+                                startEditTemplate(tpl as Template);
+                              }}
+                              className="shrink-0 min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              <span>Inspect in Editor</span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/25 text-xs text-rose-100 leading-relaxed">
+                          <span className="text-[10px] uppercase tracking-wider font-bold text-rose-300 block mb-0.5">
+                            Validation Failure Reason
+                          </span>
+                          <span>{entry?.reason || 'No reason recorded by server.'}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-stone-400 tabular-nums">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>Quarantined At: {tsText}</span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="shrink-0 p-3.5 sm:px-5 border-t border-white/10 bg-stone-950/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
+                <span>Read-only inspection: templates are never auto-published, auto-repaired, or deleted here.</span>
+                <button
+                  type="button"
+                  onClick={() => setShowQuarantineDetailsModal(false)}
+                  className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* UNSAVED FORM CHANGES WARNING MODAL (NO window.confirm) */}
+        {showUnsavedDiscardModal && (
+          <div className="fixed inset-0 z-[72] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <div className="w-full max-w-sm rounded-3xl bg-[#14131b] border border-amber-500/40 p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-white">Discard Unsaved Changes?</h4>
+                  <p className="text-[11px] text-stone-400">
+                    Your recent edits in this template form have not been saved.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowUnsavedDiscardModal(false);
+                    setPendingExitAction(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-stone-200 bg-white/10 hover:bg-white/15 cursor-pointer"
+                >
+                  Keep Editing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => executeExitAction(pendingExitAction || 'list')}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black cursor-pointer"
+                >
+                  Discard & Go Back
+                </button>
+              </div>
             </div>
           </div>
         )}

@@ -273,9 +273,13 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
                       <div className="min-w-0 flex-1 space-y-1">
                         <p className="truncate text-sm font-bold text-white">{avatar.name}</p>
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-300">
-                          {avatar.preparedAvatarPreviewUrl && (
-                            <span className="text-[#f5d77f] font-semibold">Custom Look</span>
-                          )}
+                          {avatar.preparedAvatarPreviewUrl ? (
+                            <span className="text-[#f5d77f] font-semibold">
+                              {avatar.preparedAvatarSourceType === 'ready_look_upload' ? 'Ready Look' : 'Custom Look'}
+                            </span>
+                          ) : avatar.pendingLookTemplateId ? (
+                            <span className="text-purple-300 font-semibold">Look Pending</span>
+                          ) : null}
                           {avatar.photoConsentAccepted && (
                             <span className="inline-flex items-center gap-1 text-emerald-300">
                               <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> Photo permission saved

@@ -3907,10 +3907,10 @@ async function runSystemVerification() {
   assert(
     latestFbClient46.includes('export interface AuthPersistenceStatus') &&
       appCtxSrc46.includes('attemptFirebaseSessionRecovery') &&
-      appCtxSrc46.includes("handleConfirmedUnauthorizedMe('initial_me')") &&
-      appCtxSrc46.includes("handleConfirmedUnauthorizedMe('retry_me')") &&
+      /handleConfirmedUnauthorizedMe\(\s*'initial_me'\s*,\s*res\.status\s*\)/.test(appCtxSrc46) &&
+      /handleConfirmedUnauthorizedMe\(\s*'retry_me'\s*,\s*res\.status\s*\)/.test(appCtxSrc46) &&
       appCtxSrc46.includes("window.addEventListener('focus', onFocusOrOnline)"),
-    '46.4 Google Auth recovers across both 401 branches, resets UID lock on transient errors, exposes persistence status, and recovers on focus/online'
+    '46.4 Google Auth recovers across both 401 branches (passing HTTP status), resets UID lock on transient errors, exposes persistence status, and recovers on focus/online'
   );
 
   // 46.5 CORS preflight Range/CORP headers & Video MediaError abort filtering
@@ -4028,26 +4028,53 @@ async function runSystemVerification() {
     '47.1f Exact-Once Refund restores exact reserved credits once even under duplicate calls, and /api/faceswap/generate uses Request-Based Billing polling'
   );
 
-  // 47.2 Tiered Google Auth Persistence Honesty (local -> session -> none)
+  // 47.2 Tiered Google Auth Persistence Honesty (browserLocal -> indexedDBLocal -> browserSession -> none)
   const { ensureAuthBestPersistence: ensureBest47 } = await import('../src/services/firebase/firebaseClient.ts');
   const authModalSrc47 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/components/AuthModal.tsx'), 'utf8');
   const authSessionSrc47 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/utils/authSession.ts'), 'utf8');
   const appCtxSrc47 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/context/AppContext.tsx'), 'utf8');
 
+  let idbCalledWhenLocalOk47 = false;
+  let sessionCalledWhenLocalOk47 = false;
   const localPass47 = await ensureBest47({
     applyLocal: async () => {},
+    applyIndexedDb: async () => {
+      idbCalledWhenLocalOk47 = true;
+      throw new Error('Should not run when browserLocal succeeds');
+    },
     applySession: async () => {
-      throw new Error('Should not run when local succeeds');
+      sessionCalledWhenLocalOk47 = true;
+      throw new Error('Should not run when browserLocal succeeds');
     }
   });
+
+  let sessionCalledWhenIdbOk47 = false;
+  const idbPass47 = await ensureBest47({
+    applyLocal: async () => {
+      throw new Error('localStorage blocked');
+    },
+    applyIndexedDb: async () => {},
+    applySession: async () => {
+      sessionCalledWhenIdbOk47 = true;
+      throw new Error('Should not run when indexedDBLocal succeeds');
+    }
+  });
+
   const sessionFallback47 = await ensureBest47({
     applyLocal: async () => {
+      throw new Error('localStorage blocked');
+    },
+    applyIndexedDb: async () => {
       throw new Error('IndexedDB blocked');
     },
     applySession: async () => {}
   });
-  const bothBlocked47 = await ensureBest47({
+
+  const allBlocked47 = await ensureBest47({
     applyLocal: async () => {
+      throw new Error('localStorage blocked');
+    },
+    applyIndexedDb: async () => {
       throw new Error('IndexedDB blocked');
     },
     applySession: async () => {
@@ -4057,19 +4084,30 @@ async function runSystemVerification() {
 
   assert(
     localPass47.mode === 'local' &&
+      localPass47.storageKind === 'browserLocal' &&
+      localPass47.persisted === true &&
       localPass47.durable === true &&
+      idbCalledWhenLocalOk47 === false &&
+      sessionCalledWhenLocalOk47 === false &&
+      idbPass47.mode === 'local' &&
+      idbPass47.storageKind === 'indexedDBLocal' &&
+      idbPass47.persisted === true &&
+      idbPass47.durable === true &&
+      sessionCalledWhenIdbOk47 === false &&
       sessionFallback47.mode === 'session' &&
+      sessionFallback47.storageKind === 'browserSession' &&
       sessionFallback47.persisted === true &&
       sessionFallback47.durable === false &&
       Boolean(sessionFallback47.warning?.includes('Session-only login')) &&
-      bothBlocked47.mode === 'none' &&
-      bothBlocked47.persisted === false &&
-      bothBlocked47.durable === false &&
+      allBlocked47.mode === 'none' &&
+      allBlocked47.storageKind === 'none' &&
+      allBlocked47.persisted === false &&
+      allBlocked47.durable === false &&
       authModalSrc47.includes("persistRes.mode === 'none'") &&
       authModalSrc47.includes('Signed In (Session-Only)') &&
       authSessionSrc47.includes('setStoredSessionToken') &&
       appCtxSrc47.includes('hasProcessingGenerations'),
-    '47.2 Google Auth tiered persistence handles local -> session (explicit notice) -> none (blocks false durable login) and My Creations polls active jobs'
+    '47.2 Google Auth tiered persistence handles browserLocal -> indexedDBLocal -> browserSession (explicit notice) -> none (blocks false durable login) and My Creations polls active jobs'
   );
 
   // 47.3 R2 Compatibility Without R2_PUBLIC_BASE_URL + Strict SSRF / Redirect / DNS / 150MB Hardening

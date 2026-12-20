@@ -8,8 +8,18 @@ export const AUTH_PERSISTENCE_MODE_KEY = 'lumina_auth_persistence_mode';
 
 let inMemorySessionToken: string | null = null;
 
+export interface SessionTokenWriteResult {
+  persisted: boolean;
+  readBackVerified: boolean;
+  effectiveMode: 'local' | 'session' | 'none';
+}
+
 export function getStoredPersistenceMode(): 'local' | 'session' | 'none' {
   if (typeof window === 'undefined') return 'local';
+  try {
+    const localMode = localStorage.getItem(AUTH_PERSISTENCE_MODE_KEY);
+    if (localMode === 'session' || localMode === 'none' || localMode === 'local') return localMode;
+  } catch {}
   try {
     const mode = sessionStorage.getItem(AUTH_PERSISTENCE_MODE_KEY);
     if (mode === 'session' || mode === 'none' || mode === 'local') return mode;
@@ -17,42 +27,65 @@ export function getStoredPersistenceMode(): 'local' | 'session' | 'none' {
   return 'local';
 }
 
+function writeAndVerifyStorage(
+  storage: Storage,
+  key: string,
+  value: string
+): boolean {
+  try {
+    storage.setItem(key, value);
+    return storage.getItem(key) === value;
+  } catch {
+    return false;
+  }
+}
+
 export function setStoredSessionToken(
   token: string,
   mode: 'local' | 'session' | 'none' = 'local'
-): void {
+): SessionTokenWriteResult {
   inMemorySessionToken = token || null;
-  if (typeof window === 'undefined' || !token) return;
-  try {
-    sessionStorage.setItem(AUTH_PERSISTENCE_MODE_KEY, mode);
-  } catch {}
+  if (typeof window === 'undefined' || !token) {
+    return { persisted: Boolean(token), readBackVerified: Boolean(token), effectiveMode: mode };
+  }
 
   if (mode === 'local') {
-    try {
-      localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
+    const localOk = writeAndVerifyStorage(localStorage, SESSION_TOKEN_STORAGE_KEY, token);
+    if (localOk) {
+      writeAndVerifyStorage(localStorage, AUTH_PERSISTENCE_MODE_KEY, 'local');
       try {
         sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+        sessionStorage.setItem(AUTH_PERSISTENCE_MODE_KEY, 'local');
       } catch {}
-      return;
-    } catch {
-      // Fall through to sessionStorage only if localStorage throws unexpectedly
+      return { persisted: true, readBackVerified: true, effectiveMode: 'local' };
     }
+    // Fall through to sessionStorage only when localStorage write OR read-back verification fails
   }
 
   try {
     localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
   } catch {}
 
-  if (mode === 'session') {
-    try {
-      sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
-    } catch {}
-  } else {
-    // 'none': never persist into localStorage or sessionStorage (avoid false durability)
-    try {
-      sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
-    } catch {}
+  if (mode === 'session' || mode === 'local') {
+    const sessionOk = writeAndVerifyStorage(sessionStorage, SESSION_TOKEN_STORAGE_KEY, token);
+    if (sessionOk) {
+      writeAndVerifyStorage(sessionStorage, AUTH_PERSISTENCE_MODE_KEY, 'session');
+      try {
+        localStorage.setItem(AUTH_PERSISTENCE_MODE_KEY, 'session');
+      } catch {}
+      return { persisted: true, readBackVerified: true, effectiveMode: 'session' };
+    }
   }
+
+  // 'none' or both storages rejected / failed read-back: never claim durability
+  try {
+    sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+    sessionStorage.setItem(AUTH_PERSISTENCE_MODE_KEY, 'none');
+  } catch {}
+  try {
+    localStorage.setItem(AUTH_PERSISTENCE_MODE_KEY, 'none');
+  } catch {}
+  return { persisted: false, readBackVerified: false, effectiveMode: 'none' };
 }
 
 export function getStoredSessionToken(): string | null {
@@ -68,11 +101,51 @@ export function getStoredSessionToken(): string | null {
   return inMemorySessionToken;
 }
 
+export function getSessionStorageDiagnostics(): {
+  persistenceMode: 'LOCAL' | 'SESSION' | 'NONE';
+  backendTokenPresent: boolean;
+  localTokenPresent: boolean;
+  sessionTokenPresent: boolean;
+  storageReadBackVerified: boolean;
+  origin: string;
+} {
+  if (typeof window === 'undefined') {
+    return {
+      persistenceMode: 'NONE',
+      backendTokenPresent: Boolean(inMemorySessionToken),
+      localTokenPresent: false,
+      sessionTokenPresent: false,
+      storageReadBackVerified: false,
+      origin: 'server'
+    };
+  }
+  let localVal: string | null = null;
+  let sessionVal: string | null = null;
+  try {
+    localVal = localStorage.getItem(SESSION_TOKEN_STORAGE_KEY);
+  } catch {}
+  try {
+    sessionVal = sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY);
+  } catch {}
+  const storedMode = getStoredPersistenceMode();
+  const modeUpper: 'LOCAL' | 'SESSION' | 'NONE' =
+    localVal ? 'LOCAL' : sessionVal ? 'SESSION' : storedMode === 'session' ? 'SESSION' : storedMode === 'none' ? 'NONE' : 'LOCAL';
+  return {
+    persistenceMode: modeUpper,
+    backendTokenPresent: Boolean(localVal || sessionVal || inMemorySessionToken),
+    localTokenPresent: Boolean(localVal),
+    sessionTokenPresent: Boolean(sessionVal),
+    storageReadBackVerified: Boolean(localVal || sessionVal),
+    origin: window.location.origin
+  };
+}
+
 export function clearStoredSessionToken(): void {
   inMemorySessionToken = null;
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+    localStorage.removeItem(AUTH_PERSISTENCE_MODE_KEY);
   } catch {}
   try {
     sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);

@@ -903,8 +903,8 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
 export const HEAD_SWAP_LAUNCH_PRICING_CONFIG = {
   modelId: 'wavespeed-ai/image-head-swap',
   publishedOwnerCostUsdPerRun: 0.025,
-  launchCustomerChargeEnabled: false,
-  launchCustomerCredits: 0,
+  launchCustomerChargeEnabled: true,
+  launchCustomerCredits: 4,
   dormantFutureCustomerCredits: 4,
   dailyFreeCustomerLimit: 3
 } as const;

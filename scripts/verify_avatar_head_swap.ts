@@ -38,31 +38,31 @@ function readText(relPath: string): string {
 async function run() {
   console.log('=== AI Avatar Custom Look (Two-Photo Head Swap) Verification ===');
 
-  // 1. Model registry & launch pricing lock
+  // 1. Model registry & active 4-credit setup pricing lock (0% markup on setup)
   const regEntry = MODEL_REGISTRY[HEAD_SWAP_MODEL_ID];
   assert.ok(regEntry, 'wavespeed-ai/image-head-swap must be registered in MODEL_REGISTRY');
-  assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.launchCustomerChargeEnabled, false);
-  assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.launchCustomerCredits, 0);
+  assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.launchCustomerChargeEnabled, true);
+  assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.launchCustomerCredits, 4);
   assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.dormantFutureCustomerCredits, 4);
   assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.dailyFreeCustomerLimit, 3);
   assert.equal(HEAD_SWAP_LAUNCH_PRICING_CONFIG.publishedOwnerCostUsdPerRun, 0.025);
   assert.equal(HEAD_SWAP_PUBLISHED_USD_PER_RUN, 0.025);
-  pass('Check 1: Model registered + launch pricing locked (FREE 0 credits, dormant 4 credits, 3/day cap, $0.025/run owner cost)');
+  pass('Check 1: Model registered + active 4-credit setup pricing locked (3/day cap, $0.025/run owner cost)');
 
-  // 2. Pricing resolver behavior (launch free, dormant future, admin free)
-  const launchCustomer = resolveHeadSwapLaunchCharge({ isAdminFree: false });
-  assert.equal(launchCustomer.customerCredits, 0);
-  assert.equal(launchCustomer.isLaunchFree, true);
-  assert.equal(launchCustomer.ownerEstimatedCostUsd, 0.025);
+  // 2. Pricing resolver behavior (active 4 credits, free override, admin free)
+  const activeCustomer = resolveHeadSwapLaunchCharge({ isAdminFree: false });
+  assert.equal(activeCustomer.customerCredits, 4);
+  assert.equal(activeCustomer.isLaunchFree, false);
+  assert.equal(activeCustomer.ownerEstimatedCostUsd, 0.025);
 
-  const futureCustomer = resolveHeadSwapLaunchCharge({ isAdminFree: false, chargeCustomerEnabled: true });
-  assert.equal(futureCustomer.customerCredits, 4);
-  assert.equal(futureCustomer.isLaunchFree, false);
+  const launchFreeOverride = resolveHeadSwapLaunchCharge({ isAdminFree: false, chargeCustomerEnabled: false });
+  assert.equal(launchFreeOverride.customerCredits, 0);
+  assert.equal(launchFreeOverride.isLaunchFree, true);
 
   const adminFree = resolveHeadSwapLaunchCharge({ isAdminFree: true, chargeCustomerEnabled: true });
   assert.equal(adminFree.customerCredits, 0);
   assert.equal(adminFree.isLaunchFree, true);
-  pass('Check 2: resolveHeadSwapLaunchCharge handles launch FREE, dormant 4-credit toggle, and Admin 0-credit bypass');
+  pass('Check 2: resolveHeadSwapLaunchCharge handles active 4-credit setup, free override, and Admin 0-credit bypass');
 
   // 3. WaveSpeed head swap adapter payload contract (no body_image!)
   const reqPayload = buildHeadSwapRequest({
@@ -222,18 +222,27 @@ async function run() {
   assert.ok(serverCode.includes('void bodyGuidePhotoBase64;'));
   pass('Check 12: All Custom Look / Head Swap & Profile Prepare server endpoints present with resolver, spend limit, and body_image rejection');
 
-  // 13. CreateAvatarScreen integrated Custom Look UI hygiene & privacy check
+  // 13. CreateAvatarScreen HeyGen-style two-option UI, Hindi help, Pending/Ready screens & zero provider leaks
   const createUi = readText('src/components/avatar/CreateAvatarScreen.tsx');
-  assert.ok(createUi.includes('Customize My Avatar Look (Optional)'));
-  assert.ok(createUi.includes('Create My Custom Look'));
+  assert.ok(createUi.includes('Customize Your Avatar Look (Optional)'));
+  assert.ok(createUi.includes('Skip this step to use your uploaded photo as-is.'));
+  assert.ok(createUi.includes('Upload a Ready Look'));
+  assert.ok(createUi.includes('Design with AI'));
+  assert.ok(createUi.includes('avatar_ready_look_card_1797753757279.jpg'));
+  assert.ok(createUi.includes('avatar_design_ai_card_1797753754978.jpg'));
+  assert.ok(createUi.includes('Preview My Look'));
+  assert.ok(createUi.includes('Save Without Preview'));
+  assert.ok(createUi.includes('How does it work?'));
+  assert.ok(createUi.includes('यह कैसे काम करता है?'));
   assert.ok(createUi.includes('How to Upload Photos'));
   assert.ok(createUi.includes('Custom Looks are temporarily unavailable. You can still save your original Avatar.'));
   assert.ok(createUi.includes('Your Custom Avatar is Ready!'));
-  assert.ok(createUi.includes('grid-cols-2'), 'Face and Full Body thumbnail cards must be side-by-side compact 2-column');
-  assert.ok(createUi.includes('on-device'), 'Full Body Photo must disclose on-device-only handling');
+  assert.ok(createUi.includes('Your Avatar Profile is Saved'));
+  assert.ok(createUi.includes('same person as my original Avatar photo'));
+  assert.ok(createUi.includes('Check Status'));
+  assert.ok(createUi.includes('grid-cols-2'), 'Two-option cards must be side-by-side equal 2-column');
+  assert.ok(createUi.includes('On-Device Only'), 'Full Body guide must disclose on-device-only handling');
   assert.equal(createUi.includes('3/3 Free Today'), false, 'Must not show noisy 3/3 Free Today counter');
-  assert.equal(createUi.includes('Speak My Script') && createUi.includes('Your Custom Avatar is Ready!'), true);
-  // Zero duplicate script/audio/voice-preset controls inside CreateAvatarScreen Custom Look
   assert.equal(createUi.includes('spokenScript'), false, 'CreateAvatarScreen must not duplicate Mode B spokenScript');
   assert.equal(createUi.includes('performanceStyle'), false, 'CreateAvatarScreen must not duplicate performanceStyle');
   // Zero provider/model leaks in CreateAvatarScreen
@@ -245,7 +254,7 @@ async function run() {
       `CreateAvatarScreen.tsx leaked provider term: ${term}`
     );
   }
-  pass('Check 13: CreateAvatarScreen integrates optional Custom Look, empty-catalog guard, Success Screen, zero duplicates, and zero provider leaks');
+  pass('Check 13: CreateAvatarScreen implements HeyGen-style cards, bespoke art, Hindi help, Ready/Pending screens, and zero provider leaks');
 
   // 14. Behavioral DB checks: auto-invalidation on face replacement, revert to original, and Owner Spend Limit
   const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
@@ -484,6 +493,248 @@ async function run() {
     // 16f. Verify Mode A, Mode B, and sanitize all reference central resolveEffectiveAvatarPhoto
     assert.equal((serverCode.match(/resolveEffectiveAvatarPhoto\(/g) || []).length >= 3, true);
     pass('Check 16: Isolated HTTP checks pass (empty catalog, admin spend limit, normal save while paused, body_image 400, spend-limit 503)');
+
+    // 17. Route B: Ready Look Upload (0 credits, 0 AI calls, separate likeness consent audit)
+    const rlNoConsent = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/ready-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ photoBase64: JPEG_1X1_BASE64, readyLookConsentAccepted: false })
+    });
+    assert.equal(rlNoConsent.status, 400);
+    assert.equal(((await rlNoConsent.json()) as any).code, 'READY_LOOK_CONSENT_REQUIRED');
+
+    const rlOk = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/ready-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ photoBase64: JPEG_1X1_BASE64, readyLookConsentAccepted: true })
+    });
+    const rlOkJson = (await rlOk.json()) as any;
+    assert.equal(rlOk.status, 200);
+    assert.equal(rlOkJson.creditsCharged, 0);
+    assert.equal(rlOkJson.aiCallsMade, 0);
+    assert.equal(rlOkJson.profile?.preparedAvatarSourceType, 'ready_look_upload');
+    assert.ok(rlOkJson.profile?.preparedAvatarPhotoFileId);
+    pass('Check 17: Ready Look Upload enforces separate likeness consent, saves with 0 credits & 0 AI calls, sets sourceType=ready_look_upload');
+
+    // 18. Route C: Pending Look (Save Without Preview, 0 credits now, 0 AI calls) + auto-invalidate on face change
+    const tplFile = await origSaveMedia(
+      Buffer.from(JPEG_1X1_BASE64.split(',')[1], 'base64'),
+      'template',
+      'tpl_verify_look.jpg',
+      'admin_test',
+      true,
+      { requireR2: false }
+    );
+    if (tplFile?.fileId) createdMediaIds.push(tplFile.fileId);
+    await testDb.addTemplate({
+      id: 'tpl_verify_single_look',
+      title: 'Verified Studio Blazer',
+      category: 'Business',
+      type: 'photo',
+      isActive: true,
+      isCouple: false,
+      cover: tplFile.publicUrl,
+      imageUrl: tplFile.publicUrl,
+      avatarLook: {
+        enabled: true,
+        category: 'Business / Professional',
+        pose: 'standing',
+        singlePersonVerified: true,
+        bodyBuild: 'average',
+        outfitSummary: 'Navy blazer',
+        headAngle: 'Front-facing',
+        backgroundSummary: 'Warm office',
+        framingNote: 'Waist-up'
+      }
+    } as any);
+
+    const pendRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/pending-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ lookTemplateId: 'tpl_verify_single_look', pendingLookConsentAccepted: true })
+    });
+    const pendJson = (await pendRes.json()) as any;
+    assert.equal(pendRes.status, 200);
+    assert.equal(pendJson.creditsCharged, 0);
+    assert.equal(pendJson.aiCallsMade, 0);
+    assert.equal(pendJson.profile?.pendingLookTemplateId, 'tpl_verify_single_look');
+    assert.equal(pendJson.profile?.preparedAvatarPhotoFileId, undefined, 'Pending look must clear stale prepared look');
+
+    // Auto-invalidate pending look on face photo replacement
+    const faceChangeDb = await testDb.updateAvatarProfileAtomic({
+      userId: userSession.user.id,
+      profileId: pid,
+      newPhotoFileId: 'avatar_face_replaced_18',
+      newPhotoPreviewUrl: '/api/media/avatar_face_replaced_18',
+      photoConsentAccepted: true,
+      photoPolicyVersion: 'avatar_photo_v1'
+    });
+    assert.equal(faceChangeDb.profile.pendingLookTemplateId, undefined, 'Pending look must clear when original face photo changes');
+    // Re-attach pending look via API for Check 19
+    const pend2Res = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/pending-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ lookTemplateId: 'tpl_verify_single_look', pendingLookConsentAccepted: true })
+    });
+    assert.equal(pend2Res.status, 200);
+    pass('Check 18: Pending Look saves with 0 credits & 0 AI calls, clears stale prepared look, and auto-invalidates on face replacement');
+
+    // 19. Preview My Look quote, confirmation gate (409), SUBMISSION_UNKNOWN (202 no blind retry), and exact-once refund safety
+    await testDb.setHeadSwapGate({ headSwapEnabled: true, ownerSpendLimitUsd: 50, updatedBy: 'owner_test' });
+    await testDb.creditWallet(userSession.user.id, 20, 'Test top-up', 'tx_hs_topup_19', 'topup');
+    const balBefore = (await testDb.getWalletAuthoritative(userSession.user.id)).balance;
+    assert.ok(balBefore >= 20);
+
+    const quoteRes = await fetch(
+      `${baseUrl}/api/ai-avatar/profiles/${pid}/prepare-custom-look/quote?lookTemplateId=tpl_verify_single_look`,
+      { headers: { Authorization: `Bearer ${userToken}` } }
+    );
+    const quoteJson = (await quoteRes.json()) as any;
+    assert.equal(quoteRes.status, 200);
+    assert.equal(quoteJson.quote?.creditsRequired, 4);
+    assert.equal(quoteJson.quote?.markupApplied, false);
+    assert.equal(quoteJson.quote?.markupPercent, 0);
+
+    const noConfirmRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/prepare-custom-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ lookTemplateId: 'tpl_verify_single_look', headSwapConsentAccepted: true })
+    });
+    assert.equal(noConfirmRes.status, 409);
+    assert.equal(((await noConfirmRes.json()) as any).code, 'PRICE_INCREASE_CONFIRMATION_REQUIRED');
+    assert.equal((await testDb.getWalletAuthoritative(userSession.user.id)).balance, balBefore, 'Zero credits deducted when quote unconfirmed');
+
+    // Check 19b: Mocked WaveSpeed failure triggers exact-once refund
+    // Restore readable face image bytes on profile for upload step
+    const readableFace = await origSaveMedia(
+      Buffer.from(JPEG_1X1_BASE64.split(',')[1], 'base64'),
+      'avatar_photo',
+      'avatar_face_check19.jpg',
+      userSession.user.id,
+      false,
+      { requireR2: false }
+    );
+    if (readableFace?.fileId) createdMediaIds.push(readableFace.fileId);
+    await testDb.updateAvatarProfileAtomic({
+      userId: userSession.user.id,
+      profileId: pid,
+      newPhotoFileId: readableFace.fileId,
+      newPhotoPreviewUrl: readableFace.publicUrl,
+      photoConsentAccepted: true
+    });
+    __setServerTestDeps({
+      waveSpeedFetchImpl: async (url: string, init?: RequestInit) => {
+        if (url.includes('/api/v3/media/uploads')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              data: {
+                upload: {
+                  method: 'PUT',
+                  url: 'https://storage.wavespeed.mock/put-object',
+                  headers: { 'Content-Type': 'image/jpeg' }
+                },
+                download_url: 'https://cdn.wavespeed.ai/mock_upload.jpg'
+              }
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url === 'https://storage.wavespeed.mock/put-object' && init?.method === 'PUT') {
+          return new Response('', { status: 200 });
+        }
+        if (url.includes('/image-head-swap')) {
+          return new Response(JSON.stringify({ code: 422, message: 'Invalid image rejected by provider' }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({ code: 404 }), { status: 404 });
+      }
+    });
+    const failPrevRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/prepare-custom-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({
+        lookTemplateId: 'tpl_verify_single_look',
+        headSwapConsentAccepted: true,
+        confirmedCreditCost: 4,
+        idempotencyKey: 'idem_fail_check19'
+      })
+    });
+    const failPrevJson = (await failPrevRes.json()) as any;
+    assert.equal(failPrevRes.status, 502);
+    assert.equal(failPrevJson.code, 'HEAD_SWAP_REJECTED');
+    assert.equal(failPrevJson.refunded, true);
+    assert.equal((await testDb.getWalletAuthoritative(userSession.user.id)).balance, balBefore, 'Confirmed failure must refund exact 4 credits once');
+
+    // Check 19c: SUBMISSION_UNKNOWN returns 202 without blind retry or premature refund
+    __setServerTestDeps({
+      waveSpeedFetchImpl: async (url: string, init?: RequestInit) => {
+        if (url.includes('/api/v3/media/uploads')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              data: {
+                upload: {
+                  method: 'PUT',
+                  url: 'https://storage.wavespeed.mock/put-object',
+                  headers: { 'Content-Type': 'image/jpeg' }
+                },
+                download_url: 'https://cdn.wavespeed.ai/mock_upload.jpg'
+              }
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url === 'https://storage.wavespeed.mock/put-object' && init?.method === 'PUT') {
+          return new Response('', { status: 200 });
+        }
+        if (url.includes('/image-head-swap')) {
+          throw new Error('simulated socket timeout');
+        }
+        return new Response(JSON.stringify({ code: 404 }), { status: 404 });
+      }
+    });
+    const unkPrevRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${pid}/prepare-custom-look`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({
+        lookTemplateId: 'tpl_verify_single_look',
+        headSwapConsentAccepted: true,
+        confirmedCreditCost: 4,
+        idempotencyKey: 'idem_unk_check19'
+      })
+    });
+    const unkPrevJson = (await unkPrevRes.json()) as any;
+    assert.equal(unkPrevRes.status, 202);
+    assert.equal(unkPrevJson.code, 'HEAD_SWAP_SUBMISSION_UNKNOWN');
+    assert.equal(unkPrevJson.submissionUnknown, true);
+    assert.ok(unkPrevJson.previewJobId);
+    assert.equal((await testDb.getWalletAuthoritative(userSession.user.id)).balance, balBefore - 4, 'Ambiguous submission keeps reservation pending status verification');
+    pass('Check 19: Preview My Look enforces flat 4cr no-markup quote, 409 confirmation gate, exact-once failure refund, and 202 SUBMISSION_UNKNOWN safety');
+
+    // 20. Mode A/B combined quote UI, Home Look Pending label, Admin optional metadata fields
+    const lipSyncUi = readText('src/components/avatar/LipSyncScreen.tsx');
+    const speakUi = readText('src/components/avatar/SpeakScriptScreen.tsx');
+    assert.ok(homeUi.includes('Look Pending'));
+    assert.ok(homeUi.includes('Ready Look'));
+    assert.ok(lipSyncUi.includes('Combined First-Video Quote'));
+    assert.ok(lipSyncUi.includes('One-time Look Setup (no markup)'));
+    assert.ok(lipSyncUi.includes('Look Pending'));
+    assert.ok(speakUi.includes('Combined First-Video Quote'));
+    assert.ok(speakUi.includes('One-time Look Setup (no markup)'));
+    assert.ok(speakUi.includes('Voice / TTS'));
+    assert.ok(speakUi.includes('Look Pending'));
+    assert.ok(adminUi.includes('Body Build (Optional)'));
+    assert.ok(adminUi.includes('Head Angle (Optional)'));
+    assert.ok(adminUi.includes('Outfit Summary (Optional)'));
+    assert.ok(adminUi.includes('Camera Framing (Optional)'));
+    assert.ok(adminUi.includes('Background Summary (Optional)'));
+    assert.ok(serverCode.includes('includesPendingLookSetup'));
+    assert.ok(serverCode.includes('lookMarkupApplied: false'));
+    assert.ok(serverCode.includes('postLookRefundCredits'));
+    pass('Check 20: Home Look Pending label, Mode A/B itemized combined quotes, Admin optional metadata fields, and partial-refund safety verified');
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
     for (const fid of createdMediaIds) {
@@ -491,7 +742,7 @@ async function run() {
     }
   }
 
-  console.log('Custom Look Head Swap Verification Summary: 16 PASSED, 0 FAILED');
+  console.log('Custom Look Head Swap Verification Summary: 20 PASSED, 0 FAILED');
 }
 
 run().catch((err) => {

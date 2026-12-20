@@ -157,11 +157,14 @@ import {
   onAuthStateChanged,
   signOut,
   ensureAuthLocalPersistence,
-  ensureAuthBestPersistence
+  ensureAuthBestPersistence,
+  getFirebaseAuthDiagnosticSnapshot,
+  type AuthStorageKind
 } from '../services/firebase/firebaseClient';
 import {
   clearStoredSessionToken,
   exchangeFirebaseSessionWithRetry,
+  getSessionStorageDiagnostics,
   getStoredPersistenceMode,
   getStoredSessionToken,
   PENDING_AUTH_ACTION_STORAGE_KEY,
@@ -341,6 +344,19 @@ interface AppContextType {
   setPendingAction: (action: PendingAction | null) => void;
   triggerHighIntentAction: (action: PendingAction) => boolean;
   onAuthSuccess: (authenticatedUser: UserProfile, token: string, persistenceMode?: 'local' | 'session' | 'none') => Promise<void>;
+  authPersistenceWarning: string | null;
+  authDiagnostic: {
+    persistenceMode: 'LOCAL' | 'SESSION' | 'NONE';
+    firebaseStorageKind: AuthStorageKind | null;
+    firebaseAuthUserRestored: 'YES' | 'NO';
+    backendTokenPresent: 'YES' | 'NO';
+    meHttpStatus: number | null;
+    meErrorCode: string | null;
+    storageReadBackVerified: boolean;
+    origin: string;
+    host: string;
+    updatedAt: string;
+  };
 
   // Modals & Sheets
   drawerOpen: boolean;
@@ -395,15 +411,62 @@ interface AppContextType {
       removePreparedLook?: boolean;
     }
   ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  uploadAvatarReadyLook: (
+    profileId: string,
+    payload: { photoBase64: string; readyLookConsentAccepted: boolean }
+  ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  saveAvatarPendingLook: (
+    profileId: string,
+    payload: { lookTemplateId: string; pendingLookConsentAccepted: boolean }
+  ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  getAvatarPreviewLookQuote: (
+    profileId: string,
+    lookTemplateId: string
+  ) => Promise<{
+    ok: boolean;
+    quote?: {
+      lookTemplateId: string;
+      lookTemplateTitle: string;
+      creditsRequired: number;
+      markupApplied: boolean;
+      markupPercent: number;
+      isAdminFree: boolean;
+      currentBalance: number;
+      hasSufficientBalance: boolean;
+      headSwapEnabled: boolean;
+      spendLimitReached: boolean;
+      dailyRemaining: number;
+    };
+    code?: string;
+    error?: string;
+  }>;
+  checkAvatarPreviewLookStatus: (
+    profileId: string,
+    jobId: string
+  ) => Promise<{
+    ok: boolean;
+    status?: string;
+    profile?: AiAvatarProfile;
+    refunded?: boolean;
+    remainingCredits?: number;
+    code?: string;
+    error?: string;
+  }>;
   prepareAvatarProfileCustomLook: (
     profileId: string,
     payload: {
       lookTemplateId: string;
       headSwapConsentAccepted: boolean;
+      confirmedCreditCost?: number;
       idempotencyKey?: string;
     }
   ) => Promise<{
     ok: boolean;
+    status?: string;
+    submissionUnknown?: boolean;
+    previewJobId?: string;
+    refunded?: boolean;
+    remainingCredits?: number;
     profile?: AiAvatarProfile;
     headSwapCustomerCredits?: number;
     code?: string;
@@ -944,6 +1007,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const explicitLogoutRef = useRef(false);
   const sessionRecoveryInFlightRef = useRef(false);
   const sessionRecoveryAttemptedForUidRef = useRef<string | null>(null);
+  const authInitializedRef = useRef(false);
+  const authReadyResolveRef = useRef<(() => void) | null>(null);
+  const authReadyPromiseRef = useRef<Promise<void> | null>(null);
+  if (!authReadyPromiseRef.current) {
+    authReadyPromiseRef.current = new Promise<void>((resolve) => {
+      authReadyResolveRef.current = resolve;
+    });
+  }
+  const [authPersistenceWarning, setAuthPersistenceWarning] = useState<string | null>(null);
+  const [authDiagnostic, setAuthDiagnostic] = useState<{
+    persistenceMode: 'LOCAL' | 'SESSION' | 'NONE';
+    firebaseStorageKind: AuthStorageKind | null;
+    firebaseAuthUserRestored: 'YES' | 'NO';
+    backendTokenPresent: 'YES' | 'NO';
+    meHttpStatus: number | null;
+    meErrorCode: string | null;
+    storageReadBackVerified: boolean;
+    origin: string;
+    host: string;
+    updatedAt: string;
+  }>(() => {
+    const stor = getSessionStorageDiagnostics();
+    const fb = getFirebaseAuthDiagnosticSnapshot();
+    return {
+      persistenceMode: stor.persistenceMode,
+      firebaseStorageKind: null,
+      firebaseAuthUserRestored: fb.firebaseAuthUserRestored,
+      backendTokenPresent: stor.backendTokenPresent ? 'YES' : 'NO',
+      meHttpStatus: null,
+      meErrorCode: null,
+      storageReadBackVerified: stor.storageReadBackVerified,
+      origin: stor.origin,
+      host: fb.host,
+      updatedAt: new Date().toISOString()
+    };
+  });
+
+  const updateAuthDiagnostic = useCallback(
+    (patch: Partial<{
+      persistenceMode: 'LOCAL' | 'SESSION' | 'NONE';
+      firebaseStorageKind: AuthStorageKind | null;
+      firebaseAuthUserRestored: 'YES' | 'NO';
+      backendTokenPresent: 'YES' | 'NO';
+      meHttpStatus: number | null;
+      meErrorCode: string | null;
+      storageReadBackVerified: boolean;
+    }>) => {
+      const stor = getSessionStorageDiagnostics();
+      const fb = getFirebaseAuthDiagnosticSnapshot();
+      setAuthDiagnostic((prev) => ({
+        persistenceMode: patch.persistenceMode ?? stor.persistenceMode ?? prev.persistenceMode,
+        firebaseStorageKind: patch.firebaseStorageKind ?? prev.firebaseStorageKind,
+        firebaseAuthUserRestored: patch.firebaseAuthUserRestored ?? fb.firebaseAuthUserRestored,
+        backendTokenPresent: patch.backendTokenPresent ?? (stor.backendTokenPresent ? 'YES' : 'NO'),
+        meHttpStatus: patch.meHttpStatus !== undefined ? patch.meHttpStatus : prev.meHttpStatus,
+        meErrorCode: patch.meErrorCode !== undefined ? patch.meErrorCode : prev.meErrorCode,
+        storageReadBackVerified:
+          patch.storageReadBackVerified !== undefined ? patch.storageReadBackVerified : stor.storageReadBackVerified,
+        origin: stor.origin,
+        host: fb.host,
+        updatedAt: new Date().toISOString()
+      }));
+    },
+    []
+  );
+
+  const waitForInitialFirebaseAuth = useCallback(async (timeoutMs: number = 2500): Promise<void> => {
+    if (authInitializedRef.current) return;
+    const readyPromise = authReadyPromiseRef.current;
+    if (!readyPromise) return;
+    await Promise.race([
+      readyPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
+    ]);
+  }, []);
 
   // Other Modals
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1381,12 +1519,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       if (recovered.ok && recovered.data?.success && recovered.data?.cloudPersisted === true) {
         const persistStatus = await ensureAuthBestPersistence();
-        const activeMode = persistStatus.mode === 'none' ? 'none' : persistStatus.mode === 'session' ? 'session' : getStoredPersistenceMode();
-        if (activeMode !== 'none') {
-          setStoredSessionToken(recovered.data.token, activeMode);
+        const activeMode: 'local' | 'session' | 'none' =
+          persistStatus.mode === 'none'
+            ? 'none'
+            : persistStatus.mode === 'session'
+              ? 'session'
+              : getStoredPersistenceMode();
+        const writeRes = setStoredSessionToken(recovered.data.token, activeMode);
+        if (writeRes.effectiveMode === 'session') {
+          setAuthPersistenceWarning(
+            persistStatus.warning ||
+              'Session-only login: persistent browser storage is unavailable. Sign-in stays active only until this tab/browser closes.'
+          );
+        } else if (writeRes.effectiveMode === 'none') {
+          setAuthPersistenceWarning(
+            'Browser storage rejected the session token. Durable login is unavailable on this browser/webview.'
+          );
         } else {
-          setStoredSessionToken(recovered.data.token, 'none');
+          setAuthPersistenceWarning(null);
         }
+        updateAuthDiagnostic({
+          persistenceMode: writeRes.effectiveMode === 'local' ? 'LOCAL' : writeRes.effectiveMode === 'session' ? 'SESSION' : 'NONE',
+          firebaseStorageKind: persistStatus.storageKind ?? null,
+          firebaseAuthUserRestored: 'YES',
+          backendTokenPresent: 'YES',
+          storageReadBackVerified: writeRes.readBackVerified
+        });
         setUser(recovered.data.user);
         return recovered.data.token;
       }
@@ -1408,12 +1566,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sessionRecoveryAttemptedForUidRef.current = null;
       }
     }
-  }, []);
+  }, [updateAuthDiagnostic]);
 
-  // Fetch User & Wallet (Only if session token exists)
+  // Fetch User & Wallet (Only if session token exists; wait for Firebase Auth restoration before declaring Guest)
   const refreshUserData = useCallback(async () => {
     const token = getStoredSessionToken();
     if (!token) {
+      // Never wipe to Guest before Firebase's initial onAuthStateChanged callback runs
+      if (!authInitializedRef.current) {
+        updateAuthDiagnostic({ backendTokenPresent: 'NO', meHttpStatus: null, meErrorCode: null });
+        return;
+      }
+      if (auth.currentUser && !explicitLogoutRef.current) {
+        const recovered = await attemptFirebaseSessionRecovery('refresh_without_token');
+        if (recovered) {
+          return await refreshUserData();
+        }
+      }
       setUser(null);
       setWallet({ userId: '', balance: 0, lifetimeCredits: 0, spentCredits: 0, updatedAt: new Date().toISOString() });
       setActiveSubscription(null);
@@ -1423,6 +1592,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBillingUnavailable(false);
       setIsAdmin(false);
       setServerAdminVerified(false);
+      updateAuthDiagnostic({ backendTokenPresent: 'NO', meHttpStatus: null, meErrorCode: null });
       return;
     }
 
@@ -1432,9 +1602,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { Authorization: `Bearer ${activeToken}` }
       });
 
-      const handleConfirmedUnauthorizedMe = async (stage: string): Promise<Response | null> => {
-        console.warn(`[AppContext] Server confirmed backend token invalid/expired (HTTP 401 at ${stage}).`);
-        clearStoredSessionToken();
+      const handleConfirmedUnauthorizedMe = async (stage: string, status: number): Promise<Response | null> => {
+        console.warn(`[AppContext] Server confirmed backend token invalid/expired (HTTP ${status} at ${stage}). Waiting for Firebase auth restoration before clearing.`);
+        updateAuthDiagnostic({ meHttpStatus: status, meErrorCode: 'AUTH_SESSION_INVALID' });
+        await waitForInitialFirebaseAuth(2500);
         const recoveredToken = await attemptFirebaseSessionRecovery(stage);
         if (recoveredToken) {
           activeToken = recoveredToken;
@@ -1442,6 +1613,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             headers: { Authorization: `Bearer ${recoveredToken}` }
           });
         }
+        // Only clear the backend token when Firebase recovery did not produce a valid replacement
+        clearStoredSessionToken();
+        updateAuthDiagnostic({ backendTokenPresent: 'NO', meHttpStatus: status, meErrorCode: 'AUTH_SESSION_INVALID' });
         setUser(null);
         setIsAdmin(false);
         setServerAdminVerified(false);
@@ -1450,11 +1624,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       // Clear the token ONLY when the server explicitly confirms an invalid/expired session with HTTP 401
       if (res.status === 401) {
-        const retriedRes = await handleConfirmedUnauthorizedMe('initial_me');
+        const retriedRes = await handleConfirmedUnauthorizedMe('initial_me', res.status);
         if (!retriedRes) return;
         res = retriedRes;
         if (res.status === 401) {
           clearStoredSessionToken();
+          updateAuthDiagnostic({ backendTokenPresent: 'NO', meHttpStatus: 401, meErrorCode: 'AUTH_SESSION_INVALID' });
           setUser(null);
           setIsAdmin(false);
           setServerAdminVerified(false);
@@ -1469,11 +1644,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           headers: { Authorization: `Bearer ${activeToken}` }
         });
         if (res.status === 401) {
-          const retriedResAfterTransient = await handleConfirmedUnauthorizedMe('retry_me');
+          const retriedResAfterTransient = await handleConfirmedUnauthorizedMe('retry_me', res.status);
           if (!retriedResAfterTransient) return;
           res = retriedResAfterTransient;
           if (res.status === 401) {
             clearStoredSessionToken();
+            updateAuthDiagnostic({ backendTokenPresent: 'NO', meHttpStatus: 401, meErrorCode: 'AUTH_SESSION_INVALID' });
             setUser(null);
             setIsAdmin(false);
             setServerAdminVerified(false);
@@ -1485,9 +1661,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       // Preserve session during temporary outages (Firestore OFFLINE, 5xx, proxy HTML, timeouts)
       if (!parsedMe.ok || !parsedMe.data) {
+        updateAuthDiagnostic({
+          backendTokenPresent: 'YES',
+          meHttpStatus: res.status || 0,
+          meErrorCode: parsedMe.data?.code || (parsedMe.isStartupHtml ? 'STARTUP_HTML' : 'TRANSIENT_ERROR')
+        });
         console.warn(`[AppContext] /api/auth/me returned HTTP ${res.status} (${parsedMe.error || 'transient'}). Preserving session token for outage recovery.`);
         return;
       }
+
+      updateAuthDiagnostic({
+        backendTokenPresent: 'YES',
+        meHttpStatus: res.status,
+        meErrorCode: null
+      });
 
       const data = parsedMe.data;
       if (data?.user) {
@@ -1520,13 +1707,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (adminParsed.ok && adminParsed.data?.authorized === true) {
               setIsAdmin(true);
               setServerAdminVerified(true);
-            } else {
+            } else if (
+              adminCheckRes.status === 401 ||
+              adminCheckRes.status === 403 ||
+              (adminParsed.ok && adminParsed.data?.authorized === false)
+            ) {
               setIsAdmin(false);
               setServerAdminVerified(false);
+            } else {
+              // Transient 5xx / proxy HTML outage during admin verify: keep current session & admin state
+              console.warn(`[AppContext] /api/admin/verify transient HTTP ${adminCheckRes.status}. Preserving current admin state.`);
             }
           } catch {
-            setIsAdmin(false);
-            setServerAdminVerified(false);
+            // Network outage during admin verify: preserve current session & admin state
+            console.warn('[AppContext] /api/admin/verify network error. Preserving current admin state.');
           }
         } else {
           setIsAdmin(false);
@@ -1536,9 +1730,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('[AppContext] User record not returned in /api/auth/me. Preserving session token for recovery.');
       }
     } catch (err) {
+      updateAuthDiagnostic({ backendTokenPresent: 'YES', meHttpStatus: 0, meErrorCode: 'NETWORK_ERROR' });
       console.warn('[AppContext] Network or timeout error during session refresh. Preserving session token:', err);
     }
-  }, [attemptFirebaseSessionRecovery]);
+  }, [attemptFirebaseSessionRecovery, updateAuthDiagnostic, waitForInitialFirebaseAuth]);
 
   const refreshGenerationsInFlightRef = useRef<boolean>(false);
 
@@ -1586,6 +1781,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const completeRedirectAndMonitorAuth = async () => {
       try {
         const persistStatus = await ensureAuthBestPersistence();
+        if (isMounted) {
+          if (persistStatus.mode === 'session') {
+            setAuthPersistenceWarning(
+              persistStatus.warning ||
+                'Session-only login: persistent browser storage is unavailable. Sign-in stays active only until this tab/browser closes.'
+            );
+          } else if (persistStatus.mode === 'none') {
+            setAuthPersistenceWarning(
+              'Persistent and session storage are blocked in this browser. Login will not survive refresh or app restart.'
+            );
+          }
+          updateAuthDiagnostic({
+            persistenceMode: persistStatus.mode === 'local' ? 'LOCAL' : persistStatus.mode === 'session' ? 'SESSION' : 'NONE',
+            firebaseStorageKind: persistStatus.storageKind ?? null
+          });
+        }
         if (!persistStatus.persisted || persistStatus.mode !== 'local') {
           console.warn('[AppContext] Auth persistence mode:', persistStatus.mode, persistStatus.error);
         }
@@ -1613,7 +1824,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             if (isMounted && sessionRes.ok && sessionRes.data?.success && sessionRes.data?.cloudPersisted === true) {
               const resolvedMode: 'local' | 'session' = persistStatus.mode === 'session' ? 'session' : 'local';
-              setStoredSessionToken(sessionRes.data.token, resolvedMode);
+              const writeRes = setStoredSessionToken(sessionRes.data.token, resolvedMode);
+              updateAuthDiagnostic({
+                persistenceMode: writeRes.effectiveMode === 'local' ? 'LOCAL' : writeRes.effectiveMode === 'session' ? 'SESSION' : 'NONE',
+                firebaseStorageKind: persistStatus.storageKind ?? null,
+                firebaseAuthUserRestored: 'YES',
+                backendTokenPresent: 'YES',
+                storageReadBackVerified: writeRes.readBackVerified
+              });
               setUser(sessionRes.data.user);
               setAuthModalOpen(false);
               await refreshUserData();
@@ -1644,7 +1862,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!isMounted || !firebaseUser) return;
+      if (!isMounted) return;
+      authInitializedRef.current = true;
+      if (authReadyResolveRef.current) {
+        authReadyResolveRef.current();
+        authReadyResolveRef.current = null;
+      }
+      updateAuthDiagnostic({ firebaseAuthUserRestored: firebaseUser ? 'YES' : 'NO' });
+
+      if (!firebaseUser) {
+        // If no Firebase user AND no backend token after initial restoration completes, ensure Guest state
+        if (!getStoredSessionToken()) {
+          setUser(null);
+          setIsAdmin(false);
+          setServerAdminVerified(false);
+          updateAuthDiagnostic({ backendTokenPresent: 'NO' });
+        }
+        return;
+      }
       explicitLogoutRef.current = false;
       await triggerRecoveryIfSignedInWithoutToken('onAuthStateChanged');
     });
@@ -1661,7 +1896,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('focus', onFocusOrOnline);
       window.removeEventListener('online', onFocusOrOnline);
     };
-  }, [refreshUserData, refreshGenerations, attemptFirebaseSessionRecovery]);
+  }, [refreshUserData, refreshGenerations, attemptFirebaseSessionRecovery, updateAuthDiagnostic]);
 
   const refreshAiAvatarProfiles = useCallback(async () => {
     const token = getStoredSessionToken();
@@ -1999,7 +2234,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ) => {
     explicitLogoutRef.current = false;
     sessionRecoveryAttemptedForUidRef.current = null;
-    setStoredSessionToken(token, persistenceMode);
+    const writeRes = setStoredSessionToken(token, persistenceMode);
+    if (writeRes.effectiveMode === 'session') {
+      setAuthPersistenceWarning(
+        'Session-only login: persistent browser storage is unavailable. You may be asked to sign in again after closing the app.'
+      );
+    } else if (writeRes.effectiveMode === 'none') {
+      setAuthPersistenceWarning(
+        'Browser storage rejected the session token. Login will not survive refresh or app restart.'
+      );
+    } else {
+      setAuthPersistenceWarning(null);
+    }
+    updateAuthDiagnostic({
+      persistenceMode: writeRes.effectiveMode === 'local' ? 'LOCAL' : writeRes.effectiveMode === 'session' ? 'SESSION' : 'NONE',
+      firebaseAuthUserRestored: auth.currentUser ? 'YES' : 'NO',
+      backendTokenPresent: 'YES',
+      storageReadBackVerified: writeRes.readBackVerified
+    });
     setUser(authenticatedUser);
     setAuthModalOpen(false);
 
@@ -2742,6 +2994,178 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const uploadAvatarReadyLook: AppContextType['uploadAvatarReadyLook'] = async (profileId, payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to upload a Ready Look photo.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/ready-look`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          photoBase64: payload.photoBase64,
+          readyLookConsentAccepted: payload.readyLookConsentAccepted
+        })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        profile?: AiAvatarProfile;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        return { ok: true, profile: updated };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not save your Ready Look photo.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error uploading Ready Look.' };
+    }
+  };
+
+  const saveAvatarPendingLook: AppContextType['saveAvatarPendingLook'] = async (profileId, payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to save your look selection.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/pending-look`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          lookTemplateId: payload.lookTemplateId,
+          pendingLookConsentAccepted: payload.pendingLookConsentAccepted
+        })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        profile?: AiAvatarProfile;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        return { ok: true, profile: updated };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not save your look selection.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error saving look selection.' };
+    }
+  };
+
+  const getAvatarPreviewLookQuote: AppContextType['getAvatarPreviewLookQuote'] = async (profileId, lookTemplateId) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to preview look pricing.' };
+    }
+    try {
+      const res = await fetch(
+        `/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look/quote?lookTemplateId=${encodeURIComponent(lookTemplateId)}`,
+        {
+          method: 'GET',
+          headers: { ...getAuthHeaders() }
+        }
+      );
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        quote?: {
+          lookTemplateId: string;
+          lookTemplateTitle: string;
+          creditsRequired: number;
+          markupApplied: boolean;
+          markupPercent: number;
+          isAdminFree: boolean;
+          currentBalance: number;
+          hasSufficientBalance: boolean;
+          headSwapEnabled: boolean;
+          spendLimitReached: boolean;
+          dailyRemaining: number;
+        };
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.quote) {
+        return { ok: true, quote: parsed.data.quote };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not load setup pricing.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error loading setup pricing.' };
+    }
+  };
+
+  const checkAvatarPreviewLookStatus: AppContextType['checkAvatarPreviewLookStatus'] = async (profileId, jobId) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to check status.' };
+    }
+    try {
+      const res = await fetch(
+        `/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look/status?jobId=${encodeURIComponent(jobId)}`,
+        {
+          method: 'GET',
+          headers: { ...getAuthHeaders() }
+        }
+      );
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        status?: string;
+        profile?: AiAvatarProfile;
+        refunded?: boolean;
+        remainingCredits?: number;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (typeof parsed.data?.remainingCredits === 'number') {
+        const bal = parsed.data.remainingCredits;
+        setUser((prev) => (prev ? { ...prev, credits: bal } : prev));
+      }
+      if (parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      }
+      if (parsed.ok) {
+        return {
+          ok: true,
+          status: parsed.data?.status,
+          profile: parsed.data?.profile,
+          refunded: parsed.data?.refunded,
+          remainingCredits: parsed.data?.remainingCredits
+        };
+      }
+      return {
+        ok: false,
+        status: parsed.data?.status,
+        refunded: parsed.data?.refunded,
+        remainingCredits: parsed.data?.remainingCredits,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not check look status.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error checking look status.' };
+    }
+  };
+
   const prepareAvatarProfileCustomLook: AppContextType['prepareAvatarProfileCustomLook'] = async (
     profileId,
     payload
@@ -2760,27 +3184,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         body: JSON.stringify({
           lookTemplateId: payload.lookTemplateId,
           headSwapConsentAccepted: payload.headSwapConsentAccepted,
+          ...(typeof payload.confirmedCreditCost === 'number' ? { confirmedCreditCost: payload.confirmedCreditCost } : {}),
           ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {})
         })
       });
       const parsed = await safeParseJsonResponse<{
         success?: boolean;
+        status?: string;
+        submissionUnknown?: boolean;
+        previewJobId?: string;
+        refunded?: boolean;
+        remainingCredits?: number;
         profile?: AiAvatarProfile;
         headSwapCustomerCredits?: number;
         code?: string;
         error?: string;
       }>(res);
+      if (typeof parsed.data?.remainingCredits === 'number') {
+        const bal = parsed.data.remainingCredits;
+        setUser((prev) => (prev ? { ...prev, credits: bal } : prev));
+      }
       if (parsed.ok && parsed.data?.profile) {
         const updated = parsed.data.profile;
         setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         return {
           ok: true,
+          status: parsed.data.status || 'completed',
           profile: updated,
-          headSwapCustomerCredits: parsed.data.headSwapCustomerCredits ?? 0
+          headSwapCustomerCredits: parsed.data.headSwapCustomerCredits ?? 0,
+          remainingCredits: parsed.data.remainingCredits
+        };
+      }
+      if (res.status === 202 || parsed.data?.submissionUnknown) {
+        return {
+          ok: false,
+          status: parsed.data?.status || 'submission_unknown',
+          submissionUnknown: true,
+          previewJobId: parsed.data?.previewJobId,
+          remainingCredits: parsed.data?.remainingCredits,
+          code: parsed.data?.code || 'SUBMISSION_UNKNOWN',
+          error: parsed.data?.error || 'Your look is taking longer than expected. Tap Check Status to verify.'
         };
       }
       return {
         ok: false,
+        status: parsed.data?.status,
+        previewJobId: parsed.data?.previewJobId,
+        refunded: parsed.data?.refunded,
+        remainingCredits: parsed.data?.remainingCredits,
         code: parsed.data?.code,
         error: parsed.data?.error || parsed.error || 'Could not create your Custom Look right now.'
       };
@@ -3431,6 +3882,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingAction,
         triggerHighIntentAction,
         onAuthSuccess,
+        authPersistenceWarning,
+        authDiagnostic,
         drawerOpen,
         setDrawerOpen,
         plansModalOpen,
@@ -3464,6 +3917,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshAiAvatarProfiles,
         createAiAvatarProfile,
         updateAiAvatarProfile,
+        uploadAvatarReadyLook,
+        saveAvatarPendingLook,
+        getAvatarPreviewLookQuote,
+        checkAvatarPreviewLookStatus,
         prepareAvatarProfileCustomLook,
         deleteAiAvatarProfile,
         getAiAvatarQuote,

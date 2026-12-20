@@ -4725,6 +4725,125 @@ export class ProductionDatabase {
     return normalizedTpl;
   }
 
+  public async resolveTemplateForAdminUpdate(id: string): Promise<{
+    status:
+      | 'FOUND_LOCAL'
+      | 'RECOVERED_FROM_FIRESTORE'
+      | 'TOMBSTONED'
+      | 'QUARANTINED'
+      | 'ABSENT_IN_FIRESTORE'
+      | 'FIRESTORE_UNAVAILABLE';
+    template: Template | null;
+    reason?: string;
+  }> {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) {
+      return { status: 'ABSENT_IN_FIRESTORE', template: null, reason: 'Template ID is empty.' };
+    }
+
+    const localMatch = this.db.templates.find((t) => t.id === cleanId);
+    if (localMatch) {
+      return { status: 'FOUND_LOCAL', template: localMatch };
+    }
+
+    const quarantinedLocal = this.quarantinedTemplates.find((q) => q.template?.id === cleanId);
+    const fsDb = this.firestoreDb;
+    if (!fsDb) {
+      if (Array.isArray(this.db.deletedTemplateIds) && this.db.deletedTemplateIds.includes(cleanId)) {
+        return {
+          status: 'TOMBSTONED',
+          template: null,
+          reason: `Template '${cleanId}' is recorded in local deleted_template_ids tombstone.`
+        };
+      }
+      if (quarantinedLocal) {
+        return {
+          status: 'QUARANTINED',
+          template: null,
+          reason: quarantinedLocal.reason || `Template '${cleanId}' is quarantined due to invalid record structure.`
+        };
+      }
+      return {
+        status: 'FIRESTORE_UNAVAILABLE',
+        template: null,
+        reason: 'Authoritative Firestore database connection is unavailable to verify missing template.'
+      };
+    }
+
+    try {
+      const [tombstoneDoc, tplDoc] = await Promise.all([
+        fsDb.collection('config').doc('deleted_template_ids').get(),
+        fsDb.collection('templates').doc(cleanId).get()
+      ]);
+
+      const remoteDeletedIds: string[] =
+        tombstoneDoc?.exists && Array.isArray(tombstoneDoc.data()?.ids)
+          ? tombstoneDoc.data()!.ids
+          : [];
+      this.db.deletedTemplateIds = [...remoteDeletedIds];
+
+      if (!tplDoc?.exists) {
+        if (remoteDeletedIds.includes(cleanId)) {
+          return {
+            status: 'TOMBSTONED',
+            template: null,
+            reason: `Template '${cleanId}' was previously deleted (present in config/deleted_template_ids tombstone and absent in templates/${cleanId}).`
+          };
+        }
+        return {
+          status: 'ABSENT_IN_FIRESTORE',
+          template: null,
+          reason: `Template '${cleanId}' does not exist in local catalog or Firestore templates/${cleanId}.`
+        };
+      }
+
+      if (remoteDeletedIds.includes(cleanId)) {
+        return {
+          status: 'TOMBSTONED',
+          template: null,
+          reason: `Template '${cleanId}' is marked deleted in config/deleted_template_ids tombstone.`
+        };
+      }
+
+      const remoteTpl = tplDoc.data() as Template;
+      const v = validateTemplate(remoteTpl);
+      if (!v.isValid && !isPersistableDraftTemplate(remoteTpl)) {
+        if (!this.quarantinedTemplates.some((q) => q.template?.id === cleanId)) {
+          this.quarantinedTemplates.push({
+            template: remoteTpl,
+            reason: v.reason || 'Invalid remote template record',
+            quarantinedAt: new Date().toISOString()
+          });
+        }
+        return {
+          status: 'QUARANTINED',
+          template: null,
+          reason: v.reason || `Template '${cleanId}' exists in Firestore but failed validation.`
+        };
+      }
+
+      // Recover into local in-memory cache without duplicating existing entries
+      const existingIdx = this.db.templates.findIndex((t) => t.id === cleanId);
+      if (existingIdx !== -1) {
+        this.db.templates[existingIdx] = remoteTpl;
+      } else {
+        this.db.templates.push(remoteTpl);
+      }
+      this.save();
+      return {
+        status: 'RECOVERED_FROM_FIRESTORE',
+        template: remoteTpl,
+        reason: `Recovered stale local catalog entry '${cleanId}' from authoritative Firestore templates/${cleanId}.`
+      };
+    } catch (err: any) {
+      return {
+        status: 'FIRESTORE_UNAVAILABLE',
+        template: null,
+        reason: `Firestore lookup failed for templates/${cleanId}: ${sanitizeFirestoreErrorString(err)}`
+      };
+    }
+  }
+
   public async updateTemplate(id: string, updates: Partial<Template>): Promise<Template | null> {
     const existingIdx = this.db.templates.findIndex(t => t.id === id);
     if (existingIdx === -1) return null;
@@ -8770,6 +8889,7 @@ export class ProductionDatabase {
     voicePolicyVersion?: string;
     removeVoiceSample?: boolean;
     removePreparedLook?: boolean;
+    clearPendingLook?: boolean;
     preparedLook?: {
       fileId: string;
       previewUrl: string;
@@ -8779,6 +8899,18 @@ export class ProductionDatabase {
       lookPose: AvatarLookMetadata['pose'];
       sourcePhotoFileId: string;
       sourcePhotoVersion: number;
+      sourceType?: 'ready_look_upload' | 'ai_head_swap';
+      consentPolicyVersion?: string;
+      createdAt?: string;
+    };
+    pendingLook?: {
+      templateId: string;
+      title: string;
+      category: AvatarLookMetadata['category'];
+      pose: AvatarLookMetadata['pose'];
+      sourcePhotoFileId: string;
+      sourcePhotoVersion: number;
+      consentAccepted: boolean;
       consentPolicyVersion?: string;
       createdAt?: string;
     };
@@ -8847,7 +8979,7 @@ export class ProductionDatabase {
       };
 
       // Owner rule: Replacing the original Face Photo automatically invalidates any prepared Custom Look
-      // created from the previous face so stale looks are never overwritten or reused with a new face.
+      // or Pending AI Look created from the previous face so stale looks are never overwritten or reused.
       if (existing.preparedAvatarPhotoFileId && !params.preparedLook) {
         replacedFileIds.push(existing.preparedAvatarPhotoFileId);
         delete updated.preparedAvatarPhotoFileId;
@@ -8860,6 +8992,18 @@ export class ProductionDatabase {
         delete updated.preparedAvatarSourcePhotoVersion;
         delete updated.preparedAvatarCreatedAt;
         delete updated.preparedAvatarConsentAuditRef;
+        delete updated.preparedAvatarSourceType;
+      }
+      if (!params.pendingLook) {
+        delete updated.pendingLookTemplateId;
+        delete updated.pendingLookTitle;
+        delete updated.pendingLookCategory;
+        delete updated.pendingLookPose;
+        delete updated.pendingLookSourcePhotoFileId;
+        delete updated.pendingLookSourcePhotoVersion;
+        delete updated.pendingLookConsentAccepted;
+        delete updated.pendingLookConsentAuditRef;
+        delete updated.pendingLookCreatedAt;
       }
     }
 
@@ -8921,6 +9065,18 @@ export class ProductionDatabase {
       };
     }
 
+    if (params.clearPendingLook) {
+      delete updated.pendingLookTemplateId;
+      delete updated.pendingLookTitle;
+      delete updated.pendingLookCategory;
+      delete updated.pendingLookPose;
+      delete updated.pendingLookSourcePhotoFileId;
+      delete updated.pendingLookSourcePhotoVersion;
+      delete updated.pendingLookConsentAccepted;
+      delete updated.pendingLookConsentAuditRef;
+      delete updated.pendingLookCreatedAt;
+    }
+
     if (params.removePreparedLook) {
       if (existing.preparedAvatarPhotoFileId) {
         replacedFileIds.push(existing.preparedAvatarPhotoFileId);
@@ -8935,6 +9091,16 @@ export class ProductionDatabase {
       delete updated.preparedAvatarSourcePhotoVersion;
       delete updated.preparedAvatarCreatedAt;
       delete updated.preparedAvatarConsentAuditRef;
+      delete updated.preparedAvatarSourceType;
+      delete updated.pendingLookTemplateId;
+      delete updated.pendingLookTitle;
+      delete updated.pendingLookCategory;
+      delete updated.pendingLookPose;
+      delete updated.pendingLookSourcePhotoFileId;
+      delete updated.pendingLookSourcePhotoVersion;
+      delete updated.pendingLookConsentAccepted;
+      delete updated.pendingLookConsentAuditRef;
+      delete updated.pendingLookCreatedAt;
     } else if (params.preparedLook) {
       if (
         existing.preparedAvatarPhotoFileId &&
@@ -8942,15 +9108,23 @@ export class ProductionDatabase {
       ) {
         replacedFileIds.push(existing.preparedAvatarPhotoFileId);
       }
-      const preparedConsentAuditRef = `audit_headswap_${crypto.randomBytes(6).toString('hex')}`;
+      const sourceType = params.preparedLook.sourceType || 'ai_head_swap';
+      const defaultPolicy =
+        sourceType === 'ready_look_upload'
+          ? 'avatar_ready_look_upload_v1'
+          : 'avatar_head_swap_profile_v1';
+      const preparedConsentAuditRef =
+        sourceType === 'ready_look_upload'
+          ? `audit_readylook_${crypto.randomBytes(6).toString('hex')}`
+          : `audit_headswap_${crypto.randomBytes(6).toString('hex')}`;
       const preparedConsentAudit: AiAvatarConsentRecord = {
-        id: `avc_hs_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        id: `avc_lk_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
         profileId: existing.id,
         userId: params.userId,
         consentType: 'photo_likeness',
         mediaFileId: params.preparedLook.fileId,
         mediaVersion: updated.photoMediaVersion || 1,
-        policyVersion: params.preparedLook.consentPolicyVersion || 'avatar_head_swap_profile_v1',
+        policyVersion: params.preparedLook.consentPolicyVersion || defaultPolicy,
         accepted: true,
         acceptedAt: nowIso,
         auditRef: preparedConsentAuditRef,
@@ -8968,7 +9142,63 @@ export class ProductionDatabase {
         preparedAvatarSourcePhotoFileId: params.preparedLook.sourcePhotoFileId,
         preparedAvatarSourcePhotoVersion: params.preparedLook.sourcePhotoVersion,
         preparedAvatarCreatedAt: params.preparedLook.createdAt || nowIso,
-        preparedAvatarConsentAuditRef: preparedConsentAuditRef
+        preparedAvatarConsentAuditRef: preparedConsentAuditRef,
+        preparedAvatarSourceType: sourceType
+      };
+      // Clear pending template once a prepared look is attached so setup is never charged again
+      delete updated.pendingLookTemplateId;
+      delete updated.pendingLookTitle;
+      delete updated.pendingLookCategory;
+      delete updated.pendingLookPose;
+      delete updated.pendingLookSourcePhotoFileId;
+      delete updated.pendingLookSourcePhotoVersion;
+      delete updated.pendingLookConsentAccepted;
+      delete updated.pendingLookConsentAuditRef;
+      delete updated.pendingLookCreatedAt;
+    } else if (params.pendingLook) {
+      if (!params.pendingLook.consentAccepted) {
+        throw new Error('PENDING_LOOK_CONSENT_REQUIRED');
+      }
+      if (existing.preparedAvatarPhotoFileId) {
+        replacedFileIds.push(existing.preparedAvatarPhotoFileId);
+        delete updated.preparedAvatarPhotoFileId;
+        delete updated.preparedAvatarPreviewUrl;
+        delete updated.preparedAvatarLookTemplateId;
+        delete updated.preparedAvatarLookTitle;
+        delete updated.preparedAvatarLookCategory;
+        delete updated.preparedAvatarLookPose;
+        delete updated.preparedAvatarSourcePhotoFileId;
+        delete updated.preparedAvatarSourcePhotoVersion;
+        delete updated.preparedAvatarCreatedAt;
+        delete updated.preparedAvatarConsentAuditRef;
+        delete updated.preparedAvatarSourceType;
+      }
+      const pendingAuditRef = `audit_pendinglook_${crypto.randomBytes(6).toString('hex')}`;
+      const pendingAudit: AiAvatarConsentRecord = {
+        id: `avc_pl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        profileId: existing.id,
+        userId: params.userId,
+        consentType: 'photo_likeness',
+        mediaFileId: params.pendingLook.sourcePhotoFileId,
+        mediaVersion: params.pendingLook.sourcePhotoVersion,
+        policyVersion: params.pendingLook.consentPolicyVersion || 'avatar_pending_look_v1',
+        accepted: true,
+        acceptedAt: nowIso,
+        auditRef: pendingAuditRef,
+        status: 'active'
+      };
+      auditsToWrite.push(pendingAudit);
+      updated = {
+        ...updated,
+        pendingLookTemplateId: params.pendingLook.templateId,
+        pendingLookTitle: params.pendingLook.title,
+        pendingLookCategory: params.pendingLook.category,
+        pendingLookPose: params.pendingLook.pose,
+        pendingLookSourcePhotoFileId: params.pendingLook.sourcePhotoFileId,
+        pendingLookSourcePhotoVersion: params.pendingLook.sourcePhotoVersion,
+        pendingLookConsentAccepted: true,
+        pendingLookConsentAuditRef: pendingAuditRef,
+        pendingLookCreatedAt: params.pendingLook.createdAt || nowIso
       };
     }
 
