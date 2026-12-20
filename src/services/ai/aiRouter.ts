@@ -24,7 +24,10 @@ import {
 } from '../../config/globalMasterPrompt.ts';
 import { MAX_CUSTOMER_FREE_TEXT_LENGTH } from '../../types/index.ts';
 import { normalizeCustomerInstructionLocally } from '../validation/customOptionsHelper.ts';
-import { supportsOptionalPartner } from '../validation/templateReadiness.ts';
+import {
+  supportsOptionalPartner,
+  orderAndValidateCoupleMedia
+} from '../validation/templateReadiness.ts';
 import {
   MODEL_REGISTRY,
   calculateEstimatedProviderCostUsd,
@@ -338,6 +341,7 @@ export class AIRouter {
     return await faceSwapAdapter.generateFaceSwapVideo({
       videoUrl,
       imageUrls,
+      inputMedia: params.inputMedia,
       masterRecipePrompt: params.masterRecipePrompt,
       customInstructions: params.customInstructions,
       resolution: params.resolution || '480p',
@@ -501,6 +505,17 @@ export class AIRouter {
       recipe?.optionalPartner === true
     );
     const outputType: 'photo' | 'video' = params.templateType === 'video' ? 'video' : 'photo';
+
+    // Fail closed on duplicate or unrecognized Couple slots before dispatching any adapter
+    if (isCouple && Array.isArray(params.inputMedia) && params.inputMedia.length > 0 && !(isOptionalPartnerRequested && params.inputMedia.length === 1 && hasPersonAOnlySlot)) {
+      const coupleCheck = orderAndValidateCoupleMedia(params.inputMedia);
+      if (!coupleCheck.ok) {
+        throw new Error(coupleCheck.error);
+      }
+      orderedInputMedia = coupleCheck.ordered;
+      customerMediaUrls = coupleCheck.orderedUrls;
+      hasExplicitCoupleSlots = true;
+    }
 
     if (isOptionalPartnerRequested && !isCouple) {
       throw new Error('VALIDATION_ERROR: Optional Partner mode is only supported on explicit Couple templates.');

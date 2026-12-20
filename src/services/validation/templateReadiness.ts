@@ -58,6 +58,121 @@ export function isExplicitCoupleTemplate(tpl: Partial<Template> | null | undefin
   return Boolean(tpl.isCouple === true || tpl.category === 'Couple');
 }
 
+export function isCoupleVideoTemplate(tpl: Partial<Template> | null | undefined): boolean {
+  if (!tpl) return false;
+  return Boolean(isExplicitCoupleTemplate(tpl) && tpl.type === 'video');
+}
+
+export function isCoupleVideoVisuallyApproved(
+  tpl: Partial<Template> | null | undefined,
+  currentFingerprint?: string
+): boolean {
+  if (!tpl || !isCoupleVideoTemplate(tpl)) return false;
+  const resolvedFp = currentFingerprint || computeTemplateConfigFingerprint(tpl);
+  const fpMatches =
+    !tpl.verifiedConfigFingerprint ||
+    !resolvedFp ||
+    tpl.verifiedConfigFingerprint === resolvedFp;
+  return Boolean(
+    fpMatches &&
+      tpl.lastTestInputMode === 'real_input' &&
+      tpl.lastTestResult === 'PASSED' &&
+      tpl.visualAcceptanceStatus === 'APPROVED' &&
+      Boolean(tpl.lastVerifiedAt)
+  );
+}
+
+export interface CoupleMediaItem {
+  slotId?: string;
+  role?: string;
+  type?: string;
+  media?: string;
+  mediaUrl?: string;
+  [key: string]: any;
+}
+
+export function classifyCoupleSlotRole(item: { slotId?: string; role?: string } | null | undefined): 'person_a' | 'person_b' | 'other' {
+  if (!item) return 'other';
+  const role = String(item.role || '').trim();
+  const roleUpper = role.toUpperCase();
+  const slotId = String(item.slotId || '').trim();
+  const isPersonA =
+    role === 'person_a' ||
+    roleUpper === 'CUSTOMER_SOURCE_PHOTO_PERSON_A' ||
+    slotId === 'partner_1' ||
+    slotId === 'slot_1';
+  const isPersonB =
+    role === 'person_b' ||
+    roleUpper === 'CUSTOMER_SOURCE_PHOTO_PERSON_B' ||
+    slotId === 'partner_2' ||
+    slotId === 'slot_2';
+  // Fail closed if one slot tries to claim both A and B identities
+  if (isPersonA && isPersonB) return 'other';
+  if (isPersonA) return 'person_a';
+  if (isPersonB) return 'person_b';
+  return 'other';
+}
+
+export function orderAndValidateCoupleMedia<T extends CoupleMediaItem>(
+  items: T[]
+):
+  | { ok: true; ordered: T[]; orderedUrls: string[] }
+  | { ok: false; code: 'MISSING_PARTNER_PHOTO' | 'INVALID_COUPLE_SLOTS'; error: string } {
+  if (!Array.isArray(items) || items.length < 2) {
+    return {
+      ok: false,
+      code: 'MISSING_PARTNER_PHOTO',
+      error: 'Couple templates require 2 distinct photos: Person A (partner_1) and Person B (partner_2).'
+    };
+  }
+  const personAItems: T[] = [];
+  const personBItems: T[] = [];
+  const otherItems: T[] = [];
+  for (const item of items) {
+    const cls = classifyCoupleSlotRole(item);
+    if (cls === 'person_a') personAItems.push(item);
+    else if (cls === 'person_b') personBItems.push(item);
+    else otherItems.push(item);
+  }
+  if (personAItems.length === 0 && personBItems.length === 1 && otherItems.length === 0) {
+    return {
+      ok: false,
+      code: 'INVALID_COUPLE_SLOTS',
+      error: 'INVALID_COUPLE_SLOTS: Couple template is missing Person A (partner_1).'
+    };
+  }
+  if (personAItems.length === 1 && personBItems.length === 0 && otherItems.length === 0) {
+    return {
+      ok: false,
+      code: 'MISSING_PARTNER_PHOTO',
+      error: 'MISSING_PARTNER_PHOTO: Couple template is missing Person B (partner_2).'
+    };
+  }
+  if (personAItems.length !== 1 || personBItems.length !== 1 || otherItems.length > 0) {
+    return {
+      ok: false,
+      code: 'INVALID_COUPLE_SLOTS',
+      error:
+        'INVALID_COUPLE_SLOTS: Couple templates require exactly one Person A (partner_1) and one Person B (partner_2) input with no duplicate or unrecognized slots.'
+    };
+  }
+  const ordered = [personAItems[0], personBItems[0]];
+  const urlA = String(personAItems[0]?.mediaUrl || personAItems[0]?.media || '').trim();
+  const urlB = String(personBItems[0]?.mediaUrl || personBItems[0]?.media || '').trim();
+  if (!urlA || !urlB) {
+    return {
+      ok: false,
+      code: 'MISSING_PARTNER_PHOTO',
+      error: 'Couple templates require valid non-empty media for both Person A (partner_1) and Person B (partner_2).'
+    };
+  }
+  return {
+    ok: true,
+    ordered,
+    orderedUrls: [urlA, urlB]
+  };
+}
+
 export function isOptionalPartnerTemplate(tpl: Partial<Template> | null | undefined): boolean {
   if (!isExplicitCoupleTemplate(tpl)) return false;
   return Boolean((tpl as any)?.optionalPartner === true || (tpl as any)?.recipe?.optionalPartner === true);
@@ -1215,6 +1330,36 @@ export function normalizeTemplateReadinessStatus(
       configFingerprint: currentFingerprint,
       isCustomerGeneratable: true,
       legacyOperational: false
+    };
+  }
+
+  // Couple Video strict readiness gate: Higgsfield Genjutsu Light has no structured per-subject binding,
+  // so Couple Video MUST stay NOT READY & blocked for customers until real-input Admin visual approval passes.
+  if (isCoupleVideoTemplate(tpl) && !isCoupleVideoVisuallyApproved(tpl, currentFingerprint)) {
+    const coupleReason = fingerprintMismatch
+      ? 'Couple Video config changed after approval — real-input visual acceptance across scene cuts is required again before customers can use it.'
+      : awaitingVisual
+      ? 'Couple Video real-input test completed — awaiting Admin visual acceptance (verify Person A/B identity separation across cuts).'
+      : tpl.visualAcceptanceStatus === 'REJECTED'
+      ? 'Couple Video visual acceptance was rejected — keep disabled until a real two-person test passes.'
+      : 'Couple Video requires a real-input two-person Admin test and visual acceptance (APPROVED) before going live for customers.';
+    return {
+      status: 'TEST_REQUIRED',
+      label: 'NOT READY',
+      adminDisplayStatus: 'NOT READY',
+      adminDisplayLabel: 'NOT READY',
+      adminSubNote: 'Couple Video requires approved real-input visual acceptance',
+      reason: coupleReason,
+      lastVerifiedAt: tpl.lastVerifiedAt,
+      lastTestResult: fingerprintMismatch ? 'UNTESTED' : (tpl.lastTestResult || 'UNTESTED'),
+      lastTestError: tpl.lastTestError,
+      lastTestInputMode: tpl.lastTestInputMode,
+      visualAcceptanceStatus: tpl.visualAcceptanceStatus || 'PENDING_REVIEW',
+      configFingerprint: currentFingerprint,
+      isCustomerGeneratable: false,
+      legacyOperational: false,
+      recommendedFix:
+        'Run a real 2-person test (lastTestInputMode=real_input), confirm Person A/B stay separate across scene cuts, then Approve Visual Quality.'
     };
   }
 

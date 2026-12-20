@@ -335,6 +335,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
   const [adminTemplates, setAdminTemplates] = useState<Template[]>([]);
+  const [adminTemplatesLoaded, setAdminTemplatesLoaded] = useState<boolean>(false);
   const [adminCatalogMeta, setAdminCatalogMeta] = useState<{
     firestoreConnected?: boolean;
     databaseGuardBlocked?: boolean;
@@ -408,7 +409,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setIsDeletingItem(true);
     try {
       if (itemToDelete.type === 'template') {
-        const res = await fetch(`/api/admin/templates/${itemToDelete.id}`, {
+        const res = await fetch(`/api/admin/templates/${encodeURIComponent(itemToDelete.id)}`, {
           method: 'DELETE',
           headers: getAdminHeaders()
         });
@@ -488,11 +489,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         }
         if (Array.isArray(data?.templates)) {
           setAdminTemplates(data.templates);
+          setAdminTemplatesLoaded(true);
           return;
         }
       }
+      setAdminTemplatesLoaded(true);
     } catch (err: any) {
       console.warn('[TemplateManager] Failed to fetch admin templates:', err.message);
+      setAdminTemplatesLoaded(true);
     } finally {
       setLoadingAdminTemplates(false);
     }
@@ -603,7 +607,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   }, [isOpen, fetchAdminTemplates, refreshGenerationGate, fetchHeadSwapGate]);
 
-  const displayTemplates = adminTemplates.length > 0 ? adminTemplates : templates;
+  const displayTemplates = adminTemplatesLoaded ? adminTemplates : [];
 
   // Unified list of all known categories (predefined + any custom categories in templates or prompt map)
   const allKnownCategories = Array.from(
@@ -2181,7 +2185,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             updateBody.drivingVideoUrl = uploadedDrivingVideo;
           }
 
-          const res = await fetch(`/api/admin/templates/${editingTemplate.id}`, {
+          const res = await fetch(`/api/admin/templates/${encodeURIComponent(editingTemplate.id)}`, {
             method: 'PUT',
             headers: getAdminHeaders(),
             body: JSON.stringify(updateBody),
@@ -2215,11 +2219,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             setSubTab('list');
             setEditingTemplate(null);
           } else {
-            const errMsg =
+            const baseErr =
               resData?.error ||
               (res.status === 403
                 ? 'Admin authorization failed. Account is not an authorized administrator.'
                 : `Failed to update template (HTTP ${res.status})`);
+            const errMsg = resData?.code ? `${baseErr} [${resData.code}]` : baseErr;
             setTplSaveError(errMsg);
             showNotification(errMsg, 'error');
             if (res.status === 403) {

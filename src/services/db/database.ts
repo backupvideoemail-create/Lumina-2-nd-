@@ -4725,6 +4725,125 @@ export class ProductionDatabase {
     return normalizedTpl;
   }
 
+  public async resolveTemplateForAdminUpdate(id: string): Promise<{
+    status:
+      | 'FOUND_LOCAL'
+      | 'RECOVERED_FROM_FIRESTORE'
+      | 'TOMBSTONED'
+      | 'QUARANTINED'
+      | 'ABSENT_IN_FIRESTORE'
+      | 'FIRESTORE_UNAVAILABLE';
+    template: Template | null;
+    reason?: string;
+  }> {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) {
+      return { status: 'ABSENT_IN_FIRESTORE', template: null, reason: 'Template ID is empty.' };
+    }
+
+    const localMatch = this.db.templates.find((t) => t.id === cleanId);
+    if (localMatch) {
+      return { status: 'FOUND_LOCAL', template: localMatch };
+    }
+
+    const quarantinedLocal = this.quarantinedTemplates.find((q) => q.template?.id === cleanId);
+    const fsDb = this.firestoreDb;
+    if (!fsDb) {
+      if (Array.isArray(this.db.deletedTemplateIds) && this.db.deletedTemplateIds.includes(cleanId)) {
+        return {
+          status: 'TOMBSTONED',
+          template: null,
+          reason: `Template '${cleanId}' is recorded in local deleted_template_ids tombstone.`
+        };
+      }
+      if (quarantinedLocal) {
+        return {
+          status: 'QUARANTINED',
+          template: null,
+          reason: quarantinedLocal.reason || `Template '${cleanId}' is quarantined due to invalid record structure.`
+        };
+      }
+      return {
+        status: 'FIRESTORE_UNAVAILABLE',
+        template: null,
+        reason: 'Authoritative Firestore database connection is unavailable to verify missing template.'
+      };
+    }
+
+    try {
+      const [tombstoneDoc, tplDoc] = await Promise.all([
+        fsDb.collection('config').doc('deleted_template_ids').get(),
+        fsDb.collection('templates').doc(cleanId).get()
+      ]);
+
+      const remoteDeletedIds: string[] =
+        tombstoneDoc?.exists && Array.isArray(tombstoneDoc.data()?.ids)
+          ? tombstoneDoc.data()!.ids
+          : [];
+      this.db.deletedTemplateIds = [...remoteDeletedIds];
+
+      if (!tplDoc?.exists) {
+        if (remoteDeletedIds.includes(cleanId)) {
+          return {
+            status: 'TOMBSTONED',
+            template: null,
+            reason: `Template '${cleanId}' was previously deleted (present in config/deleted_template_ids tombstone and absent in templates/${cleanId}).`
+          };
+        }
+        return {
+          status: 'ABSENT_IN_FIRESTORE',
+          template: null,
+          reason: `Template '${cleanId}' does not exist in local catalog or Firestore templates/${cleanId}.`
+        };
+      }
+
+      if (remoteDeletedIds.includes(cleanId)) {
+        return {
+          status: 'TOMBSTONED',
+          template: null,
+          reason: `Template '${cleanId}' is marked deleted in config/deleted_template_ids tombstone.`
+        };
+      }
+
+      const remoteTpl = tplDoc.data() as Template;
+      const v = validateTemplate(remoteTpl);
+      if (!v.isValid && !isPersistableDraftTemplate(remoteTpl)) {
+        if (!this.quarantinedTemplates.some((q) => q.template?.id === cleanId)) {
+          this.quarantinedTemplates.push({
+            template: remoteTpl,
+            reason: v.reason || 'Invalid remote template record',
+            quarantinedAt: new Date().toISOString()
+          });
+        }
+        return {
+          status: 'QUARANTINED',
+          template: null,
+          reason: v.reason || `Template '${cleanId}' exists in Firestore but failed validation.`
+        };
+      }
+
+      // Recover into local in-memory cache without duplicating existing entries
+      const existingIdx = this.db.templates.findIndex((t) => t.id === cleanId);
+      if (existingIdx !== -1) {
+        this.db.templates[existingIdx] = remoteTpl;
+      } else {
+        this.db.templates.push(remoteTpl);
+      }
+      this.save();
+      return {
+        status: 'RECOVERED_FROM_FIRESTORE',
+        template: remoteTpl,
+        reason: `Recovered stale local catalog entry '${cleanId}' from authoritative Firestore templates/${cleanId}.`
+      };
+    } catch (err: any) {
+      return {
+        status: 'FIRESTORE_UNAVAILABLE',
+        template: null,
+        reason: `Firestore lookup failed for templates/${cleanId}: ${sanitizeFirestoreErrorString(err)}`
+      };
+    }
+  }
+
   public async updateTemplate(id: string, updates: Partial<Template>): Promise<Template | null> {
     const existingIdx = this.db.templates.findIndex(t => t.id === id);
     if (existingIdx === -1) return null;

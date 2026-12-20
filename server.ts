@@ -154,6 +154,10 @@ import {
   requiresCustomerPhotoPersonalization,
   computeTemplateConfigFingerprint,
   isExplicitCoupleTemplate,
+  isCoupleVideoTemplate,
+  isCoupleVideoVisuallyApproved,
+  orderAndValidateCoupleMedia,
+  classifyCoupleSlotRole,
   supportsIterativeChanges
 } from './src/services/validation/templateReadiness.ts';
 import {
@@ -3538,12 +3542,16 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       newTemplate.missingFields = readiness.missingFields;
       newTemplate.readinessErrors = readiness.errors;
     } else {
+      const requiresCoupleVideoGate = isCoupleVideoTemplate(newTemplate);
       newTemplate.readinessStatus = newTemplate.isActive === false ? 'PAUSED' : 'TEST_REQUIRED';
-      newTemplate.requiresVerificationBeforeCustomerUse = false;
+      newTemplate.requiresVerificationBeforeCustomerUse = requiresCoupleVideoGate;
       newTemplate.lastTestResult = 'UNTESTED';
+      newTemplate.visualAcceptanceStatus = requiresCoupleVideoGate ? 'PENDING_REVIEW' : 'NOT_REQUIRED';
       newTemplate.readinessReason =
         newTemplate.isActive === false
           ? 'Paused by Admin (hidden from customer generation).'
+          : requiresCoupleVideoGate
+          ? 'Couple Video requires real-input two-person Admin test and APPROVED visual acceptance before customers can generate.'
           : 'Published active template — live for customers; optional 1-click Admin test available.';
       newTemplate.missingFields = [];
       newTemplate.readinessErrors = [];
@@ -3894,9 +3902,43 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       }
     }
 
-    const existing = prodDb.getAllTemplatesAdmin().find((t) => t.id === id);
+    const resolvedExisting = await prodDb.resolveTemplateForAdminUpdate(id);
+    const existing = resolvedExisting.template;
     if (!existing) {
-      return res.status(404).json({ error: 'Template not found', correlationId: corrId });
+      if (resolvedExisting.status === 'TOMBSTONED') {
+        return res.status(404).json({
+          error: resolvedExisting.reason || `Template '${id}' was deleted (tombstoned).`,
+          code: 'TEMPLATE_TOMBSTONED',
+          lookupStatus: resolvedExisting.status,
+          templateId: id,
+          correlationId: corrId
+        });
+      }
+      if (resolvedExisting.status === 'QUARANTINED') {
+        return res.status(409).json({
+          error: resolvedExisting.reason || `Template '${id}' is quarantined due to invalid data.`,
+          code: 'TEMPLATE_QUARANTINED',
+          lookupStatus: resolvedExisting.status,
+          templateId: id,
+          correlationId: corrId
+        });
+      }
+      if (resolvedExisting.status === 'FIRESTORE_UNAVAILABLE') {
+        return res.status(503).json({
+          error: resolvedExisting.reason || 'Authoritative Firestore database is unavailable to verify template.',
+          code: 'AUTHORITATIVE_DB_UNAVAILABLE',
+          lookupStatus: resolvedExisting.status,
+          templateId: id,
+          correlationId: corrId
+        });
+      }
+      return res.status(404).json({
+        error: resolvedExisting.reason || `Template '${id}' not found in local catalog or Firestore templates/${id}.`,
+        code: 'TEMPLATE_NOT_FOUND',
+        lookupStatus: resolvedExisting.status,
+        templateId: id,
+        correlationId: corrId
+      });
     }
 
     const isReusableUrl = (val: unknown): boolean =>
@@ -4234,20 +4276,28 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       });
       const hadPassedVerification = mergedCheck.status === 'READY';
 
-      if (recipeChanged || !hadPassedVerification) {
+      const isMergedCoupleVideo = isCoupleVideoTemplate(mergedCandidate);
+      const coupleVideoStillApproved =
+        !recipeChanged &&
+        isMergedCoupleVideo &&
+        isCoupleVideoVisuallyApproved({ ...existing, ...updates, isActive: nextIsActive });
+
+      if (recipeChanged || !hadPassedVerification || (isMergedCoupleVideo && !coupleVideoStillApproved)) {
         updates.readinessStatus = !nextIsActive ? 'PAUSED' : 'TEST_REQUIRED';
-        updates.requiresVerificationBeforeCustomerUse = false;
+        updates.requiresVerificationBeforeCustomerUse = isMergedCoupleVideo;
         updates.lastTestResult = 'UNTESTED';
         updates.lastVerifiedAt = '';
         updates.lastTestError = '';
         updates.verifiedConfigFingerprint = '';
         updates.lastTestInputMode = undefined;
-        updates.visualAcceptanceStatus = 'NOT_REQUIRED';
+        updates.visualAcceptanceStatus = isMergedCoupleVideo ? 'PENDING_REVIEW' : 'NOT_REQUIRED';
         updates.visualAcceptanceAt = '';
         updates.visualAcceptanceBy = '';
         updates.visualAcceptanceNote = '';
         updates.readinessReason = !nextIsActive
           ? 'Paused by Admin.'
+          : isMergedCoupleVideo
+          ? 'Couple Video requires real-input two-person Admin test and APPROVED visual acceptance before going live for customers.'
           : recipeChanged
           ? 'Execution recipe/assets updated — live for customers; optional Admin spot-check available.'
           : 'Published active template — live for customers; optional Admin spot-check available.';
@@ -16796,22 +16846,17 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     const configuredDef = (template.requiredInputs || []).find((s) => s.id === slotId || (s as any).slotId === slotId);
     let resolvedRole = (configuredDef as any)?.role;
     if (isCoupleTemplate) {
-      if (
-        slotId === 'partner_1' ||
-        slotId === 'slot_1' ||
-        (configuredDef as any)?.role === 'person_a' ||
-        (configuredDef as any)?.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_A'
-      ) {
+      const slotClass = classifyCoupleSlotRole({
+        slotId,
+        role: (configuredDef as any)?.role || rawSlot?.role
+      });
+      if (slotClass === 'person_a') {
         resolvedRole = 'person_a';
-      } else if (
-        slotId === 'partner_2' ||
-        slotId === 'slot_2' ||
-        (configuredDef as any)?.role === 'person_b' ||
-        (configuredDef as any)?.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_B'
-      ) {
+      } else if (slotClass === 'person_b') {
         resolvedRole = 'person_b';
-      } else if (!resolvedRole) {
-        resolvedRole = mIdx === 0 ? 'person_a' : 'person_b';
+      } else {
+        // Never guess unrecognized Couple slots by upload index; fail closed in Couple validation below.
+        resolvedRole = undefined;
       }
     } else {
       const candidateRole = resolvedRole || rawSlot?.role;
@@ -16983,17 +17028,18 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     });
   }
 
-  // Strict Couple upload check: verify exactly one Person A and one Person B slot are present
+  // Strict Couple upload check & deterministic ordering: ALWAYS Person A (index 0) before Person B (index 1)
   if (isCoupleTemplate) {
-    const personASlotsPresent = sanitizedStructuredMedia.filter((m) => m.role === 'person_a' || m.slotId === 'partner_1' || m.slotId === 'slot_1');
-    const personBSlotsPresent = sanitizedStructuredMedia.filter((m) => m.role === 'person_b' || m.slotId === 'partner_2' || m.slotId === 'slot_2');
-    if (personASlotsPresent.length !== 1 || personBSlotsPresent.length !== 1) {
+    const coupleOrder = orderAndValidateCoupleMedia(sanitizedStructuredMedia);
+    if (!coupleOrder.ok) {
       return res.status(400).json({
-        error: 'Couple templates require exactly one upload for Person A (partner_1) and one for Person B (partner_2).',
-        code: 'INVALID_COUPLE_SLOTS',
+        error: coupleOrder.error,
+        code: coupleOrder.code,
         stage: 'validation'
       });
     }
+    sanitizedStructuredMedia.length = 0;
+    sanitizedStructuredMedia.push(...coupleOrder.ordered);
   }
 
   const persistentMediaList = sanitizedStructuredMedia.map(m => m.mediaUrl);
@@ -17576,6 +17622,7 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
           const submittedJob = await faceSwapAdapter.submitFaceSwapJob({
             videoUrl: segTrim?.signedUrl || providerVideoUrl,
             imageUrls: persistentMediaList,
+            inputMedia: sanitizedStructuredMedia,
             masterRecipePrompt: effectivePrompt,
             customInstructions: sanitizedCustomPrompt,
             provider: templateConfiguredProvider,

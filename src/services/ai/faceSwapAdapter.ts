@@ -22,6 +22,7 @@ import { mediaStorage } from '../storage/mediaStorage.ts';
 import type { ProviderResult } from '../types.ts';
 import { resolveCanonicalModelId } from '../pricing/pricingService.ts';
 import { safeFetchAllowedVideoBuffer } from '../video/videoTrimmer.ts';
+import { orderAndValidateCoupleMedia } from '../validation/templateReadiness.ts';
 
 export const HIGGSFIELD_BASE_IDENTITY_PROMPT =
   "Replace the main character in the source video with the person shown in the uploaded reference images. " +
@@ -262,41 +263,32 @@ export class HiggsfieldGenjutsuAdapter {
       throw new Error('Missing videoUrl for Genjutsu Motion Transfer.');
     }
 
-    const validImageUrls = (params.imageUrls || []).map((u) => String(u || '').trim()).filter(Boolean);
-    if (validImageUrls.length === 0) {
+    let orderedImageUrls = (params.imageUrls || []).map((u) => String(u || '').trim()).filter(Boolean);
+    if (orderedImageUrls.length === 0) {
       throw new Error('At least 1 face reference image is required (4-5 recommended from different angles).');
     }
-    if (validImageUrls.some((u) => u === params.videoUrl)) {
-      throw new Error('INVALID_CUSTOMER_INPUT: Customer face image cannot be identical to template drivingVideoUrl.');
-    }
-    if (params.isCouple && validImageUrls.length < 2) {
-      throw new Error('MISSING_PARTNER_PHOTO: Couple FaceSwap requires both Person A and Person B face images.');
-    }
-    if (params.isCouple && Array.isArray(params.inputMedia) && params.inputMedia.length > 0) {
-      const hasPersonA = params.inputMedia.some(
-        (m) =>
-          m?.role === 'person_a' ||
-          m?.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_A' ||
-          m?.slotId === 'partner_1' ||
-          m?.slotId === 'slot_1'
-      );
-      const hasPersonB = params.inputMedia.some(
-        (m) =>
-          m?.role === 'person_b' ||
-          m?.role === 'CUSTOMER_SOURCE_PHOTO_PERSON_B' ||
-          m?.slotId === 'partner_2' ||
-          m?.slotId === 'slot_2'
-      );
-      if (!hasPersonA || !hasPersonB) {
-        throw new Error('INVALID_COUPLE_SLOTS: Couple FaceSwap requires distinct Person A and Person B inputs.');
+    if (params.isCouple) {
+      if (orderedImageUrls.length < 2) {
+        throw new Error('MISSING_PARTNER_PHOTO: Couple FaceSwap requires both Person A and Person B face images.');
       }
+      if (!Array.isArray(params.inputMedia) || params.inputMedia.length === 0) {
+        throw new Error('INVALID_COUPLE_SLOTS: Couple FaceSwap requires structured inputMedia with explicit Person A (partner_1) and Person B (partner_2) slots.');
+      }
+      const coupleOrder = orderAndValidateCoupleMedia(params.inputMedia);
+      if (!coupleOrder.ok) {
+        throw new Error(coupleOrder.error);
+      }
+      orderedImageUrls = coupleOrder.orderedUrls;
+    }
+    if (orderedImageUrls.some((u) => u === params.videoUrl)) {
+      throw new Error('INVALID_CUSTOMER_INPUT: Customer face image cannot be identical to template drivingVideoUrl.');
     }
 
     // Build prompt according to workflow & couple identity
     let basePrompt = HIGGSFIELD_BASE_IDENTITY_PROMPT;
     if (params.isCouple) {
       basePrompt = `COUPLE DUAL IDENTITY TRANSFORMATION:
-Slot 1 Image maps strictly to Person A. Slot 2 Image maps strictly to Person B.
+Slot 1 Image (image_urls[0]) maps strictly to Person A / Subject A. Slot 2 Image (image_urls[1]) maps strictly to Person B / Subject B.
 Maintain two separate recognizable human identities throughout the entire video.
 Never blend, average, cross-apply, or fuse their faces.`;
     }
@@ -315,11 +307,16 @@ Never blend, average, cross-apply, or fuse their faces.`;
     );
 
     let finalPrompt = '';
-    const recipeHasIdentityRule =
-      alreadyHasUnifiedPrompt ||
+    const recipeHasCoupleRule =
       recipePrompt.includes('COUPLE DUAL IDENTITY') ||
-      recipePrompt.includes('IDENTITY INTEGRITY') ||
-      recipePrompt.includes('FACE SWAP IDENTITY');
+      recipePrompt.includes('COUPLE VIDEO IDENTITY MAPPING') ||
+      recipePrompt.includes('COUPLE INPUT MAPPING');
+    const recipeHasIdentityRule = params.isCouple
+      ? recipeHasCoupleRule
+      : (alreadyHasUnifiedPrompt ||
+        recipePrompt.includes('COUPLE DUAL IDENTITY') ||
+        recipePrompt.includes('IDENTITY INTEGRITY') ||
+        recipePrompt.includes('FACE SWAP IDENTITY'));
     if (!recipeHasIdentityRule) {
       finalPrompt = basePrompt;
     }
@@ -352,7 +349,7 @@ Never blend, average, cross-apply, or fuse their faces.`;
 
     const payload: Record<string, any> = {
       video_url: params.videoUrl,
-      image_urls: validImageUrls,
+      image_urls: orderedImageUrls,
       prompt: finalPrompt,
       resolution: requestedResolution
     };
