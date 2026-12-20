@@ -59,6 +59,8 @@ import {
   MAX_CUSTOM_OPTION_LABEL_LENGTH,
   MAX_CUSTOM_OPTION_DIRECTIVE_LENGTH,
   AVATAR_LOOK_CATEGORIES,
+  AVATAR_LOOK_BODY_BUILDS,
+  AvatarLookBodyBuild,
   AvatarLookCategory,
   AvatarLookPose,
   AvatarHeadSwapGateConfig
@@ -660,6 +662,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const [tplAvatarLookCategory, setTplAvatarLookCategory] = useState<AvatarLookCategory>('Business / Professional');
   const [tplAvatarLookPose, setTplAvatarLookPose] = useState<AvatarLookPose>('standing');
   const [tplAvatarLookSingleVerified, setTplAvatarLookSingleVerified] = useState<boolean>(false);
+  const [tplAvatarLookBodyBuild, setTplAvatarLookBodyBuild] = useState<AvatarLookBodyBuild | ''>('');
+  const [tplAvatarLookOutfit, setTplAvatarLookOutfit] = useState<string>('');
+  const [tplAvatarLookHeadAngle, setTplAvatarLookHeadAngle] = useState<string>('');
+  const [tplAvatarLookBackground, setTplAvatarLookBackground] = useState<string>('');
+  const [tplAvatarLookFraming, setTplAvatarLookFraming] = useState<string>('');
   const [adapterAuditList, setAdapterAuditList] = useState<any[]>([]);
   const [isLoadingAdapters, setIsLoadingAdapters] = useState<boolean>(false);
 
@@ -1494,6 +1501,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplAvatarLookCategory(tpl.avatarLook?.category || 'Business / Professional');
     setTplAvatarLookPose(tpl.avatarLook?.pose || 'standing');
     setTplAvatarLookSingleVerified(Boolean(!tpl.isCouple && tpl.avatarLook?.singlePersonVerified));
+    setTplAvatarLookBodyBuild(tpl.avatarLook?.bodyBuild || '');
+    setTplAvatarLookOutfit(tpl.avatarLook?.outfitSummary || '');
+    setTplAvatarLookHeadAngle(tpl.avatarLook?.headAngle || '');
+    setTplAvatarLookBackground(tpl.avatarLook?.backgroundSummary || '');
+    setTplAvatarLookFraming(tpl.avatarLook?.framingNote || '');
     if (tpl.requiredInputs && tpl.requiredInputs.length > 0) {
       setTplRequiredInputs(tpl.requiredInputs);
     } else if (tpl.category === 'Couple') {
@@ -1846,7 +1858,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   enabled: true,
                   category: tplAvatarLookCategory,
                   pose: tplAvatarLookPose,
-                  singlePersonVerified: tplAvatarLookSingleVerified
+                  singlePersonVerified: tplAvatarLookSingleVerified,
+                  ...(tplAvatarLookBodyBuild ? { bodyBuild: tplAvatarLookBodyBuild } : {}),
+                  ...(tplAvatarLookOutfit.trim() ? { outfitSummary: tplAvatarLookOutfit.trim() } : {}),
+                  ...(tplAvatarLookHeadAngle.trim() ? { headAngle: tplAvatarLookHeadAngle.trim() } : {}),
+                  ...(tplAvatarLookBackground.trim() ? { backgroundSummary: tplAvatarLookBackground.trim() } : {}),
+                  ...(tplAvatarLookFraming.trim() ? { framingNote: tplAvatarLookFraming.trim() } : {})
                 }
               : {
                   enabled: false,
@@ -1998,7 +2015,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     enabled: true,
                     category: tplAvatarLookCategory,
                     pose: tplAvatarLookPose,
-                    singlePersonVerified: tplAvatarLookSingleVerified
+                    singlePersonVerified: tplAvatarLookSingleVerified,
+                    ...(tplAvatarLookBodyBuild ? { bodyBuild: tplAvatarLookBodyBuild } : {}),
+                    ...(tplAvatarLookOutfit.trim() ? { outfitSummary: tplAvatarLookOutfit.trim() } : {}),
+                    ...(tplAvatarLookHeadAngle.trim() ? { headAngle: tplAvatarLookHeadAngle.trim() } : {}),
+                    ...(tplAvatarLookBackground.trim() ? { backgroundSummary: tplAvatarLookBackground.trim() } : {}),
+                    ...(tplAvatarLookFraming.trim() ? { framingNote: tplAvatarLookFraming.trim() } : {})
                   }
                 }
               : {}),
@@ -7035,6 +7057,67 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               <option value="standing">Standing</option>
                               <option value="sitting">Sitting</option>
                             </select>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Body Build (Optional)</label>
+                            <select
+                              value={tplAvatarLookBodyBuild}
+                              onChange={(e) => setTplAvatarLookBodyBuild(e.target.value as AvatarLookBodyBuild | '')}
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs"
+                            >
+                              <option value="">Not specified</option>
+                              {AVATAR_LOOK_BODY_BUILDS.map((fit) => (
+                                <option key={fit} value={fit}>
+                                  {fit === 'athletic_broad' ? 'Athletic / Broad' : fit.charAt(0).toUpperCase() + fit.slice(1)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Head Angle (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookHeadAngle}
+                              onChange={(e) => setTplAvatarLookHeadAngle(e.target.value)}
+                              maxLength={80}
+                              placeholder="e.g., Front-facing"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Outfit Summary (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookOutfit}
+                              onChange={(e) => setTplAvatarLookOutfit(e.target.value)}
+                              maxLength={120}
+                              placeholder="e.g., Navy blazer, white shirt"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-stone-300">Camera Framing (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookFraming}
+                              onChange={(e) => setTplAvatarLookFraming(e.target.value)}
+                              maxLength={80}
+                              placeholder="e.g., Waist-up portrait"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] font-bold text-stone-300">Background Summary (Optional)</label>
+                            <input
+                              type="text"
+                              value={tplAvatarLookBackground}
+                              onChange={(e) => setTplAvatarLookBackground(e.target.value)}
+                              maxLength={120}
+                              placeholder="e.g., Soft warm studio office"
+                              className="w-full mt-1 px-2.5 py-2 rounded-lg bg-stone-900 border border-white/10 text-white text-xs placeholder-stone-500"
+                            />
                           </div>
                         </div>
                         <label className="flex items-center gap-2 text-[11px] text-stone-200 cursor-pointer">

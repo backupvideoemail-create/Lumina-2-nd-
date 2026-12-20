@@ -395,15 +395,62 @@ interface AppContextType {
       removePreparedLook?: boolean;
     }
   ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  uploadAvatarReadyLook: (
+    profileId: string,
+    payload: { photoBase64: string; readyLookConsentAccepted: boolean }
+  ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  saveAvatarPendingLook: (
+    profileId: string,
+    payload: { lookTemplateId: string; pendingLookConsentAccepted: boolean }
+  ) => Promise<{ ok: boolean; profile?: AiAvatarProfile; code?: string; error?: string }>;
+  getAvatarPreviewLookQuote: (
+    profileId: string,
+    lookTemplateId: string
+  ) => Promise<{
+    ok: boolean;
+    quote?: {
+      lookTemplateId: string;
+      lookTemplateTitle: string;
+      creditsRequired: number;
+      markupApplied: boolean;
+      markupPercent: number;
+      isAdminFree: boolean;
+      currentBalance: number;
+      hasSufficientBalance: boolean;
+      headSwapEnabled: boolean;
+      spendLimitReached: boolean;
+      dailyRemaining: number;
+    };
+    code?: string;
+    error?: string;
+  }>;
+  checkAvatarPreviewLookStatus: (
+    profileId: string,
+    jobId: string
+  ) => Promise<{
+    ok: boolean;
+    status?: string;
+    profile?: AiAvatarProfile;
+    refunded?: boolean;
+    remainingCredits?: number;
+    code?: string;
+    error?: string;
+  }>;
   prepareAvatarProfileCustomLook: (
     profileId: string,
     payload: {
       lookTemplateId: string;
       headSwapConsentAccepted: boolean;
+      confirmedCreditCost?: number;
       idempotencyKey?: string;
     }
   ) => Promise<{
     ok: boolean;
+    status?: string;
+    submissionUnknown?: boolean;
+    previewJobId?: string;
+    refunded?: boolean;
+    remainingCredits?: number;
     profile?: AiAvatarProfile;
     headSwapCustomerCredits?: number;
     code?: string;
@@ -2742,6 +2789,178 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const uploadAvatarReadyLook: AppContextType['uploadAvatarReadyLook'] = async (profileId, payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to upload a Ready Look photo.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/ready-look`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          photoBase64: payload.photoBase64,
+          readyLookConsentAccepted: payload.readyLookConsentAccepted
+        })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        profile?: AiAvatarProfile;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        return { ok: true, profile: updated };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not save your Ready Look photo.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error uploading Ready Look.' };
+    }
+  };
+
+  const saveAvatarPendingLook: AppContextType['saveAvatarPendingLook'] = async (profileId, payload) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to save your look selection.' };
+    }
+    try {
+      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/pending-look`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          lookTemplateId: payload.lookTemplateId,
+          pendingLookConsentAccepted: payload.pendingLookConsentAccepted
+        })
+      });
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        profile?: AiAvatarProfile;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        return { ok: true, profile: updated };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not save your look selection.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error saving look selection.' };
+    }
+  };
+
+  const getAvatarPreviewLookQuote: AppContextType['getAvatarPreviewLookQuote'] = async (profileId, lookTemplateId) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to preview look pricing.' };
+    }
+    try {
+      const res = await fetch(
+        `/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look/quote?lookTemplateId=${encodeURIComponent(lookTemplateId)}`,
+        {
+          method: 'GET',
+          headers: { ...getAuthHeaders() }
+        }
+      );
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        quote?: {
+          lookTemplateId: string;
+          lookTemplateTitle: string;
+          creditsRequired: number;
+          markupApplied: boolean;
+          markupPercent: number;
+          isAdminFree: boolean;
+          currentBalance: number;
+          hasSufficientBalance: boolean;
+          headSwapEnabled: boolean;
+          spendLimitReached: boolean;
+          dailyRemaining: number;
+        };
+        code?: string;
+        error?: string;
+      }>(res);
+      if (parsed.ok && parsed.data?.quote) {
+        return { ok: true, quote: parsed.data.quote };
+      }
+      return {
+        ok: false,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not load setup pricing.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error loading setup pricing.' };
+    }
+  };
+
+  const checkAvatarPreviewLookStatus: AppContextType['checkAvatarPreviewLookStatus'] = async (profileId, jobId) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Please sign in to check status.' };
+    }
+    try {
+      const res = await fetch(
+        `/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look/status?jobId=${encodeURIComponent(jobId)}`,
+        {
+          method: 'GET',
+          headers: { ...getAuthHeaders() }
+        }
+      );
+      const parsed = await safeParseJsonResponse<{
+        success?: boolean;
+        status?: string;
+        profile?: AiAvatarProfile;
+        refunded?: boolean;
+        remainingCredits?: number;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (typeof parsed.data?.remainingCredits === 'number') {
+        const bal = parsed.data.remainingCredits;
+        setUser((prev) => (prev ? { ...prev, credits: bal } : prev));
+      }
+      if (parsed.data?.profile) {
+        const updated = parsed.data.profile;
+        setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      }
+      if (parsed.ok) {
+        return {
+          ok: true,
+          status: parsed.data?.status,
+          profile: parsed.data?.profile,
+          refunded: parsed.data?.refunded,
+          remainingCredits: parsed.data?.remainingCredits
+        };
+      }
+      return {
+        ok: false,
+        status: parsed.data?.status,
+        refunded: parsed.data?.refunded,
+        remainingCredits: parsed.data?.remainingCredits,
+        code: parsed.data?.code,
+        error: parsed.data?.error || parsed.error || 'Could not check look status.'
+      };
+    } catch (err: any) {
+      return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error checking look status.' };
+    }
+  };
+
   const prepareAvatarProfileCustomLook: AppContextType['prepareAvatarProfileCustomLook'] = async (
     profileId,
     payload
@@ -2760,27 +2979,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         body: JSON.stringify({
           lookTemplateId: payload.lookTemplateId,
           headSwapConsentAccepted: payload.headSwapConsentAccepted,
+          ...(typeof payload.confirmedCreditCost === 'number' ? { confirmedCreditCost: payload.confirmedCreditCost } : {}),
           ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {})
         })
       });
       const parsed = await safeParseJsonResponse<{
         success?: boolean;
+        status?: string;
+        submissionUnknown?: boolean;
+        previewJobId?: string;
+        refunded?: boolean;
+        remainingCredits?: number;
         profile?: AiAvatarProfile;
         headSwapCustomerCredits?: number;
         code?: string;
         error?: string;
       }>(res);
+      if (typeof parsed.data?.remainingCredits === 'number') {
+        const bal = parsed.data.remainingCredits;
+        setUser((prev) => (prev ? { ...prev, credits: bal } : prev));
+      }
       if (parsed.ok && parsed.data?.profile) {
         const updated = parsed.data.profile;
         setAiAvatarProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         return {
           ok: true,
+          status: parsed.data.status || 'completed',
           profile: updated,
-          headSwapCustomerCredits: parsed.data.headSwapCustomerCredits ?? 0
+          headSwapCustomerCredits: parsed.data.headSwapCustomerCredits ?? 0,
+          remainingCredits: parsed.data.remainingCredits
+        };
+      }
+      if (res.status === 202 || parsed.data?.submissionUnknown) {
+        return {
+          ok: false,
+          status: parsed.data?.status || 'submission_unknown',
+          submissionUnknown: true,
+          previewJobId: parsed.data?.previewJobId,
+          remainingCredits: parsed.data?.remainingCredits,
+          code: parsed.data?.code || 'SUBMISSION_UNKNOWN',
+          error: parsed.data?.error || 'Your look is taking longer than expected. Tap Check Status to verify.'
         };
       }
       return {
         ok: false,
+        status: parsed.data?.status,
+        previewJobId: parsed.data?.previewJobId,
+        refunded: parsed.data?.refunded,
+        remainingCredits: parsed.data?.remainingCredits,
         code: parsed.data?.code,
         error: parsed.data?.error || parsed.error || 'Could not create your Custom Look right now.'
       };
@@ -3464,6 +3710,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshAiAvatarProfiles,
         createAiAvatarProfile,
         updateAiAvatarProfile,
+        uploadAvatarReadyLook,
+        saveAvatarPendingLook,
+        getAvatarPreviewLookQuote,
+        checkAvatarPreviewLookStatus,
         prepareAvatarProfileCustomLook,
         deleteAiAvatarProfile,
         getAiAvatarQuote,

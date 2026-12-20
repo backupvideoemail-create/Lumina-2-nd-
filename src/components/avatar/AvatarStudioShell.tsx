@@ -45,6 +45,10 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     loadingAiAvatarProfiles,
     createAiAvatarProfile,
     updateAiAvatarProfile,
+    uploadAvatarReadyLook,
+    saveAvatarPendingLook,
+    getAvatarPreviewLookQuote,
+    checkAvatarPreviewLookStatus,
     prepareAvatarProfileCustomLook,
     fetchCustomLookTemplates,
     deleteAiAvatarProfile,
@@ -129,6 +133,10 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
         }}
         onCreateProfile={createAiAvatarProfile}
         onUpdateProfile={updateAiAvatarProfile}
+        onUploadReadyLook={uploadAvatarReadyLook}
+        onSavePendingLook={saveAvatarPendingLook}
+        onGetPreviewLookQuote={getAvatarPreviewLookQuote}
+        onCheckPreviewLookStatus={checkAvatarPreviewLookStatus}
         onPrepareCustomLook={prepareAvatarProfileCustomLook}
         onFetchLookTemplates={fetchCustomLookTemplates}
         headSwapPaused={Boolean(

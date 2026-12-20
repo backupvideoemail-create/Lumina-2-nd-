@@ -645,7 +645,12 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
                 >
                   <span className={`${isSelected ? INNER : INNER_OFF} flex min-h-[52px] items-center gap-3 px-2.5`}>
                     <AuthorizedAvatarImage src={avatar.preparedAvatarPreviewUrl || avatar.photoPreviewUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover object-top ring-1 ring-white/30" />
-                    <span className="min-w-0 flex-1 truncate text-base font-bold text-white">{avatar.name}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-base font-bold leading-tight text-white">{avatar.name}</span>
+                      {!avatar.preparedAvatarPreviewUrl && avatar.pendingLookTemplateId && (
+                        <span className="block truncate text-[11px] font-semibold text-purple-300">Look Pending</span>
+                      )}
+                    </span>
                     {avatars.length === 1 && <ChevronRight className="h-5 w-5 text-white" aria-hidden="true" />}
                   </span>
                 </button>
@@ -1072,14 +1077,39 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       </div>
 
       {quote && (
-        <div className="mt-2 rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11.5px] text-emerald-200 leading-snug">
+        <div className={`mt-2 space-y-1.5 rounded-xl border px-3 py-2.5 text-[11.5px] leading-snug ${quote.includesPendingLookSetup ? 'border-purple-400/35 bg-purple-950/30 text-stone-200' : 'border-emerald-500/30 bg-emerald-950/35 text-emerald-200'}`}>
           {isVerifiedAdminUser ? (
             <>
               <strong>ADMIN TEST — 0 CUSTOMER CREDITS DEDUCTED</strong> · Actual Provider Cost (Max Quote):{' '}
               <strong>${quote.providerDiscountedPriceUsd.toFixed(4)} USD</strong>
               {quote.usdToInrRate ? ` (~₹${(quote.providerDiscountedPriceUsd * quote.usdToInrRate).toFixed(2)} INR)` : ''} · Customer rate reference: ~
-              {quote.estimatedCredits ?? quote.creditsRequired} Credits (Audio {quote.speechCredits ?? 0} + Video ~
-              {quote.estimatedVideoCredits ?? 0}, max reserve {quote.creditsRequired} Credits).
+              {(quote.estimatedCredits ?? quote.videoCreditsOnly ?? quote.creditsRequired) + (quote.lookSetupCredits ?? 0)} Credits
+              {quote.includesPendingLookSetup
+                ? ` (Look Setup ${quote.lookSetupCredits ?? 4} + Voice ${quote.speechCredits ?? 0} + Video ~${quote.estimatedVideoCredits ?? 0}, max reserve ${quote.creditsRequired} Credits).`
+                : ` (Audio ${quote.speechCredits ?? 0} + Video ~${quote.estimatedVideoCredits ?? 0}, max reserve ${quote.creditsRequired} Credits).`}
+            </>
+          ) : quote.includesPendingLookSetup ? (
+            <>
+              <p className="font-bold text-[#f5d77f]">Combined First-Video Quote</p>
+              <div className="flex items-center justify-between">
+                <span>One-time Look Setup (no markup)</span>
+                <span className="tabular-nums font-semibold text-white">{quote.lookSetupCredits ?? 4} Credits</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Voice / TTS (incl. {quote.videoMarkupPercent ?? quote.markupPercent}% markup)</span>
+                <span className="tabular-nums font-semibold text-white">{quote.speechCredits ?? 0} Credits</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Video Generation max (incl. {quote.videoMarkupPercent ?? quote.markupPercent}% markup)</span>
+                <span className="tabular-nums font-semibold text-white">{quote.maxVideoCredits ?? quote.estimatedVideoCredits ?? 0} Credits</span>
+              </div>
+              <div className="flex items-center justify-between border-t border-white/10 pt-1 font-extrabold text-[#f5d77f]">
+                <span>Total Max Reserve</span>
+                <span className="tabular-nums">{quote.combinedTotalCredits ?? quote.creditsRequired} Credits</span>
+              </div>
+              <p className="text-[11px] text-stone-300">
+                Any unused video credits are auto-refunded when your video completes. Your look is saved once and reused free on future videos.
+              </p>
             </>
           ) : (
             <>
