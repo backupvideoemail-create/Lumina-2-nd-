@@ -14,3 +14,10 @@ Safe fix (Owner approval needed; deletes files from public/ only, copies at repo
 Then add to .gitignore:  public/*.md
 After deploy, verify each URL no longer returns the file (404 or the app shell, not text/markdown), and rotate nothing unless the Owner knows a secret was ever in those files. Also check git history if any secret was ever committed there.
 Applied in this PR: the two root-duplicated files are removed from public/, owner_status_tracker.md is moved to docs/internal/, and public/*.md is gitignored. Verify live after deploy.
+
+
+## Addendum 2026-12-20: this repository is PUBLIC
+`docs/internal/` is NOT private. Moving `owner_status_tracker.md` there only stops the **website** from serving it. Anyone can still read it on GitHub, and it remains in Git history.
+- Website exposure: fixed in this PR (not live until deploy).
+- Remaining verified exposure: `docs/internal/owner_status_tracker.md` (admin allowlist accounts, internal architecture and file paths, hashes) and the root copies `master_requirement_ledger.md`, `remaining_delta_plan.md` are readable in the public repo. A pattern scan found no API keys or private keys, but the tracker lists admin account emails.
+- Smallest safe next step (Owner decision, not done here): move the tracker to a private repository or private storage, and remove the admin emails from it. Nothing was deleted, no history was rewritten and no force-push was used. Original Owner documents and backups are preserved.

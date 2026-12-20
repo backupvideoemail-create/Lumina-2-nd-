@@ -1,34 +1,18 @@
-# AI Prime Studio - SEO content plan (original content only)
+# SEO Content Plan, feature-first (2026-12-20)
 
-## Verified search data (Google Trends, India, 12 months, relative 0-100, fetched 2026-12-19)
-| Term | Typical weekly interest |
-|---|---|
-| ai video generator | 62-90 |
-| ai photo editor | 36-67 |
-| ai photo generator | 9-13 |
-| face swap video | 7-12 |
-| ai reel maker | about 1 (too small to target) |
+Business priority: Face Swap Video -> Create Own -> AI Avatar Studio -> verified Object Swap / Motion Transfer -> AI Video Templates -> New Year 2027 -> Photo Templates (secondary).
 
-Rising related queries (Trends "rising"): "ai photo generator of yourself", "ai family photo generator", "ai baby dance video generator free", "photo to video ai generator", "image to video". Top related: "free ai video", "free ai photo generator", "ai photo prompt".
-Trends shows relative interest, not search volume. No CPC, difficulty or click data exists yet.
+## Page hierarchy (published in this PR)
+1. /face-swap-video.html (pillar) -> links to Create Own, Video Templates, Avatar
+2. /create-own-face-swap-video.html
+3. /ai-avatar-studio.html (pillar, includes Custom Look section)
+4. /ai-avatar-lip-sync.html (Sing / Lip-Sync and Speak My Script)
+5. /ai-video-templates.html (collection)
+6. /ai-photo-templates.html, /festival-ai-photos.html, /how-to-make-cinematic-ai-photo.html (secondary)
+7. /faq.html and 4 legal pages
+Not published (drafts): Object Swap, Motion Transfer, New Year 2027, article 05.
 
-## Hypotheses (not verified)
-- Generic head terms are dominated by big brands; win via template-specific long-tail (festival looks, couple entry video, photo to video).
-- "Free" intent is huge; be honest about how credits work rather than promising free output.
-- Future-year keywords (video suggestion): use "2027" naturally in titles of guides updated each quarter, not keyword stuffing.
+Internal links: Face Swap -> Create Own -> Video Templates. AI Avatar -> Create My Avatar -> Lip-Sync -> Speak My Script -> Custom Look. Video Templates -> New Year page when it exists.
 
-## Five original articles (publish on the site as public pages once routes exist, then mirror on Medium/LinkedIn with canonical link back)
-1. How to make a cinematic AI photo from a selfie (draft included: articles/01-...). Target: ai photo generator of yourself.
-2. Photo to video with AI: turn one picture into a short reel. Target: photo to video ai.
-3. Diwali and festival AI photo ideas for Instagram (2027 festive calendar). Target: festival ai photo.
-4. Face swap video: how it works and how to use it responsibly (consent, privacy). Target: face swap video.
-5. AI video templates for Reels: choosing a scene and getting better results. Target: ai video templates.
-
-## Content freshness
-Add "Last updated" dates, refresh each guide every quarter, keep a changelog line. Do not backdate.
-
-## Social distribution (organic, no spam)
-- LinkedIn: share each article as a short native post (insight + 1 image), link in first comment or body; build-in-public updates from the founder profile.
-- Medium: republish with "Import story" so the canonical points to the website; add 2-3 tags.
-- Reddit: contribute genuinely in relevant communities first; follow each subreddit's self-promotion rules; disclose you built the app; never use multiple accounts, fake votes or fake reviews.
-- Never publish fake reviews, copied articles, paid link schemes or misleading claims. Only describe features that exist.
+## Rules
+One website, one app, one catalog, one pricing system. No thin near-duplicate pages. New pages need a distinct search intent and original content. See KEYWORD_RESEARCH_INDIA.md, FEATURE_READINESS_MATRIX.md, articles/ and social/SOCIAL_DRAFTS.md.

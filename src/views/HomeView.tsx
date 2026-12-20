@@ -783,6 +783,11 @@ export const HomeView: React.FC = () => {
         </div>
       </header>
 
+      {/* SEO: single visible page heading (text only; does not affect hero video playback) */}
+      <h1 className="px-4 pt-2 text-center text-[13px] font-semibold leading-snug text-stone-300">
+        AI Face Swap Videos, AI Avatars &amp; AI Video Templates
+      </h1>
+
       {/* 2. ROTATING HERO CAROUSEL BANNER (Auto-cycles every 8.0 seconds) */}
       <section
         className="px-3 pt-1.5 pb-1 relative flex justify-center"
