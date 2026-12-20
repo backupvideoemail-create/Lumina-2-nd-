@@ -37,3 +37,6 @@ bun.lockb
 # AI Studio temporary media and artifact files
 .aistudio/
 
+
+# Internal docs must never be served from public/
+public/*.md
