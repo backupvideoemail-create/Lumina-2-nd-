@@ -23,3 +23,21 @@ Labels: LIVE-TESTED, RUNTIME-READY, FEATURE-GATED, CODE-ONLY, NOT-TESTED, COMING
 - The seed Face Swap data in `faceSwapData.ts` uses stock images and a third-party sample video. It is demo seed data and was NOT used as evidence for anything.
 - `HIGGSFIELD_BILLING_VERIFIED`, `ENABLE_GENJUTSU_*` and API key status cannot be read from outside the server. Face Swap generation readiness is therefore only partly verified (one admin test record, dated 2026-12-16). Owner or the Primary Builder can confirm with the admin diagnostics screen.
 - Credit prices differ per scene. The public pages do not quote prices, to avoid stale numbers.
+
+## Owner reconciliation — 20 Dec 2026 (supersedes earlier "NOT-TESTED / draft only" decisions)
+
+Source: Owner direction (this PR #26 final instruction) and the shared Notion SEO status page, sections 14-15.
+The Owner personally checked the generation workflows and adapters and confirms successful generation. This is recorded as **OWNER-REPORTED live-generation evidence** (not a test run by Cloud; no credits were spent by Cloud).
+
+| Feature | Public SEO status now |
+|---|---|
+| Face Swap preset scenes, Create Own, Create My Avatar, Lip-Sync, Speak My Script, Custom Look | Published pages; treated as available (Owner-confirmed) |
+| Object Swap | Public page added (`ai-object-swap-video.html`) per Owner direction |
+| Motion Transfer | Public page added (`ai-motion-transfer-video.html`), described through the dance / character-swap scenes that use it |
+| New Year 2027 | Public collection page added (`new-year-2027-ai-video-templates.html`), no template names or counts |
+| Cinematic Avatar Reels | Still "Coming Soon" in the app: NOT advertised |
+
+**Open evidence mismatches to surface (not hidden):**
+1. Public `/api/faceswap/scenes` (checked 20 Dec 2026) lists no scene titled or tagged New Year, no Object Swap scene, and only two scenes whose operation is MOTION_TRANSFER. `/api/templates` returned only photo templates. The live site may not yet show the Owner's New Year upload, or those items may be unpublished / on a newer deployment. Owner / Primary Builder should confirm the New Year 2027 templates are `published` and customer-visible; page copy deliberately avoids names and counts.
+2. No Object Swap scene is visible publicly; the Object Swap page describes the workflow in general terms only. Primary Builder should confirm the exact customer path and wording.
+3. Private provider flags remain unreadable from outside; no provider is named on public pages.

@@ -13,3 +13,6 @@ What changed on the public pages (public/legal/*.html) versus the in-app text in
 Please also have the Primary Builder align `LegalModal.tsx` with items 1-4. I did not edit that file.
 
 Unverified claims left out of public pages: any provider name, any output resolution beyond the 480p / 720p options in the UI, any generation time, any price, any quality claim, any realism claim.
+
+## Update 20 Dec 2026 — credit terms added
+Approved source (summarised in the shared Notion SEO status page, section 14) is now reflected in the public Terms and Refund pages: Double Bonanza (₹1 / 24h / 40 intro credits valid 24h, first ₹499 after intro, then ₹499 every 7 days with 400 credits valid 7 days), Creator Weekly (₹199, 230 credits, 7 days), Creator Monthly (₹998, 1,200 credits, 30 days), no rollover, top-ups no expiry. No payment provider is named (Razorpay → Cashfree migration unverified). Pricing cards, plan IDs, checkout and billing code are untouched. The in-app LegalModal text is not changed by this PR: Primary Builder should align it. Top-up pack prices were not added to the public pages (kept short).

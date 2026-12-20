@@ -1,5 +1,5 @@
 ---
-status: BLOCKED. Do not publish until Object Swap and Motion Transfer customer generation are verified by the Owner.
+status: BLOCKED. Owner approval before publishing until Object Swap and Motion Transfer customer generation are verified by the Owner.
 ---
 # AI Object Swap vs Motion Transfer: What Is the Difference? (internal draft)
 
