@@ -15,6 +15,7 @@
     "lint": "tsc --noEmit",
     "pretest": "node scripts/ensure_canonical_firebase_config.mjs",
     "test": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_system_fixes.ts",
+    "test:cashfree": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_cashfree_focused.ts",
     "test:avatar": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_batch2.ts",
     "test:avatar-client": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_client.ts",
     "test:rules": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_firestore_rules.ts",

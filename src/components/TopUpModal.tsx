@@ -14,6 +14,7 @@ import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901
 
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
 import { getStoredSessionToken } from '../utils/authSession';
+import { openCashfreeOrderCheckout } from '../utils/cashfreeCheckout';
 import {
   NEON_VIOLET_CARD_SURFACE,
   NEON_VIOLET_PANEL_SURFACE,
@@ -32,13 +33,16 @@ export const TopUpModal: React.FC = () => {
     hasActivePlan,
     isIntroEligible,
     introOfferState,
-    setPlansModalOpen
+    setPlansModalOpen,
+    paymentProvider,
+    cashfreeMode
   } = useApp();
 
   const [selectedPackId, setSelectedPackId] = useState<string>('topup_99');
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
 
   if (!topUpModalOpen) return null;
 
@@ -92,6 +96,16 @@ export const TopUpModal: React.FC = () => {
   const handleStartTopUpPayment = async () => {
     setErrorMessage('');
     setSuccessMessage('');
+
+    // Cashfree needs a mobile number on the order. Use the profile number, or the one typed below (saved server-side).
+    const profileDigits = (user?.phone || '').replace(/[^0-9]/g, '');
+    const typedDigits = phoneInput.replace(/[^0-9]/g, '');
+    const phoneForOrder = profileDigits.length >= 10 ? profileDigits.slice(-10) : typedDigits.length >= 10 ? typedDigits.slice(-10) : '';
+    if (paymentProvider === 'cashfree' && !phoneForOrder) {
+      setErrorMessage('Please enter a valid 10-digit mobile number to continue.');
+      return;
+    }
+
     setIsProcessing(true);
 
     try {
@@ -104,7 +118,8 @@ export const TopUpModal: React.FC = () => {
         },
         body: JSON.stringify({
           type: 'topup',
-          itemId: selectedPack.id
+          itemId: selectedPack.id,
+          ...(phoneForOrder ? { phone: phoneForOrder } : {})
         })
       });
 
@@ -112,6 +127,40 @@ export const TopUpModal: React.FC = () => {
       if (!orderRes.ok || !orderData.orderId) {
         setIsProcessing(false);
         setErrorMessage(orderData.error || 'Failed to initiate Top-Up order on server.');
+        return;
+      }
+
+      // The SERVER decides the gateway. Cashfree: open the in-page checkout, then ask the server to verify with Cashfree.
+      if (orderData.provider === 'cashfree') {
+        if (!orderData.paymentSessionId) {
+          setIsProcessing(false);
+          setErrorMessage('Failed to start checkout. Please try again.');
+          return;
+        }
+        try {
+          const outcome = await openCashfreeOrderCheckout({
+            paymentSessionId: orderData.paymentSessionId,
+            mode: orderData.cashfreeMode === 'production' ? 'production' : orderData.cashfreeMode === 'sandbox' ? 'sandbox' : cashfreeMode
+          });
+          const verifyRes = await verifyPayment(orderData.orderId, 'topup', selectedPack.id, 'cashfree');
+          setIsProcessing(false);
+          if (verifyRes.success) {
+            setSuccessMessage(`Success! ${selectedPack.credits} credits have been added to your wallet.`);
+            await refreshUserData();
+            setTimeout(() => {
+              setTopUpModalOpen(false);
+            }, 1800);
+          } else {
+            setErrorMessage(
+              outcome.notCompleted
+                ? 'Payment was not completed. If money was deducted, credits will sync shortly.'
+                : verifyRes.error || 'Payment verification pending. If money was deducted, credits will sync shortly.'
+            );
+          }
+        } catch (cfErr: any) {
+          setIsProcessing(false);
+          setErrorMessage(cfErr?.message || 'Error launching payment checkout.');
+        }
         return;
       }
 
@@ -310,6 +359,25 @@ export const TopUpModal: React.FC = () => {
           </div>
         )}
 
+        {paymentProvider === 'cashfree' && (user?.phone || '').replace(/[^0-9]/g, '').length < 10 && !isPlayStoreTWA() && (
+          <div className="mt-4 space-y-1.5">
+            <label htmlFor="topup-phone" className="text-[11px] font-semibold text-stone-300">
+              Mobile number (required by your bank / UPI app)
+            </label>
+            <input
+              id="topup-phone"
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel-national"
+              maxLength={10}
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder="10-digit mobile number"
+              className="w-full px-3 py-2.5 rounded-xl bg-black/40 border border-white/15 text-sm text-white placeholder:text-stone-500 focus:outline-none focus:border-[#d4af37]"
+            />
+          </div>
+        )}
+
         {/* Action Button */}
         <div className="mt-5 space-y-2">
           {isPlayStoreTWA() ? (
@@ -326,7 +394,7 @@ export const TopUpModal: React.FC = () => {
                 className="w-full py-3.5 px-4 gold-button rounded-xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {isProcessing ? (
-                  <span>Connecting to Razorpay...</span>
+                  <span>{paymentProvider === 'cashfree' ? 'Connecting to our payment partner...' : 'Connecting to Razorpay...'}</span>
                 ) : (
                   <>
                     <span>Pay ₹{selectedPack.price} · Add {selectedPack.credits} Credits</span>
