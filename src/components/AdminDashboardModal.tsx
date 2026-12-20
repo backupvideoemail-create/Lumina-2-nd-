@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
 import {
   X,
+  ArrowLeft,
   Shield,
   Cpu,
   Activity,
@@ -37,6 +38,7 @@ import { AdminNotificationBell, type AdminAlertJumpTarget } from './AdminNotific
 interface AdminDashboardModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenContentStudio?: () => void;
 }
 
 interface AdminHealthCheckData {
@@ -300,7 +302,7 @@ interface UserActivityData {
 
 type DashboardTab = 'gallery' | 'diagnostics' | 'health_check' | 'system_health' | 'logs' | 'user_activity' | 'feedback';
 
-export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen, onClose }) => {
+export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen, onClose, onOpenContentStudio }) => {
   const {
     user,
     setTemplateManagerOpen,
@@ -734,6 +736,54 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
       refreshAll();
     }
   }, [isOpen, refreshAll]);
+
+  const onCloseRef = useRef(onClose);
+  const activeTabRef = useRef(activeTab);
+  onCloseRef.current = onClose;
+  activeTabRef.current = activeTab;
+
+  // Scoped Android hardware / browser Back handling while Admin Dashboard is open (never logs out)
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    const sentinelKey = '__luminaAdminDashboardGuard';
+    let pushedGuard = false;
+    try {
+      window.history.pushState({ ...(window.history.state || {}), [sentinelKey]: true }, '');
+      pushedGuard = true;
+    } catch {}
+
+    const handlePopState = () => {
+      if (activeTabRef.current !== 'gallery') {
+        setActiveTab('gallery');
+        try {
+          window.history.pushState({ ...(window.history.state || {}), [sentinelKey]: true }, '');
+        } catch {}
+        return;
+      }
+      pushedGuard = false;
+      onCloseRef.current();
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (pushedGuard) {
+        try {
+          if (window.history.state && window.history.state[sentinelKey]) {
+            window.history.replaceState({ ...window.history.state, [sentinelKey]: false }, '');
+          }
+        } catch {}
+      }
+    };
+  }, [isOpen]);
+
+  const handleDashboardBack = () => {
+    if (activeTab !== 'gallery') {
+      setActiveTab('gallery');
+      return;
+    }
+    onClose();
+  };
 
   // Derived genuine values (NO hardcoded HEALTHY, VERIFIED, 5, or c2f21a6)
   const clientProjectId = healthCheck?.clientFirebase?.projectId || (firebaseConfig as any).projectId || 'UNAVAILABLE';
@@ -1245,23 +1295,32 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
         transition={{ duration: 0.16 }}
         className="relative w-full h-[100dvh] bg-[#0c0c11] flex flex-col overflow-hidden"
       >
-        {/* Top Header Bar */}
-        <div className="pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 px-4 sm:px-6 lg:px-10 xl:px-12 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] border-b border-white/10 bg-gradient-to-r from-[#171520] via-[#100f16] to-[#0c0c11] flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#ff9f00] to-[#ea580c] flex items-center justify-center shadow-lg shrink-0">
-              <Shield className="w-5 h-5 text-black stroke-[2.5]" />
+        {/* Compact Sticky Top Header Bar */}
+        <div className="pt-[max(0.65rem,env(safe-area-inset-top))] pb-2.5 px-3 sm:px-6 lg:px-10 xl:px-12 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-white/10 bg-gradient-to-r from-[#171520] via-[#100f16] to-[#0c0c11] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={handleDashboardBack}
+              aria-label={activeTab !== 'gallery' ? 'Back to Admin Overview' : 'Back to App'}
+              title={activeTab !== 'gallery' ? 'Back to Admin Overview' : 'Back to App'}
+              className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-stone-200 hover:text-white transition-colors cursor-pointer flex items-center justify-center shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
+            <div className="hidden sm:flex w-9 h-9 rounded-2xl bg-gradient-to-br from-[#ff9f00] to-[#ea580c] items-center justify-center shadow-lg shrink-0">
+              <Shield className="w-4 h-4 text-black stroke-[2.5]" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm sm:text-lg font-bold font-display text-white truncate">
-                  AI Prime Studio Admin Dashboard
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="text-sm sm:text-base font-bold font-display text-white truncate">
+                  Admin Dashboard
                 </h3>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#ff9f00]">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#ff9f00] hidden sm:inline">
                   Dual-Admin
                 </span>
               </div>
-              <p className="text-xs text-stone-400 truncate">
-                Actor: <span className="text-stone-200 font-medium">{user?.email || healthCheck?.actorEmail || 'NOT_VERIFIED'}</span>
+              <p className="text-[11px] text-stone-400 truncate">
+                {user?.email || healthCheck?.actorEmail || 'NOT_VERIFIED'}
               </p>
             </div>
           </div>
@@ -1271,7 +1330,7 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
             <button
               type="button"
               onClick={() => handleCopyReport('markdown')}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`hidden md:flex min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all cursor-pointer ${
                 copyStatus === 'copied'
                   ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
                   : copyStatus === 'failed'
@@ -1302,7 +1361,7 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
             <button
               type="button"
               onClick={() => handleCopyReport('json')}
-              className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`hidden md:flex min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all cursor-pointer ${
                 copyJsonStatus === 'copied'
                   ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
                   : copyJsonStatus === 'failed'
@@ -1351,12 +1410,34 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
           </div>
         </div>
 
-        {/* Five Colour-Coded Navigation Tabs */}
-        <div
-          role="tablist"
-          aria-label="Admin Dashboard Sections"
-          className="px-3 sm:px-4 pt-2.5 border-b border-white/10 bg-[#08080c] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0"
-        >
+        {/* Unified Scrollable Workspace (Tabs scroll away smoothly with content on mobile & desktop) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+          {/* Quick Export Actions on Mobile (inside scroll flow so header stays compact) */}
+          <div className="flex md:hidden items-center gap-2 px-3 pt-2.5">
+            <button
+              type="button"
+              onClick={() => handleCopyReport('markdown')}
+              className="flex-1 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 bg-amber-500/15 border-amber-500/35 text-amber-200 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{copyStatus === 'copied' ? 'Copied!' : 'Copy Report'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCopyReport('json')}
+              className="flex-1 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 bg-sky-500/15 border-sky-500/35 text-sky-200 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{copyJsonStatus === 'copied' ? 'Copied!' : 'Copy JSON'}</span>
+            </button>
+          </div>
+
+          {/* Navigation Tabs (Inside vertical scroll flow for maximum working height) */}
+          <div
+            role="tablist"
+            aria-label="Admin Dashboard Sections"
+            className="px-3 sm:px-6 lg:px-10 xl:px-12 pt-2.5 border-b border-white/10 bg-[#08080c] flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+          >
           <button
             type="button"
             role="tab"
@@ -1470,7 +1551,7 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
         </div>
 
         {/* Tab Body Content */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="p-4 sm:p-6 lg:px-10 xl:px-12 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-5">
           {/* TAB 1: Admin Gallery & Templates */}
           {activeTab === 'gallery' && (
             <div className="space-y-5">
@@ -1497,8 +1578,12 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
                   <button
                     type="button"
                     onClick={() => {
-                      onClose();
-                      setTemplateManagerOpen(true);
+                      if (onOpenContentStudio) {
+                        onOpenContentStudio();
+                      } else {
+                        onClose();
+                        setTemplateManagerOpen(true);
+                      }
                     }}
                     className="min-h-[40px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black font-bold text-xs flex items-center gap-2 shadow-lg cursor-pointer hover:brightness-105"
                   >
@@ -2801,6 +2886,7 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
               )}
             </div>
           )}
+        </div>
         </div>
       </motion.div>
     </div>

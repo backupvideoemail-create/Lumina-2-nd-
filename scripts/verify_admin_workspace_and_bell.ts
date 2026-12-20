@@ -36,9 +36,9 @@ assert.ok(!modalCode.includes('max-h-[92vh]'), 'Content Studio must remove max-h
 assert.ok(modalCode.includes('env(safe-area-inset-top)'), 'Content Studio header must handle safe-area top inset');
 assert.ok(modalCode.includes('env(safe-area-inset-bottom)'), 'Content Studio scroll panes must handle safe-area bottom inset');
 assert.ok(modalCode.includes('lg:px-10 xl:px-12'), 'Content Studio must apply wide responsive desktop padding');
-const independentScrollMatches = modalCode.match(/flex-1 min-h-0 overflow-y-auto overscroll-contain/g) || [];
-assert.ok(independentScrollMatches.length >= 6, `Expected >=6 independent scroll panes, got ${independentScrollMatches.length}`);
-pass('Check 1: Full-Screen Admin Content Studio layout (100dvh, safe-area insets, wide desktop padding, 6 independent scroll panes)');
+const unifiedScrollMatches = modalCode.match(/ref=\{workspaceScrollRef\} className="flex-1 min-h-0 overflow-y-auto overscroll-contain/g) || [];
+assert.equal(unifiedScrollMatches.length, 1, `Expected 1 unified vertical scroll workspace, got ${unifiedScrollMatches.length}`);
+pass('Check 1: Full-Screen Admin Content Studio layout (100dvh, safe-area insets, wide desktop padding, unified vertical scroll workspace)');
 
 // 2. Hindi-first Admin guidance with English technical terms preserved
 assert.ok(modalCode.includes('Execution Recipe:'));
