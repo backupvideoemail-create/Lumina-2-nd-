@@ -32,6 +32,7 @@ import { AUTHORIZED_ADMIN_EMAILS } from '../config/adminConfig';
 import { normalizeAlertTo12Fields } from '../services/monitoring/cloudMonitoring';
 import { AUTH_POLICY } from '../config/authConfig';
 import { getStoredSessionToken } from '../utils/authSession';
+import { AdminNotificationBell, type AdminAlertJumpTarget } from './AdminNotificationBell';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
@@ -1229,17 +1230,23 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
     return map[status] || 'text-stone-300';
   };
 
+  const handleAdminBellNavigate = (target: AdminAlertJumpTarget) => {
+    if (target === 'feedback' || target === 'reports') setActiveTab('feedback');
+    else if (target === 'monitoring') setActiveTab('system_health');
+    else setActiveTab('diagnostics');
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0c0c11] overflow-hidden">
       <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 10 }}
-        transition={{ duration: 0.18 }}
-        className="relative w-full max-w-4xl h-[92vh] bg-[#0c0c11] border border-white/12 rounded-3xl shadow-[0_25px_70px_rgba(0,0,0,0.9)] flex flex-col overflow-hidden"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.16 }}
+        className="relative w-full h-[100dvh] bg-[#0c0c11] flex flex-col overflow-hidden"
       >
         {/* Top Header Bar */}
-        <div className="p-3.5 sm:p-5 border-b border-white/10 bg-gradient-to-r from-[#171520] via-[#100f16] to-[#0c0c11] flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 px-4 sm:px-6 lg:px-10 xl:px-12 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] border-b border-white/10 bg-gradient-to-r from-[#171520] via-[#100f16] to-[#0c0c11] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#ff9f00] to-[#ea580c] flex items-center justify-center shadow-lg shrink-0">
               <Shield className="w-5 h-5 text-black stroke-[2.5]" />
@@ -1319,6 +1326,18 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#ff9f00]' : ''}`} />
             </button>
+
+            {/* Authorized-Only Admin Notification Bell */}
+            <AdminNotificationBell
+              isAuthorizedAdmin={Boolean(
+                isOpen &&
+                  user?.email &&
+                  (healthCheck?.authorized === true ||
+                    (AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(user.email.toLowerCase()))
+              )}
+              adminScopeKey={user?.id || user?.email || 'dashboard_admin'}
+              onNavigate={handleAdminBellNavigate}
+            />
 
             {/* Root Close Button */}
             <button

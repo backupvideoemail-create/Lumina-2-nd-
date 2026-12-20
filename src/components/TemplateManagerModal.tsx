@@ -98,6 +98,7 @@ import { DEFAULT_CATEGORY_PROMPTS } from '../config/categoryPromptsConfig';
 import { CATEGORIES } from '../data/templatesData';
 import { getStoredSessionToken } from '../utils/authSession';
 import { AdminBroadcastForm } from './AdminBroadcastForm';
+import { AdminNotificationBell, type AdminAlertJumpTarget } from './AdminNotificationBell';
 import {
   FACE_SWAP_COMPATIBLE_COMBINATIONS,
   getRegisteredModelEntry,
@@ -4283,36 +4284,60 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   };
 
+  const handleAdminBellNavigate = (target: AdminAlertJumpTarget) => {
+    if (target === 'templates') {
+      setActiveTab('templates');
+      setSubTab('list');
+    } else if (target === 'catalog') {
+      setActiveTab('catalog');
+      if (catalogItems.length === 0) fetchProviderCatalog();
+    } else if (target === 'adapters') {
+      setActiveTab('adapters');
+      fetchAdapterAudit();
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/90 backdrop-blur-xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0d0d12] overflow-hidden">
       <motion.div
-        initial={{ opacity: 0, scale: 0.96 }}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.96 }}
-        className="relative w-full max-w-2xl bg-[#0d0d12] border border-white/15 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.16 }}
+        className="relative w-full h-[100dvh] bg-[#0d0d12] flex flex-col overflow-hidden"
       >
-        {/* Top Header */}
-        <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-stone-950/80">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#ff9f00]/20 border border-[#ff9f00]/30 flex items-center justify-center text-[#ff9f00]">
+        {/* Sticky Top Header (Safe-Area Ready) */}
+        <div className="shrink-0 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 px-4 sm:px-6 lg:px-10 xl:px-12 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] border-b border-white/10 flex items-center justify-between gap-3 bg-stone-950/90 backdrop-blur-md">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-[#ff9f00]/20 border border-[#ff9f00]/30 flex items-center justify-center text-[#ff9f00] shrink-0">
               <Sliders className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                Content Studio
-                <span className="text-[10px] font-black tracking-wider uppercase px-2 py-0.5 rounded-full bg-[#ff9f00] text-black">
-                  Mobile Admin
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2 truncate">
+                <span className="truncate">Content Studio</span>
+                <span className="text-[10px] font-black tracking-wider uppercase px-2 py-0.5 rounded-full bg-[#ff9f00] text-black shrink-0">
+                  Admin
                 </span>
               </h3>
-              <p className="text-xs text-stone-400">Manage templates, hero banners & demo video from your phone</p>
+              <p className="text-xs text-stone-400 truncate">Templates, banners और AI settings प्रबंधित करें</p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 text-stone-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isAdminVerified === true && (
+              <AdminNotificationBell
+                isAuthorizedAdmin={true}
+                adminScopeKey={user?.id || user?.email || 'studio_admin'}
+                onNavigate={handleAdminBellNavigate}
+              />
+            )}
+            <button
+              onClick={onClose}
+              aria-label="Close Content Studio"
+              className="min-h-[40px] min-w-[40px] p-2 text-stone-300 hover:text-white rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 transition-colors cursor-pointer flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Authoritative Server Verification Gate */}
@@ -4356,15 +4381,15 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         ) : (
           <>
             {/* Admin Authorization Status Banner */}
-            <div className="px-4 pt-3">
-              <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between">
-                <div className="flex items-center gap-2">
+            <div className="shrink-0 px-4 sm:px-6 lg:px-10 xl:px-12 pt-2.5">
+              <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-xs font-semibold text-emerald-300">
+                  <span className="text-xs font-semibold text-emerald-300 truncate">
                     Verified Studio Admin Access Active ({user?.email || 'Authorized Lead'})
                   </span>
                 </div>
-                <span className="text-[10px] font-mono text-emerald-400/80 bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                <span className="text-[10px] font-mono text-emerald-400/80 bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/30 shrink-0">
                   Server-Authenticated
                 </span>
               </div>
@@ -4410,7 +4435,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         )}
 
         {/* Studio Top Navigation Tabs (Mobile-Friendly Responsive Layout) */}
-        <div className="border-b border-white/10 bg-stone-900/60 p-2 px-3 sm:px-4">
+        <div className="shrink-0 border-b border-white/10 bg-stone-900/60 py-2 px-4 sm:px-6 lg:px-10 xl:px-12 mt-2">
           <div className="grid grid-cols-2 sm:flex sm:flex-row gap-1.5">
             <button
               onClick={() => {
@@ -4506,7 +4531,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 1: TEMPLATES MANAGEMENT */}
         {activeTab === 'templates' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 no-scrollbar">
             {subTab === 'list' && (
               <div className="space-y-3">
                 {/* Customer Generation Gate Banner */}
@@ -5988,6 +6013,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       </button>
                     </div>
                   </div>
+                  <p className="text-[11px] text-stone-400 leading-snug">
+                    <span className="text-stone-300 font-semibold">Execution Recipe:</span> यह तय करता है कि Template पर कौन-सा AI Operation चलेगा।{' '}
+                    <span className="text-emerald-300/90 font-semibold">AUTO (RECOMMENDED):</span> सिस्टम अपने आप उपलब्ध जानकारी के आधार पर सही Provider और Model चुनता है।
+                  </p>
 
                   {/* Operation Selector (Operation-First Auto Routing) */}
                   <div className="space-y-2">
@@ -7005,8 +7034,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         <span className="text-xs font-bold text-white block">
                           Avatar Look (Two-Photo Head Swap)
                         </span>
-                        <span className="text-[10px] text-stone-400 block">
-                          Enable to show this verified single-person template in Custom Look AI Avatar.
+                        <span className="text-[10.5px] text-stone-400 block">
+                          चालू (ON) करने पर यह Verified single-person photo template AI Avatar Look Gallery में भी दिखेगा (Main Photo से अलग WaveSpeed route)।
                         </span>
                       </div>
                       <button
@@ -7127,7 +7156,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             onChange={(e) => setTplAvatarLookSingleVerified(e.target.checked)}
                             className="h-4 w-4 accent-emerald-500"
                           />
-                          <span>Verified single clear person in this template (required before showing to customers)</span>
+                          <span>
+                            Single Person Verified — जाँचें कि फोटो में केवल एक ही स्पष्ट व्यक्ति है (customers को दिखाने से पहले आवश्यक)।
+                          </span>
                         </label>
                       </div>
                     ) : null}
@@ -7188,25 +7219,35 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   </div>
 
                   {/* Switches: Featured & Active */}
-                  <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-stone-900/70 border border-white/10">
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-white">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-stone-900/70 border border-white/10">
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-bold text-white">
                       <input
                         type="checkbox"
                         checked={tplIsFeatured}
                         onChange={(e) => setTplIsFeatured(e.target.checked)}
-                        className="rounded accent-[#ff9f00] w-4 h-4"
+                        className="rounded accent-[#ff9f00] w-4 h-4 mt-0.5 shrink-0"
                       />
-                      <span>Featured Rail</span>
+                      <span>
+                        Featured Rail
+                        <span className="block text-[10px] font-normal text-stone-400">
+                          वैकल्पिक — केवल Featured हाइलाइट सेक्शन के लिए।
+                        </span>
+                      </span>
                     </label>
 
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-white">
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-bold text-white">
                       <input
                         type="checkbox"
                         checked={tplIsActive}
                         onChange={(e) => setTplIsActive(e.target.checked)}
-                        className="rounded accent-emerald-500 w-4 h-4"
+                        className="rounded accent-emerald-500 w-4 h-4 mt-0.5 shrink-0"
                       />
-                      <span>Active Live</span>
+                      <span>
+                        Active Live
+                        <span className="block text-[10px] font-normal text-stone-400">
+                          इस Template को Customer Gallery में प्रकाशित करें।
+                        </span>
+                      </span>
                     </label>
                   </div>
                 </div>
@@ -7450,7 +7491,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 2: HERO BANNERS MANAGEMENT */}
         {activeTab === 'banners' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 no-scrollbar">
             {subTab === 'list' ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -7987,7 +8028,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB: PRICING PAGE MULTI-BANNER ROTATION POOL MANAGEMENT */}
         {activeTab === 'pricing_banner' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 no-scrollbar">
             {/* Header & Quick Stats */}
             <div className="p-4 rounded-2xl bg-stone-900/60 border border-white/10 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -8497,7 +8538,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 3: FACE SWAP STUDIO (Scenes Manager, Global Demo Video & Help Tutorial Video) */}
         {(activeTab === 'faceswap' || activeTab === 'demo') && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 no-scrollbar">
             {/* Sub-navigation pills: Scenes & Templates vs Global Demo Video vs Help Tutorial Video */}
             <div className="flex flex-wrap items-center gap-2 p-1 rounded-2xl bg-black/40 border border-white/10">
               <button
@@ -10225,7 +10266,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 4: PROVIDER CATALOG (Higgsfield API + Google Veo + Gemini) */}
         {activeTab === 'catalog' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 no-scrollbar">
             {/* Catalog Header & Refresh Button */}
             <div className="p-3.5 rounded-2xl bg-stone-900/90 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
               <div>
@@ -10377,7 +10418,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
         {/* TAB 5: ADAPTER & INFRASTRUCTURE AUDIT (Live Provider Capability Check) */}
         {activeTab === 'adapters' && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-10 xl:px-12 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 no-scrollbar">
             <div className="p-4 rounded-2xl bg-stone-900/80 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
               <div>
                 <h4 className="text-sm font-bold text-white flex items-center gap-2">

@@ -3043,6 +3043,23 @@ app.get('/api/admin/templates/recommend-operation', requireAdmin, async (req, re
       durationSeconds: requestedDuration,
       resolution: requestedResolution
     });
+    if (compatibleModels.length === 0) {
+      try {
+        emitCloudMonitoringEvent(
+          'PROVIDER_ROUTING_MISMATCH',
+          'WARNING',
+          `AUTO Recipe recommendation found zero compatible models for operation ${operation}`,
+          {
+            source: 'cloud_monitoring',
+            endpoint: '/api/admin/templates/recommend-operation',
+            errorStage: 'auto_recipe_recommendation',
+            errorCode: 'NO_COMPATIBLE_MODELS',
+            operation,
+            templateType: templateType || 'unspecified'
+          }
+        );
+      } catch {}
+    }
     const selectedModel = typeof req.query.model === 'string' && req.query.model.trim()
       ? resolveCanonicalModelId(req.query.model.trim()) || req.query.model.trim()
       : recommendation.recommendedModelId;
@@ -3534,6 +3551,24 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
 
     try {
       const saved = await prodDb.addTemplate(newTemplate);
+      if (savedAsDraft) {
+        try {
+          emitCloudMonitoringEvent(
+            'TEMPLATE_MISMATCH',
+            'WARNING',
+            `Template "${saved.title}" saved as Draft due to missing readiness fields`,
+            {
+              source: 'cloud_monitoring',
+              endpoint: '/api/admin/templates',
+              errorStage: 'template_readiness_validation',
+              errorCode: 'TEMPLATE_SAVED_AS_DRAFT',
+              templateId: saved.id,
+              templateTitle: saved.title,
+              missingFields: readiness.missingFields.slice(0, 8)
+            }
+          );
+        } catch {}
+      }
       const adminUser = ((req as any).user as UserProfile) || getAuthenticatedUser(req);
       if (adminUser?.email) {
         prodDb.logAdminActivity({
@@ -5581,6 +5616,21 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
   const requiredCredits = isAdminUser ? 0 : launchPricing.customerCredits;
   const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(launchPricing.ownerEstimatedCostUsd);
   if (spendCheck.reached) {
+    try {
+      emitCloudMonitoringEvent(
+        'GENERATION_PIPELINE_FAILURE',
+        'WARNING',
+        'WaveSpeed Head Swap paused because owner spend limit was reached',
+        {
+          source: 'generation_failure',
+          endpoint: '/api/ai-avatar/profiles/:profileId/prepare-custom-look',
+          errorStage: 'head_swap_spend_limit',
+          errorCode: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
+          provider: 'wavespeed',
+          model: HEAD_SWAP_MODEL_ID
+        }
+      );
+    } catch {}
     return res.status(503).json({
       error: 'Custom Look setup is temporarily paused. You can still save your original Avatar or upload a Ready Look.',
       code: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
@@ -5807,6 +5857,24 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
         ownerCostUsd: launchPricing.ownerEstimatedCostUsd,
         customerCredits: requiredCredits
       }).catch(() => {});
+      try {
+        emitCloudMonitoringEvent(
+          'GENERATION_PIPELINE_FAILURE',
+          'WARNING',
+          'WaveSpeed Head Swap submission outcome unknown — reconciliation required',
+          {
+            source: 'generation_failure',
+            endpoint: '/api/ai-avatar/profiles/:profileId/prepare-custom-look',
+            errorStage: 'head_swap_dispatch',
+            errorCode: 'HEAD_SWAP_SUBMISSION_UNKNOWN',
+            provider: 'wavespeed',
+            model: HEAD_SWAP_MODEL_ID,
+            templateId: template.id,
+            templateTitle: template.title,
+            generationId: hsRunId
+          }
+        );
+      } catch {}
       return res.status(202).json({
         success: true,
         submissionUnknown: true,
@@ -7611,6 +7679,23 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       }
       const spendCheck = prodDb.isHeadSwapOwnerSpendLimitReached(pendingLookLaunchPricing.ownerEstimatedCostUsd);
       if (spendCheck.reached) {
+        try {
+          emitCloudMonitoringEvent(
+            'GENERATION_PIPELINE_FAILURE',
+            'WARNING',
+            'Pending-look Head Swap paused because owner spend limit was reached',
+            {
+              source: 'generation_failure',
+              endpoint: '/api/ai-avatar/generate',
+              errorStage: 'pending_look_spend_limit',
+              errorCode: 'HEAD_SWAP_SPEND_LIMIT_REACHED',
+              provider: 'wavespeed',
+              model: HEAD_SWAP_MODEL_ID,
+              templateId: activePendingLook.templateId,
+              templateTitle: activePendingLook.title
+            }
+          );
+        } catch {}
         const limitMsg = 'Custom Look setup is paused right now. Please try again later or revert to your original photo.';
         await releasePreSubmitLockIfNeeded(503, 'HEAD_SWAP_SPEND_LIMIT_REACHED', limitMsg);
         return res.status(503).json({
@@ -16235,6 +16320,21 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       });
     }
     if (templateId && prevGenRecord.templateId !== templateId) {
+      try {
+        emitCloudMonitoringEvent(
+          'TEMPLATE_MISMATCH',
+          'WARNING',
+          `Generation template mismatch rejected for template ${templateId}`,
+          {
+            source: 'generation_failure',
+            endpoint: '/api/generate',
+            errorStage: 'validation',
+            errorCode: 'TEMPLATE_MISMATCH',
+            templateId,
+            generationId: prevGenRecord.id
+          }
+        );
+      } catch {}
       return res.status(400).json({
         error: 'Previous generation does not match the selected template.',
         code: 'TEMPLATE_MISMATCH',
