@@ -3153,7 +3153,8 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       routingMode: rawRoutingMode,
       operation: rawOperation,
       customerCustomizationOptions: rawCustomerCustomizationOptions,
-      avatarLook: rawAvatarLook
+      avatarLook: rawAvatarLook,
+      faceSwapTarget: rawFaceSwapTarget
     } = body;
 
     const routingMode: TemplateRoutingMode = rawRoutingMode === 'manual' ? 'manual' : 'auto';
@@ -3484,11 +3485,13 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
       ...(autoRec ? { recommendedModel: autoRec.recommendedModelId, recommendationReason: autoRec.reason } : {}),
       drivingVideoUrl: drivingVideoUrl || resolvedRecipe.drivingVideoUrl || undefined,
       isCouple: Boolean(body.isCouple === true || category === 'Couple'),
+      ...(rawFaceSwapTarget && typeof rawFaceSwapTarget === 'object' ? { faceSwapTarget: rawFaceSwapTarget } : {}),
       recipe: {
         ...resolvedRecipe,
         routingMode,
         ...(operation ? { operation } : {}),
-        ...(autoRec ? { recommendedModel: autoRec.recommendedModelId, recommendationReason: autoRec.reason } : {})
+        ...(autoRec ? { recommendedModel: autoRec.recommendedModelId, recommendationReason: autoRec.reason } : {}),
+        ...(rawFaceSwapTarget && typeof rawFaceSwapTarget === 'object' ? { faceSwapTarget: rawFaceSwapTarget } : {})
       },
       badge: badge || undefined,
       sortOrder: 0,
@@ -3633,7 +3636,87 @@ app.post('/api/admin/templates', requireAdmin, async (req, res) => {
   }
 });
 
-// Admin Bulk Import Photo Templates into Category
+// Helper: Determine if a photo template is eligible for WaveSpeed Main Photo Face Swap routing.
+// Leaves non-swap / SmartCanvas / ambiguous legacy workflows (e.g., neural-portrait-studio, academia-v1, film-grain-engine) untouched.
+function isEligibleMainPhotoFaceSwapTemplate(tpl: Partial<Template> | null | undefined): boolean {
+  if (!tpl || tpl.type !== 'photo') return false;
+  if (tpl.engine === 'SMART_TEMPLATE') return false;
+  const opUpper = String(tpl.operation || tpl.recipe?.operation || '').trim().toUpperCase();
+  const wfUpper = String(tpl.workflow || tpl.recipe?.workflow || '').trim().toUpperCase();
+  const modelClean = String(tpl.model || tpl.recipe?.model || '').trim().toLowerCase();
+  const providerClean = String(tpl.provider || tpl.recipe?.provider || '').trim().toLowerCase();
+
+  // Explicitly configured WaveSpeed Image Face Swap
+  if (opUpper === 'PHOTO_FACE_SWAP' || wfUpper === 'PHOTO_FACE_SWAP' || modelClean === 'wavespeed-ai/image-face-swap' || providerClean === 'wavespeed') {
+    return true;
+  }
+
+  // Leave explicit generative photo editing, Smart/filter engines, and legacy ambiguous workflows untouched
+  if (opUpper === 'PHOTO_EDIT' || wfUpper === 'PHOTO_EDIT') return false;
+  if (modelClean === 'academia-v1' || modelClean === 'film-grain-engine') return false;
+  if (wfUpper === 'NEURAL-PORTRAIT-STUDIO' || wfUpper === 'DARK-ACADEMIA-MOOD' || wfUpper === 'RETRO-POLAROID-WARM') return false;
+
+  // Eligible existing Gemini Main Photo Face Swap templates (PHOTO_GENERATION with explicit gemini provider)
+  return providerClean === 'gemini' && (opUpper === 'PHOTO_GENERATION' || wfUpper === 'PHOTO_GENERATION');
+}
+
+// Admin Read-Only Quote Preview for WaveSpeed Main Photo Face Swap (Single & Couple Two-Pass)
+app.post('/api/admin/templates/:id/face-swap-quote', requireAdmin, async (req, res) => {
+  try {
+    const template = prodDb.getAllTemplatesAdmin().find((t) => t.id === req.params.id);
+    if (!template) return res.status(404).json({ error: 'Template not found' });
+    if (template.type !== 'photo') {
+      return res.status(400).json({ error: 'Face Swap quote is only available for photo templates.' });
+    }
+    const baseUrl = String(
+      req.body?.templateImageUrl || template.referenceImageUrl || template.sampleAfter || template.sampleResult || template.cover || ''
+    ).trim();
+    const faceA = String(req.body?.personAFaceUrl || req.body?.faceImageUrl || '').trim();
+    const faceB = String(req.body?.personBFaceUrl || '').trim();
+    const targetConfig = req.body?.faceSwapTarget || template.faceSwapTarget || template.recipe?.faceSwapTarget;
+
+    // Return published floor estimate when live HTTPS media URLs are not supplied yet
+    if (!baseUrl.startsWith('https://') || !faceA.startsWith('https://')) {
+      const isCoupleTpl = Boolean(template.isCouple || template.category === 'Couple');
+      const publishedUsd = isCoupleTpl ? 0.02 : 0.01;
+      return res.json({
+        ok: true,
+        mode: 'published_floor_estimate',
+        model: 'wavespeed-ai/image-face-swap',
+        isCouple: isCoupleTpl,
+        estimatedProviderUsd: publishedUsd,
+        runs: isCoupleTpl ? 2 : 1,
+        note: 'Published starting floor ($0.01/run single, ~$0.02 two-pass Couple). Supply HTTPS base & face URLs for live /api/v3/model/price quote.'
+      });
+    }
+
+    const { aiRouter } = await import('./src/services/ai/aiRouter.ts');
+    if (template.isCouple || template.category === 'Couple') {
+      if (!faceB.startsWith('https://')) {
+        return res.status(400).json({ error: 'Couple two-pass quote requires both personAFaceUrl and personBFaceUrl (HTTPS).' });
+      }
+      const coupleQuote = await aiRouter.quoteCoupleMainPhotoFaceSwap({
+        templateImageUrl: baseUrl,
+        personAFaceUrl: faceA,
+        personBFaceUrl: faceB,
+        targetMapping: targetConfig?.couple
+      });
+      return res.status(coupleQuote.ok ? 200 : 400).json(coupleQuote);
+    }
+
+    const singleQuote = await aiRouter.quoteMainPhotoFaceSwap({
+      templateImageUrl: baseUrl,
+      faceImageUrl: faceA,
+      targetIndex: targetConfig?.single?.targetIndex,
+      targetGender: targetConfig?.single?.targetGender
+    });
+    return res.status(singleQuote.ok ? 200 : 400).json(singleQuote);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Face swap quote failed' });
+  }
+});
+
+// Admin Bulk Import Photo Templates into Category (PHOTO-ONLY · WaveSpeed PHOTO_FACE_SWAP · Safe Defaults)
 app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
   try {
     const {
@@ -3641,9 +3724,12 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
       prompt: inputCategoryPrompt,
       aspectRatio = '9:16',
       tags = ['Devotional', 'Bhakti'],
-      providerCostUsd = 0.08,
-      isFeatured = true,
-      isActive = true,
+      providerCostUsd = 0.01,
+      isFeatured = false,
+      isActive = false,
+      showInAvatarGallery = false,
+      avatarLookCategory = 'Business / Professional',
+      avatarLookPose = 'standing',
       templates = []
     } = req.body;
 
@@ -3656,7 +3742,7 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Category is required' });
     }
 
-    // Centrally update or retrieve the category-level prompt
+    // Preserve shared Category Front Message centrally (optional — WaveSpeed Face Swap never sends prompt!)
     let categoryPrompt = inputCategoryPrompt && String(inputCategoryPrompt).trim()
       ? String(inputCategoryPrompt).trim()
       : prodDb.getCategoryPrompt(cleanCategory);
@@ -3664,18 +3750,47 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
       prodDb.setCategoryPrompt(cleanCategory, categoryPrompt);
     }
 
-    const calculatedCredits = calculateCreditsFromUsd(Number(providerCostUsd) || 0.08);
+    const effectiveCostUsd = Number(providerCostUsd) > 0 ? Number(providerCostUsd) : 0.01;
+    const calculatedCredits = calculateCreditsFromUsd(effectiveCostUsd);
     const savedTemplates: Template[] = [];
     const errors: Array<{ index: number; title: string; error: string }> = [];
+    const existingAll = prodDb.getAllTemplatesAdmin();
 
     for (let i = 0; i < templates.length; i++) {
       const item = templates[i];
       try {
         const itemTitle = (item.title || `${cleanCategory} Style ${i + 1}`).trim();
+
+        // Enforce PHOTO-ONLY in Bulk Upload (reject video uploads)
+        const declaredItemType = String(item.type || 'photo').trim().toLowerCase();
+        const rawMedia = item.mediaBase64 || item.coverBase64 || item.referenceImageBase64;
+        if (
+          declaredItemType === 'video' ||
+          (typeof rawMedia === 'string' && /^data:video\//i.test(rawMedia)) ||
+          (typeof item.referenceImageUrl === 'string' && /\.(mp4|mov|webm|m4v)(\?|$)/i.test(item.referenceImageUrl))
+        ) {
+          errors.push({ index: i, title: itemTitle, error: 'Bulk upload is Photo-only. Video files are not accepted.' });
+          continue;
+        }
+
+        // Per-item idempotency check to prevent duplicate Template Records on retry
+        const itemIdemKey =
+          typeof item.idempotencyKey === 'string' && item.idempotencyKey.trim()
+            ? item.idempotencyKey.trim()
+            : undefined;
+        if (itemIdemKey) {
+          const existingMatch = existingAll.find(
+            (t) => (t as any).bulkIdempotencyKey === itemIdemKey || (t.recipe as any)?.settings?.bulkIdempotencyKey === itemIdemKey
+          );
+          if (existingMatch) {
+            savedTemplates.push(existingMatch);
+            continue;
+          }
+        }
+
         let refUrl = item.referenceImageUrl || item.coverUrl || item.mediaUrl || '';
 
         // If mediaBase64 / coverBase64 passed, persist to media storage
-        const rawMedia = item.mediaBase64 || item.coverBase64 || item.referenceImageBase64;
         if (rawMedia && typeof rawMedia === 'string') {
           if (rawMedia.startsWith('http://') || rawMedia.startsWith('https://') || rawMedia.startsWith('/api/media/')) {
             refUrl = rawMedia;
@@ -3696,18 +3811,38 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
           continue;
         }
 
+        // Preserve each image's own aspect ratio when supplied
+        const allowedRatios = new Set(['9:16', '4:5', '1:1', '16:9']);
+        const itemAspectRatio = (
+          typeof item.aspectRatio === 'string' && allowedRatios.has(item.aspectRatio)
+            ? item.aspectRatio
+            : allowedRatios.has(aspectRatio)
+            ? aspectRatio
+            : '9:16'
+        ) as AspectRatio;
+
         const tplRecipe: TemplateExecutionRecipe = {
           version: '1.0',
           inputType: 'IMAGE_ONLY',
-          provider: 'gemini',
-          model: 'gemini-3.1-flash-image',
+          provider: 'wavespeed',
+          adapter: 'waveSpeedAvatarAdapter',
+          model: 'wavespeed-ai/image-face-swap',
           engine: 'AI_GENERATION',
-          prompt: categoryPrompt,
-          workflow: 'gemini-photo-style',
-          aspectRatio: (aspectRatio as AspectRatio) || '9:16',
+          prompt: categoryPrompt || '',
+          workflow: 'PHOTO_FACE_SWAP',
+          operation: 'PHOTO_FACE_SWAP',
+          routingMode: 'auto',
+          aspectRatio: itemAspectRatio,
           referenceAssets: [refUrl],
-          referenceImageUrl: refUrl
+          referenceImageUrl: refUrl,
+          sampleAfter: refUrl,
+          sampleResult: refUrl,
+          ...(itemIdemKey ? { settings: { bulkIdempotencyKey: itemIdemKey } } : {})
         };
+
+        const wantActive = isActive === true;
+        const wantFeatured = isFeatured === true;
+        const wantAvatarCandidate = showInAvatarGallery === true;
 
         const newTemplate: Template = {
           id: `tpl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}_${i}`,
@@ -3716,11 +3851,13 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
           inputType: 'IMAGE_ONLY',
           category: cleanCategory as TemplateCategory,
           cover: refUrl,
+          coverImage: refUrl,
           preview: refUrl,
           referenceImageUrl: refUrl,
-          sampleResult: item.sampleResult || undefined,
-          description: item.description || `${cleanCategory} AI Photo Style Template`,
-          aspectRatio: (aspectRatio as AspectRatio) || '9:16',
+          sampleAfter: refUrl,
+          sampleResult: item.sampleResult || refUrl,
+          description: item.description || `${cleanCategory} AI Photo Face Swap Template`,
+          aspectRatio: itemAspectRatio,
           requiredInputs: [
             {
               id: 'user_photo',
@@ -3730,28 +3867,44 @@ app.post('/api/admin/templates/bulk', requireAdmin, async (req, res) => {
             }
           ],
           creditCost: calculatedCredits,
-          providerCostUsd: Number(providerCostUsd) || 0.08,
+          providerCostUsd: effectiveCostUsd,
           engine: 'AI_GENERATION',
-          model: 'gemini-3.1-flash-image',
-          workflow: 'gemini-photo-style',
+          provider: 'wavespeed',
+          adapter: 'waveSpeedAvatarAdapter',
+          model: 'wavespeed-ai/image-face-swap',
+          workflow: 'PHOTO_FACE_SWAP',
+          operation: 'PHOTO_FACE_SWAP',
+          routingMode: 'auto',
+          isFaceSwap: false,
+          isCouple: false,
+          avatarLook: {
+            enabled: wantAvatarCandidate,
+            category: avatarLookCategory,
+            pose: avatarLookPose === 'sitting' ? 'sitting' : 'standing',
+            // MANDATORY: never auto-verify singlePersonVerified from batch toggle!
+            singlePersonVerified: false
+          },
           recipe: tplRecipe,
           badge: item.badge || undefined,
           sortOrder: i,
-          isFeatured: Boolean(isFeatured),
-          isActive: isActive !== false,
+          isFeatured: wantFeatured,
+          isActive: wantActive,
           tags: Array.isArray(tags) ? tags : [cleanCategory, 'Photo Template'],
           likesCount: 0,
-          resolutionLabel: '4K Ultra HD',
-          readinessStatus: isActive !== false ? 'TEST_REQUIRED' : 'PAUSED',
+          resolutionLabel: '1080p',
+          readinessStatus: wantActive ? 'TEST_REQUIRED' : 'PAUSED',
           requiresVerificationBeforeCustomerUse: false,
           lastTestResult: 'UNTESTED',
-          readinessReason:
-            isActive !== false
-              ? 'Published active template — live for customers; optional 1-click Admin test available.'
-              : 'Paused by Admin.'
+          readinessReason: wantActive
+            ? 'Published active template via Admin Bulk Upload — WaveSpeed Image Face Swap.'
+            : 'Saved paused (Active Live = OFF). Review, test, and toggle Active Live from Admin Gallery.'
         };
+        if (itemIdemKey) {
+          (newTemplate as any).bulkIdempotencyKey = itemIdemKey;
+        }
 
         const saved = await prodDb.addTemplate(newTemplate);
+        existingAll.push(saved);
         savedTemplates.push(saved);
       } catch (err: any) {
         errors.push({ index: i, title: item.title || `Item ${i}`, error: err.message });
@@ -3893,7 +4046,7 @@ app.put('/api/admin/templates/:id', requireAdmin, async (req, res) => {
       'readinessStatus', 'lastTestResult', 'lastVerifiedAt', 'lastTestError',
       'verifiedConfigFingerprint', 'lastTestInputMode', 'visualAcceptanceStatus',
       'visualAcceptanceAt', 'visualAcceptanceBy', 'visualAcceptanceNote',
-      'customerCustomizationOptions', 'avatarLook'
+      'customerCustomizationOptions', 'avatarLook', 'faceSwapTarget'
     ]);
     const updates: Record<string, any> = {};
     for (const [k, v] of Object.entries(rawBody)) {
@@ -11929,7 +12082,11 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
         resolution: (template.resolutionLabel as any) || (template.type === 'video' ? '720p' : '1080p'),
         durationSeconds: template.durationSeconds,
         isCouple: isCoupleTemplate,
-        wardrobeSource: template.defaultWardrobeSource as any
+        wardrobeSource: template.defaultWardrobeSource as any,
+        ...(isEligibleMainPhotoFaceSwapTemplate(template) ? { entryContext: 'main_photo_gallery' as const } : {}),
+        ...(template.faceSwapTarget || template.recipe?.faceSwapTarget
+          ? { faceSwapTarget: template.faceSwapTarget || template.recipe?.faceSwapTarget }
+          : {})
       });
       resultMediaUrl = genResult.resultUrl;
     }
@@ -12077,32 +12234,40 @@ app.post('/api/admin/templates/:id/verify-test', requireAdmin, async (req, res) 
     });
   } catch (err: any) {
     const cleanErr = sanitizeMonitoringString(String(err?.message || 'Verification test failed')).slice(0, 260);
+    const isUncertain =
+      err?.code === 'SUBMISSION_UNKNOWN' ||
+      err?.requiresReconciliation === true ||
+      cleanErr.includes('SUBMISSION_UNKNOWN');
     prodDb.updateAdminTestRun(genId, {
       status: 'failed',
-      actualProviderCostUsd: 0,
-      error: cleanErr
+      actualProviderCostUsd: isUncertain ? undefined : 0,
+      error: isUncertain ? `[SUBMISSION_UNKNOWN - RECONCILE FIRST] ${cleanErr}` : cleanErr
     });
     const updatedTemplate = await prodDb.updateTemplate(id, {
-      readinessStatus: 'FAILED',
+      readinessStatus: isUncertain ? 'TEST_REQUIRED' : 'FAILED',
       lastVerifiedAt: testStartedAt,
-      lastTestResult: 'FAILED',
+      lastTestResult: isUncertain ? 'FAILED' : 'FAILED',
       lastTestError: cleanErr,
       verifiedConfigFingerprint: '',
-      readinessReason: cleanErr
+      readinessReason: isUncertain
+        ? `Uncertain provider outcome (do not auto-retry; reconcile prediction first): ${cleanErr}`
+        : cleanErr
     });
     if (adminUser?.email) {
       prodDb.logAdminActivity({
         actorEmail: adminUser.email,
         action: 'TEMPLATE_UPDATED',
         targetId: id,
-        details: `Admin verification test FAILED for "${template.title}": ${cleanErr}`
+        details: `Admin verification test ${isUncertain ? 'SUBMISSION_UNKNOWN' : 'FAILED'} for "${template.title}": ${cleanErr}`
       }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
     }
-    return res.status(422).json({
+    return res.status(isUncertain ? 202 : 422).json({
       success: false,
-      status: 'FAILED',
-      readinessStatus: 'FAILED',
-      verification: { passed: false, error: cleanErr },
+      status: isUncertain ? 'SUBMISSION_UNKNOWN' : 'FAILED',
+      requiresReconciliation: isUncertain,
+      doNotAutoRetry: isUncertain,
+      readinessStatus: isUncertain ? 'TEST_REQUIRED' : 'FAILED',
+      verification: { passed: false, error: cleanErr, requiresReconciliation: isUncertain },
       error: cleanErr,
       template: updatedTemplate
     });
@@ -12251,18 +12416,29 @@ app.post('/api/admin/reconcile-generations', requireAdmin, async (req, res) => {
 
 app.delete('/api/admin/templates/:id', requireAdmin, async (req, res) => {
   try {
-    const success = await prodDb.deleteTemplate(req.params.id);
+    const targetId = req.params.id;
+    const wasQuarantined = prodDb.getQuarantinedTemplates().some((entry) => entry?.template?.id === targetId);
+    const success = await prodDb.deleteTemplate(targetId);
     if (success) {
       const adminUser = ((req as any).user as UserProfile) || getAuthenticatedUser(req);
       if (adminUser?.email) {
         prodDb.logAdminActivity({
           actorEmail: adminUser.email,
           action: 'TEMPLATE_DELETED',
-          targetId: req.params.id,
-          details: `Template ID "${req.params.id}" deleted.`
+          targetId,
+          details: wasQuarantined
+            ? `Quarantined template ID "${targetId}" deleted permanently (tombstoned; R2 media preserved).`
+            : `Template ID "${targetId}" deleted.`
         }).catch((err: any) => console.warn('[AdminActivity Log Note]:', err?.message || err));
       }
-      return res.json({ success: true, message: 'Template removed successfully' });
+      return res.json({
+        success: true,
+        message: wasQuarantined
+          ? 'Quarantined template removed permanently'
+          : 'Template removed successfully',
+        wasQuarantined,
+        quarantinedCount: prodDb.getQuarantinedTemplatesCount()
+      });
     }
     res.status(404).json({ error: 'Template not found' });
   } catch (err: any) {
@@ -17726,7 +17902,11 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       isCouple: isCoupleValid,
       wardrobeSource: (wardrobeSource || template.defaultWardrobeSource) as any,
       isIterativeEdit: isIterativeEditRequested,
-      previousGenerationId: prevGenRecord?.id
+      previousGenerationId: prevGenRecord?.id,
+      ...(isEligibleMainPhotoFaceSwapTemplate(template) ? { entryContext: 'main_photo_gallery' as const } : {}),
+      ...(template.faceSwapTarget || template.recipe?.faceSwapTarget
+        ? { faceSwapTarget: template.faceSwapTarget || template.recipe?.faceSwapTarget }
+        : {})
     });
 
     // Terminal State & Race Condition Guard: If generation already marked failed, do NOT overwrite to completed
@@ -17854,10 +18034,22 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   } catch (err: any) {
     console.error('[Generation Pipeline Failed]:', err.message);
     const errMsg = String(err?.message || 'Unknown error');
+    const isWaveSpeedUncertain =
+      err?.code === 'SUBMISSION_UNKNOWN' ||
+      err?.requiresReconciliation === true ||
+      errMsg.includes('SUBMISSION_UNKNOWN');
     const derivedCode = errMsg.includes('GEMINI_API_KEY')
       ? 'MISSING_GEMINI_API_KEY'
       : errMsg.includes('HIGGSFIELD_API_KEY')
       ? 'MISSING_HIGGSFIELD_API_KEY'
+      : errMsg.includes('WAVESPEED_API_KEY')
+      ? 'MISSING_WAVESPEED_API_KEY'
+      : isWaveSpeedUncertain
+      ? 'SUBMISSION_UNKNOWN'
+      : err?.code === 'PARTIAL_COUPLE_FAILURE' || errMsg.includes('PARTIAL_COUPLE_FAILURE')
+      ? 'PARTIAL_COUPLE_FAILURE'
+      : err?.code === 'INVALID_FACE_TARGET_MAPPING' || errMsg.includes('INVALID_FACE_TARGET_MAPPING')
+      ? 'INVALID_FACE_TARGET_MAPPING'
       : errMsg.includes('PROVIDER_ROUTING_MISMATCH')
       ? 'PROVIDER_ROUTING_MISMATCH'
       : errMsg.includes('MODEL_EVALUATION_ONLY')
@@ -17910,17 +18102,23 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       );
     } catch {}
 
-    if ((templateConfiguredProvider === 'higgsfield' || templateConfiguredAdapter === 'faceSwapAdapter') && faceSwapAdapter.isUncertainSubmissionError(err)) {
+    if (
+      isWaveSpeedUncertain ||
+      ((templateConfiguredProvider === 'higgsfield' || templateConfiguredAdapter === 'faceSwapAdapter') &&
+        faceSwapAdapter.isUncertainSubmissionError(err))
+    ) {
       const unknownGen =
         (await prodDb.updateGenerationAsync(genId, {
           status: 'submission_unknown',
           submissionState: 'SUBMISSION_UNKNOWN',
           providerStatus: 'submission_unknown',
-          error: `Uncertain provider timeout/network state: ${errMsg}`
+          error: `Uncertain provider timeout/network state (do not auto-retry; reconcile first): ${errMsg}`
         }).catch(() => null)) || generation;
       return res.json({
         generation: unknownGen,
         submissionState: 'SUBMISSION_UNKNOWN',
+        requiresReconciliation: true,
+        doNotAutoRetry: true,
         remainingCredits: (await prodDb.getWalletAuthoritative(user.id)).balance
       });
     }

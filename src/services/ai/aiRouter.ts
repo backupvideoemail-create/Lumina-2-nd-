@@ -8,6 +8,7 @@
 
 import type {
   ImageGenerationParams,
+  ImageFaceSwapParams,
   VideoGenerationParams,
   FaceSwapParams,
   TemplateProcessParams,
@@ -57,6 +58,13 @@ import {
   type WaveSpeedUploadResult
 } from './waveSpeedMediaUpload.ts';
 import type { WaveSpeedDeps } from './waveSpeedCommon.ts';
+import {
+  IMAGE_FACE_SWAP_MODEL_ID,
+  executeImageFaceSwap,
+  quoteImageFaceSwap,
+  quoteCoupleImageFaceSwapTwoPass,
+  type FaceSwapExecutionDeps
+} from './waveSpeedImageFaceSwap.ts';
 
 let cachedTtsAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
 
@@ -152,7 +160,10 @@ export function evaluateBestCompatibleModel(
     // 1. Modality & Workflow Compatibility derived from central registry supportedWorkflows
     let isCompatible = false;
     if (modality === 'image') {
-      isCompatible = entry.templateTypes.includes('photo') && (workflowNames.has('PHOTO_GENERATION') || workflowNames.has('PHOTO_EDIT'));
+      const wantsFaceSwap = Boolean(preferredWorkflow && preferredWorkflow.toUpperCase() === 'PHOTO_FACE_SWAP');
+      isCompatible = wantsFaceSwap
+        ? entry.templateTypes.includes('photo') && workflowNames.has('PHOTO_FACE_SWAP')
+        : entry.templateTypes.includes('photo') && (workflowNames.has('PHOTO_GENERATION') || workflowNames.has('PHOTO_EDIT'));
     } else if (modality === 'face_swap') {
       isCompatible = Boolean(entry.isFaceSwapCapable) && (workflowNames.has('MOTION_TRANSFER') || workflowNames.has('OBJECT_SWAP') || workflowNames.has('VIDEO_FACE_REPLACEMENT'));
     } else if (modality === 'video') {
@@ -288,7 +299,7 @@ export function selectBestCompatibleModel(
 }
 
 export class AIRouter {
-  // 1. Unified Image Generation (Strict Gemini Photo Adapter)
+  // 1. Unified Image Generation (Strict Gemini Photo Adapter — preserved for generative workflows)
   async generateImage(params: ImageGenerationParams): Promise<ProviderResult> {
     if (params.provider && params.provider.trim().toLowerCase() !== 'gemini') {
       throw new Error(`PROVIDER_ROUTING_MISMATCH: Image generation requires provider 'gemini', received '${params.provider}'.`);
@@ -297,6 +308,46 @@ export class AIRouter {
       throw new Error(`PROVIDER_ROUTING_MISMATCH: Image generation requires adapter 'geminiAdapter', received '${params.adapter}'.`);
     }
     return await geminiAdapter.generateImage(params);
+  }
+
+  // 1b. Dedicated Main Photo Face Swap (WaveSpeed wavespeed-ai/image-face-swap — NO Gemini fallback)
+  async generateImageFaceSwap(
+    params: ImageFaceSwapParams,
+    deps?: FaceSwapExecutionDeps
+  ): Promise<ProviderResult> {
+    if (params.provider && params.provider.trim().toLowerCase() !== 'wavespeed') {
+      throw new Error(
+        `PROVIDER_ROUTING_MISMATCH: PHOTO_FACE_SWAP requires provider 'wavespeed', received '${params.provider}'. Gemini fallback is strictly disabled.`
+      );
+    }
+    if (params.model && params.model.trim() !== IMAGE_FACE_SWAP_MODEL_ID) {
+      throw new Error(
+        `PROVIDER_ROUTING_MISMATCH: PHOTO_FACE_SWAP requires model '${IMAGE_FACE_SWAP_MODEL_ID}', received '${params.model}'.`
+      );
+    }
+    return await executeImageFaceSwap(
+      {
+        ...params,
+        provider: 'wavespeed',
+        adapter: 'waveSpeedAvatarAdapter',
+        model: IMAGE_FACE_SWAP_MODEL_ID
+      },
+      deps
+    );
+  }
+
+  async quoteMainPhotoFaceSwap(
+    input: { templateImageUrl: string; faceImageUrl: string; targetIndex?: number; targetGender?: 'all' | 'male' | 'female' },
+    deps?: WaveSpeedDeps
+  ) {
+    return await quoteImageFaceSwap(input, deps);
+  }
+
+  async quoteCoupleMainPhotoFaceSwap(
+    input: Parameters<typeof quoteCoupleImageFaceSwapTwoPass>[0],
+    deps?: WaveSpeedDeps
+  ) {
+    return await quoteCoupleImageFaceSwapTwoPass(input, deps);
   }
 
   // 2. Unified Video Generation (Strict Gemini Omni Video Adapter)
@@ -357,6 +408,13 @@ export class AIRouter {
 
   // 4. Unified Template Processing (Strict Provider + Adapter + Model Routing — Zero Silent Omni Fallback)
   async processTemplate(params: TemplateProcessParams): Promise<ProviderResult> {
+    // 0. Dual-Context Shared Template Guard: Avatar Look Gallery MUST execute via dedicated Head Swap route
+    if (params.entryContext === 'avatar_look_gallery') {
+      throw new Error(
+        'PROVIDER_ROUTING_MISMATCH: Avatar Look Gallery entry context must execute through the dedicated wavespeed-ai/image-head-swap endpoint, not processTemplate().'
+      );
+    }
+
     const recipe = params.recipe;
     const isInputImage = params.detectedInputType === 'image' || (!params.detectedInputType && !params.inputMediaUrl.endsWith('.mp4'));
     const isInputVideo = params.detectedInputType === 'video' || (!params.detectedInputType && params.inputMediaUrl.endsWith('.mp4'));
@@ -371,11 +429,24 @@ export class AIRouter {
       }
     }
 
-    const explicitProvider = (activeWorkflowConfig?.provider || params.provider || '').toString().trim().toLowerCase();
-    const explicitAdapter = (activeWorkflowConfig?.adapter || params.adapter || '').toString().trim();
-    const workflowName = (activeWorkflowConfig?.workflow || params.workflow || '').toString().trim();
+    // Determine whether this call is explicitly a Main Photo Face Swap operation
+    const rawWorkflowCandidate = (activeWorkflowConfig?.workflow || params.workflow || '').toString().trim();
+    const isExplicitPhotoFaceSwap =
+      params.templateType === 'photo' &&
+      (rawWorkflowCandidate.toUpperCase() === 'PHOTO_FACE_SWAP' ||
+        params.entryContext === 'main_photo_gallery');
+
+    const explicitProvider = isExplicitPhotoFaceSwap
+      ? 'wavespeed'
+      : (activeWorkflowConfig?.provider || params.provider || '').toString().trim().toLowerCase();
+    const explicitAdapter = isExplicitPhotoFaceSwap
+      ? 'waveSpeedAvatarAdapter'
+      : (activeWorkflowConfig?.adapter || params.adapter || '').toString().trim();
+    const workflowName = isExplicitPhotoFaceSwap ? 'PHOTO_FACE_SWAP' : rawWorkflowCandidate;
     const drivingVideoUrl = activeWorkflowConfig?.drivingVideoUrl || params.drivingVideoUrl || recipe?.drivingVideoUrl;
-    const rawModel = (activeWorkflowConfig?.model || params.model || '').toString().trim();
+    const rawModel = isExplicitPhotoFaceSwap
+      ? IMAGE_FACE_SWAP_MODEL_ID
+      : (activeWorkflowConfig?.model || params.model || '').toString().trim();
 
     const resolvedCap = resolveTemplateCapability({
       type: params.templateType,
@@ -387,11 +458,15 @@ export class AIRouter {
       recipe: activeWorkflowConfig
     });
 
-    const isSmartTemplateRoute = resolvedCap.isSmartCanvas;
-    const rawProvider = resolvedCap.provider;
-    const resolvedAdapter = explicitAdapter || resolvedCap.adapter;
+    const isSmartTemplateRoute = !isExplicitPhotoFaceSwap && resolvedCap.isSmartCanvas;
+    const rawProvider = isExplicitPhotoFaceSwap ? 'wavespeed' : resolvedCap.provider;
+    const resolvedAdapter = isExplicitPhotoFaceSwap
+      ? 'waveSpeedAvatarAdapter'
+      : explicitAdapter || resolvedCap.adapter;
 
-    let selectedModel: string | undefined = rawModel
+    let selectedModel: string | undefined = isExplicitPhotoFaceSwap
+      ? IMAGE_FACE_SWAP_MODEL_ID
+      : rawModel
       ? rawModel === 'auto'
         ? 'auto'
         : resolvedCap.canonicalModel || resolveCanonicalModelId(rawModel) || rawModel
@@ -528,6 +603,7 @@ export class AIRouter {
       'IMAGE_TO_VIDEO',
       'VIDEO_FACE_REPLACEMENT',
       'OBJECT_SWAP',
+      'PHOTO_FACE_SWAP',
       'PHOTO_GENERATION',
       'PHOTO_EDIT'
     ].includes(normalizedWorkflowUpperPre)
@@ -563,6 +639,7 @@ export class AIRouter {
       'IMAGE_TO_VIDEO',
       'VIDEO_FACE_REPLACEMENT',
       'OBJECT_SWAP',
+      'PHOTO_FACE_SWAP',
       'PHOTO_GENERATION',
       'PHOTO_EDIT'
     ].includes(normalizedWorkflowUpper)
@@ -784,11 +861,6 @@ export class AIRouter {
       recipe?.sampleBefore;
 
     if (params.templateType === 'photo') {
-      if (rawProvider !== 'gemini') {
-        throw new Error(
-          `PROVIDER_ROUTING_MISMATCH: Photo template '${params.templateTitle}' cannot execute under provider '${rawProvider}'.`
-        );
-      }
       const referenceImageUrl =
         params.referenceImageUrl ||
         params.sampleResultUrl ||
@@ -798,6 +870,36 @@ export class AIRouter {
         recipe?.referenceImageUrl ||
         recipe?.sampleResult ||
         recipe?.referenceAssets?.[0];
+
+      // Dedicated WaveSpeed Main Photo Face Swap branch (NO prompt sent, NO silent Gemini fallback)
+      if (isExplicitPhotoFaceSwap || rawProvider === 'wavespeed' || selectedModel === IMAGE_FACE_SWAP_MODEL_ID) {
+        if (!referenceImageUrl) {
+          throw new Error(
+            `MISSING_BASE_TEMPLATE: Photo Face Swap template '${params.templateTitle}' has no authoritative base template image.`
+          );
+        }
+        return await this.generateImageFaceSwap({
+          templateImageUrl: referenceImageUrl,
+          userImageUrl: customerMediaUrls[0] || params.inputMediaUrl,
+          userImageUrls: customerMediaUrls,
+          inputMedia: orderedInputMedia,
+          sampleBeforeUrl,
+          sampleFaceThumbnailUrl: params.sampleFaceThumbnailUrl,
+          isCouple,
+          provider: 'wavespeed',
+          adapter: 'waveSpeedAvatarAdapter',
+          model: IMAGE_FACE_SWAP_MODEL_ID,
+          faceSwapTarget: params.faceSwapTarget || recipe?.faceSwapTarget,
+          ownerUserId: params.ownerUserId,
+          aspectRatio: activeWorkflowConfig?.aspectRatio || params.aspectRatio || '9:16'
+        });
+      }
+
+      if (rawProvider !== 'gemini') {
+        throw new Error(
+          `PROVIDER_ROUTING_MISMATCH: Photo template '${params.templateTitle}' cannot execute under provider '${rawProvider}'.`
+        );
+      }
 
       return await this.generateImage({
         prompt: combinedPrompt,

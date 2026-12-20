@@ -44,10 +44,13 @@ export const INFINITETALK_FAST_MODEL_ID = 'wavespeed-ai/infinitetalk-fast';
 export const OMNIVOICE_VOICE_CLONE_MODEL_ID = 'wavespeed-ai/omnivoice/voice-clone';
 export const HEAD_SWAP_MODEL_ID = 'wavespeed-ai/image-head-swap';
 export const HEAD_SWAP_PUBLISHED_USD_PER_RUN = 0.025;
+export const IMAGE_FACE_SWAP_MODEL_ID = 'wavespeed-ai/image-face-swap';
+export const IMAGE_FACE_SWAP_PUBLISHED_USD_PER_RUN = 0.01;
 export type WaveSpeedAvatarModelId =
   | typeof INFINITETALK_FAST_MODEL_ID
   | typeof OMNIVOICE_VOICE_CLONE_MODEL_ID
   | typeof HEAD_SWAP_MODEL_ID;
+export type WaveSpeedModelId = WaveSpeedAvatarModelId | typeof IMAGE_FACE_SWAP_MODEL_ID;
 
 /**
  * Official pricing route per https://wavespeed.ai/docs/pricing-api and /docs/how-pricing-works:
@@ -73,7 +76,7 @@ const DEFAULT_SUBMIT_TIMEOUT_MS = 60_000;
 const DEFAULT_STATUS_TIMEOUT_MS = 30_000;
 const PREDICTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
-export function modelEndpoint(model: WaveSpeedAvatarModelId): string {
+export function modelEndpoint(model: WaveSpeedModelId): string {
   return `${WAVESPEED_API_BASE_URL}/api/v3/${model}`;
 }
 
@@ -251,7 +254,7 @@ export type SubmitRejectCode =
 export type WaveSpeedSubmitResult =
   | {
       status: 'SUBMITTED';
-      model: WaveSpeedAvatarModelId;
+      model: WaveSpeedModelId;
       predictionId: string;
       providerStatus: string;
       resultUrl: string;
@@ -261,7 +264,7 @@ export type WaveSpeedSubmitResult =
   | {
       /** Provider may or may not have created (and billed) a task. DO NOT resubmit. Reconcile first. */
       status: 'SUBMISSION_UNKNOWN';
-      model: WaveSpeedAvatarModelId;
+      model: WaveSpeedModelId;
       reason: SubmissionUnknownReason;
       httpStatus?: number;
       requiresReconciliation: true;
@@ -271,7 +274,7 @@ export type WaveSpeedSubmitResult =
   | {
       /** The provider definitively did not accept the request (no task created). */
       status: 'REJECTED';
-      model: WaveSpeedAvatarModelId;
+      model: WaveSpeedModelId;
       code: SubmitRejectCode;
       httpStatus?: number;
       field?: string;
@@ -279,8 +282,8 @@ export type WaveSpeedSubmitResult =
       message: string;
     };
 
-async function submitPrediction(
-  model: WaveSpeedAvatarModelId,
+export async function submitPrediction(
+  model: WaveSpeedModelId,
   built: BuildResult,
   deps: WaveSpeedDeps
 ): Promise<WaveSpeedSubmitResult> {
@@ -675,10 +678,11 @@ export function submitHeadSwap(
 export const QUOTE_INPUT_FIELDS = {
   [INFINITETALK_FAST_MODEL_ID]: ['image', 'audio'],
   [OMNIVOICE_VOICE_CLONE_MODEL_ID]: ['text', 'audio'],
-  [HEAD_SWAP_MODEL_ID]: ['image', 'face_image']
+  [HEAD_SWAP_MODEL_ID]: ['image', 'face_image'],
+  [IMAGE_FACE_SWAP_MODEL_ID]: ['image', 'face_image']
 } as const;
 
-export function buildQuoteRequest(model: WaveSpeedAvatarModelId, input: Record<string, unknown>) {
+export function buildQuoteRequest(model: WaveSpeedModelId, input: Record<string, unknown>) {
   return { model_id: model, input };
 }
 
@@ -775,7 +779,7 @@ export function assessAvatarQuoteSanity(quote: { price: number; discountedPrice:
 
 /** Network wrapper for the quote endpoint. */
 export async function requestModelQuote(
-  model: WaveSpeedAvatarModelId,
+  model: WaveSpeedModelId,
   input: Record<string, unknown>,
   deps: WaveSpeedDeps = {}
 ): Promise<ParsedQuote | { ok: false; code: 'MISSING_API_KEY' | 'NETWORK_ERROR'; message: string }> {

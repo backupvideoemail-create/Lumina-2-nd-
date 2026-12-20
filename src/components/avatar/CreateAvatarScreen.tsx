@@ -1509,7 +1509,10 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5">
+                <div
+                  className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-2 [-webkit-overflow-scrolling:touch]"
+                  data-testid="avatar-look-horizontal-rail"
+                >
                   {filteredTemplates.map((item) => {
                     const isSelected = selectedLookId === item.id;
                     const metaParts = [
@@ -1523,7 +1526,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                     return (
                       <div
                         key={item.id}
-                        className={`overflow-hidden rounded-xl border bg-[#0A0D14] ${
+                        className={`w-[calc((100%-0.625rem)/2)] shrink-0 snap-start overflow-hidden rounded-xl border bg-[#0A0D14] ${
                           isSelected ? 'border-[#f5d77f] ring-1 ring-[#f5d77f]/60' : 'border-white/10'
                         }`}
                       >

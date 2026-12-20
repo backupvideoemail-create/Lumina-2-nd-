@@ -96,6 +96,27 @@ export interface TemplateExecutionRecipe {
   recommendationReason?: string;
   imageWorkflow?: TemplateWorkflowConfig;
   videoWorkflow?: TemplateWorkflowConfig;
+  faceSwapTarget?: PhotoFaceSwapTargetConfig;
+}
+
+export type FaceSwapTargetGender = 'all' | 'male' | 'female';
+
+export interface SingleFaceTargetMapping {
+  targetIndex: number;
+  targetGender: FaceSwapTargetGender;
+}
+
+export interface CoupleFaceTargetMapping {
+  personA: SingleFaceTargetMapping;
+  personB: SingleFaceTargetMapping;
+  targetFaceCount?: number;
+}
+
+export interface PhotoFaceSwapTargetConfig {
+  /** Admin-verified target for single-person Main Photo Face Swap (never blindly assumed 0 when ambiguous). */
+  single?: SingleFaceTargetMapping;
+  /** Admin-verified sequential two-pass target mapping for Couple Person A / Person B. */
+  couple?: CoupleFaceTargetMapping;
 }
 
 export type TemplateRoutingMode = 'auto' | 'manual';
@@ -226,6 +247,8 @@ export interface Template {
   recommendationReason?: string;
   customerCustomizationOptions?: TemplateCustomOption[];
   avatarLook?: AvatarLookMetadata;
+  /** Optional Admin-verified WaveSpeed Image Face Swap target mapping (Single & Couple Person A/B). */
+  faceSwapTarget?: PhotoFaceSwapTargetConfig;
 }
 
 export interface UserProfile {

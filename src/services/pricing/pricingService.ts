@@ -119,6 +119,7 @@ export interface ModelRegistryEntry {
     | 'IMAGE_TO_VIDEO'
     | 'PHOTO_EDIT'
     | 'PHOTO_GENERATION'
+    | 'PHOTO_FACE_SWAP'
     | 'AVATAR_LIP_SYNC'
     | 'AVATAR_SPEAK_SCRIPT'
     | 'AVATAR_CUSTOM_LOOK';
@@ -897,6 +898,51 @@ export const MODEL_REGISTRY: Record<string, ModelRegistryEntry> = {
     quoteVerificationMode: 'per_image_published',
     isEvaluationOnly: false,
     isModeBNotReady: false
+  },
+  'wavespeed-ai/image-face-swap': {
+    modelId: 'wavespeed-ai/image-face-swap',
+    modelLabel: 'WaveSpeed Image Face Swap (Main Photo — Single & Couple Two-Pass)',
+    engine: 'AI_GENERATION',
+    provider: 'wavespeed',
+    providerLabel: 'WaveSpeed AI',
+    adapterId: 'waveSpeedAvatarAdapter',
+    adapterLabel: 'WaveSpeed Shared Adapter (Image Face Swap)',
+    workflow: 'PHOTO_FACE_SWAP',
+    templateTypes: ['photo'],
+    supportedWorkflows: [
+      {
+        workflow: 'PHOTO_FACE_SWAP',
+        workflowLabel: 'Main Photo Template Face Swap (Single / Couple Two-Pass)',
+        templateTypes: ['photo'],
+        generationSupported: true,
+        iterativeEditKind: 'none',
+        iterativeEditMode: 'unsupported',
+        customizationMode: 'none',
+        requiredAssetRoles: ['CUSTOMER_SOURCE_PHOTO', 'TEMPLATE_AFTER_REFERENCE'],
+        defaultInputType: 'IMAGE_ONLY',
+        supportedInputRoles: [
+          'CUSTOMER_SOURCE_PHOTO',
+          'CUSTOMER_SOURCE_PHOTO_PERSON_A',
+          'CUSTOMER_SOURCE_PHOTO_PERSON_B',
+          'TEMPLATE_AFTER_REFERENCE'
+        ]
+      }
+    ],
+    allowCustomStyleWorkflows: false,
+    billingUnit: 'per_image',
+    publishedPerImageUsd: 0.01,
+    resolutionTariffs: {
+      '480p': { resolution: '480p', publishedListPricePerSecondUsd: 0.01, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '720p': { resolution: '720p', publishedListPricePerSecondUsd: 0.01, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' },
+      '1080p': { resolution: '1080p', publishedListPricePerSecondUsd: 0.01, supportStatus: 'SUPPORTED', renderingTestStatus: 'NOT_TESTED' }
+    },
+    appDefaultResolution: '1080p',
+    billsSourceVideo: false,
+    endpointVerificationStatus: 'VERIFIED',
+    generationTestStatus: 'NOT_TESTED',
+    quoteVerificationMode: 'per_image_published',
+    isEvaluationOnly: false,
+    isModeBNotReady: false
   }
 };
 
@@ -1068,7 +1114,15 @@ export function resolveTemplateCapability(
   const resolvedProvider =
     rawProvider ||
     regEntry?.provider ||
-    (isSmartFlag ? 'smart_template' : rawAdapter === 'faceSwapAdapter' ? 'higgsfield' : rawAdapter === 'geminiAdapter' ? 'gemini' : '');
+    (isSmartFlag
+      ? 'smart_template'
+      : rawAdapter === 'faceSwapAdapter'
+      ? 'higgsfield'
+      : rawAdapter === 'waveSpeedAvatarAdapter'
+      ? 'wavespeed'
+      : rawAdapter === 'geminiAdapter'
+      ? 'gemini'
+      : '');
   const resolvedAdapter =
     rawAdapter ||
     regEntry?.adapterId ||
@@ -1076,6 +1130,8 @@ export function resolveTemplateCapability(
       ? 'smartCanvas'
       : resolvedProvider === 'higgsfield'
       ? 'faceSwapAdapter'
+      : resolvedProvider === 'wavespeed'
+      ? 'waveSpeedAvatarAdapter'
       : resolvedProvider === 'google_omni' || resolvedProvider === 'google_veo' || rawModel.includes('omni')
       ? 'videoProviderAdapter'
       : resolvedProvider === 'gemini'
@@ -2423,6 +2479,7 @@ export type AdminTemplateOperation =
   | 'MOTION_TRANSFER'
   | 'VIDEO_FACE_REPLACEMENT'
   | 'OBJECT_SWAP'
+  | 'PHOTO_FACE_SWAP'
   | 'PHOTO_GENERATION'
   | 'PHOTO_EDIT'
   | 'SMART_CANVAS';
@@ -2622,6 +2679,12 @@ export function recommendModelForOperation(params: {
   }
 
   if (!picked) {
+    // STRICT FAIL-CLOSED: Never fall back to Gemini for PHOTO_FACE_SWAP.
+    if (op === 'PHOTO_FACE_SWAP') {
+      throw new Error(
+        'NO_COMPATIBLE_MODEL: No verified WaveSpeed Image Face Swap model is available for PHOTO_FACE_SWAP. Gemini fallback is strictly disabled.'
+      );
+    }
     const fallbackModel = inferredType === 'video' ? 'hf_mult_motion_control_flash' : 'gemini-2.5-flash-image';
     const entry = MODEL_REGISTRY[fallbackModel];
     return {
@@ -2646,7 +2709,9 @@ export function recommendModelForOperation(params: {
 
   const fx = params.fxRateOverride ?? getLiveFxStatus().rate;
   let reason = `Cheapest verified compatible model in MODEL_REGISTRY for ${op}`;
-  if (picked.modelId === 'hf_mult_motion_control_flash') {
+  if (picked.modelId === 'wavespeed-ai/image-face-swap') {
+    reason = 'WaveSpeed Image Face Swap recommended ($0.01/run published floor; ~$0.02 two-pass Couple). Live quote checked before dispatch; no prompt parameter sent.';
+  } else if (picked.modelId === 'hf_mult_motion_control_flash') {
     reason = 'Genjutsu Light recommended: lowest conservative tariff ($0.0739/s @ 480p, output duration only), 4–15s native & Auto Multi-Part >15s.';
   } else if (picked.modelId === 'hf_genjutsu_motion_transfer_standard') {
     reason = 'Standard Genjutsu selected for single continuous long-video output (4–30s @ $0.1540/s 480p, billed on source duration).';

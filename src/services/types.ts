@@ -1,5 +1,5 @@
 // Common Provider-Agnostic Interfaces
-import type { GenerationPipelineDiagnostics } from '../types/index.ts';
+import type { GenerationPipelineDiagnostics, PhotoFaceSwapTargetConfig } from '../types/index.ts';
 
 export interface ImageGenerationParams {
   prompt: string;
@@ -99,6 +99,29 @@ export interface TemplateProcessParams {
   isEvaluationMode?: boolean;
   isIterativeEdit?: boolean;
   previousGenerationId?: string;
+  /** Authoritative server-side customer entry context for shared dual-gallery templates. */
+  entryContext?: 'main_photo_gallery' | 'avatar_look_gallery';
+  /** Admin-verified target face mapping for WaveSpeed Image Face Swap (Single & Couple). */
+  faceSwapTarget?: PhotoFaceSwapTargetConfig;
+}
+
+export interface ImageFaceSwapParams {
+  /** Authoritative base template photo URL (never sampleFaceThumbnail or sampleBefore). */
+  templateImageUrl: string;
+  /** Customer-authorized face photo URL(s): [face] for single, [personA, personB] for couple. */
+  userImageUrl?: string;
+  userImageUrls?: string[];
+  inputMedia?: Array<{ slotId?: string; role?: string; type?: string; media?: string; mediaUrl?: string }>;
+  sampleBeforeUrl?: string;
+  sampleFaceThumbnailUrl?: string;
+  isCouple?: boolean;
+  provider?: string;
+  adapter?: string;
+  model?: string;
+  outputFormat?: 'jpeg' | 'png' | 'webp';
+  faceSwapTarget?: PhotoFaceSwapTargetConfig;
+  ownerUserId?: string;
+  aspectRatio?: string;
 }
 
 export interface ProviderResult {

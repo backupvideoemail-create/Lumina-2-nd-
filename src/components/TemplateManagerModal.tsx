@@ -132,6 +132,8 @@ export interface BulkTemplateItem {
   file: File;
   previewUrl: string;
   title: string;
+  aspectRatio?: '9:16' | '4:5' | '1:1' | '16:9';
+  idempotencyKey?: string;
   status: 'pending' | 'uploading' | 'success' | 'failed';
   error?: string;
   createdTemplateId?: string;
@@ -325,9 +327,18 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   );
   const [bulkAspectRatio, setBulkAspectRatio] = useState<'9:16' | '4:5' | '1:1' | '16:9'>('9:16');
   const [bulkTags, setBulkTags] = useState<string>('Devotional, Bhakti, AI Photo, Spiritual');
-  const [bulkCostUsd, setBulkCostUsd] = useState<number>(0.08);
-  const [bulkIsActive, setBulkIsActive] = useState<boolean>(true);
-  const [bulkIsFeatured, setBulkIsFeatured] = useState<boolean>(true);
+  const [bulkCostUsd, setBulkCostUsd] = useState<number>(0.01);
+  const [bulkIsActive, setBulkIsActive] = useState<boolean>(false);
+  const [bulkIsFeatured, setBulkIsFeatured] = useState<boolean>(false);
+  const [bulkShowInAvatarGallery, setBulkShowInAvatarGallery] = useState<boolean>(false);
+  // WaveSpeed Image Face Swap target mapping (Single & Couple Person A / Person B)
+  const [tplSingleTargetIndex, setTplSingleTargetIndex] = useState<number>(0);
+  const [tplSingleTargetGender, setTplSingleTargetGender] = useState<'all' | 'male' | 'female'>('all');
+  const [tplCouplePersonAIndex, setTplCouplePersonAIndex] = useState<number>(0);
+  const [tplCouplePersonAGender, setTplCouplePersonAGender] = useState<'all' | 'male' | 'female'>('male');
+  const [tplCouplePersonBIndex, setTplCouplePersonBIndex] = useState<number>(1);
+  const [tplCouplePersonBGender, setTplCouplePersonBGender] = useState<'all' | 'male' | 'female'>('female');
+  const [tplCoupleFaceCount, setTplCoupleFaceCount] = useState<number>(2);
   const [isBulkUploading, setIsBulkUploading] = useState<boolean>(false);
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number; successCount: number; failCount: number }>({ current: 0, total: 0, successCount: 0, failCount: 0 });
   const [bulkSummary, setBulkSummary] = useState<{ completed: boolean; total: number; successCount: number; failCount: number } | null>(null);
@@ -401,6 +412,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     type: 'template' | 'scene' | 'banner' | 'bannerPool';
     id: string;
     title: string;
+    isQuarantined?: boolean;
   } | null>(null);
   const [isDeletingItem, setIsDeletingItem] = useState<boolean>(false);
 
@@ -409,14 +421,28 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setIsDeletingItem(true);
     try {
       if (itemToDelete.type === 'template') {
-        const res = await fetch(`/api/admin/templates/${encodeURIComponent(itemToDelete.id)}`, {
+        const deletedId = itemToDelete.id;
+        const wasQuarantined = Boolean(itemToDelete.isQuarantined);
+        const res = await fetch(`/api/admin/templates/${encodeURIComponent(deletedId)}`, {
           method: 'DELETE',
           headers: getAdminHeaders()
         });
         const data = await res.json().catch(() => null);
         if (res.ok) {
-          showNotification('Template deleted permanently from catalog & Firestore');
-          await Promise.all([fetchAdminTemplates(true), refreshTemplates()]);
+          if (wasQuarantined || data?.wasQuarantined) {
+            setQuarantinedItems((prev) => prev.filter((entry) => entry?.template?.id !== deletedId));
+            showNotification('Quarantined template deleted permanently (R2 media preserved)');
+          } else {
+            showNotification('Template deleted permanently from catalog & Firestore');
+          }
+          if (typeof data?.quarantinedCount === 'number') {
+            setAdminCatalogMeta((prev) => (prev ? { ...prev, quarantinedCount: data.quarantinedCount } : prev));
+          }
+          const refreshes: Promise<unknown>[] = [fetchAdminTemplates(true), refreshTemplates()];
+          if (wasQuarantined || data?.wasQuarantined || showQuarantineDetailsModal) {
+            refreshes.push(fetchQuarantinedTemplates());
+          }
+          await Promise.all(refreshes);
           setItemToDelete(null);
         } else {
           showNotification(`Failed to delete template: ${data?.error || 'Server error'}`, 'error');
@@ -978,6 +1004,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       const data = await res.json();
       if (data?.success && Array.isArray(data.quarantinedTemplates)) {
         setQuarantinedItems(data.quarantinedTemplates);
+        setAdminCatalogMeta((prev) =>
+          prev ? { ...prev, quarantinedCount: data.quarantinedTemplates.length } : prev
+        );
       } else {
         setQuarantinedError('Unexpected response format from quarantined templates endpoint.');
       }
@@ -1750,6 +1779,14 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     setTplAvatarLookHeadAngle(tpl.avatarLook?.headAngle || '');
     setTplAvatarLookBackground(tpl.avatarLook?.backgroundSummary || '');
     setTplAvatarLookFraming(tpl.avatarLook?.framingNote || '');
+    const savedTarget = tpl.faceSwapTarget || tpl.recipe?.faceSwapTarget;
+    setTplSingleTargetIndex(Number.isInteger(savedTarget?.single?.targetIndex) ? Number(savedTarget!.single!.targetIndex) : 0);
+    setTplSingleTargetGender(savedTarget?.single?.targetGender || 'all');
+    setTplCouplePersonAIndex(Number.isInteger(savedTarget?.couple?.personA?.targetIndex) ? Number(savedTarget!.couple!.personA!.targetIndex) : 0);
+    setTplCouplePersonAGender(savedTarget?.couple?.personA?.targetGender || 'male');
+    setTplCouplePersonBIndex(Number.isInteger(savedTarget?.couple?.personB?.targetIndex) ? Number(savedTarget!.couple!.personB!.targetIndex) : 1);
+    setTplCouplePersonBGender(savedTarget?.couple?.personB?.targetGender || 'female');
+    setTplCoupleFaceCount(typeof savedTarget?.couple?.targetFaceCount === 'number' ? savedTarget.couple.targetFaceCount : 2);
     if (tpl.requiredInputs && tpl.requiredInputs.length > 0) {
       setTplRequiredInputs(tpl.requiredInputs);
     } else if (tpl.category === 'Couple') {
@@ -2090,6 +2127,17 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             isActive: tplIsActive,
             isCouple: isCoupleSelected,
             optionalPartner: effectiveOptionalPartner,
+            faceSwapTarget: isCoupleSelected
+              ? {
+                  couple: {
+                    personA: { targetIndex: tplCouplePersonAIndex, targetGender: tplCouplePersonAGender },
+                    personB: { targetIndex: tplCouplePersonBIndex, targetGender: tplCouplePersonBGender },
+                    targetFaceCount: tplCoupleFaceCount
+                  }
+                }
+              : {
+                  single: { targetIndex: tplSingleTargetIndex, targetGender: tplSingleTargetGender }
+                },
             avatarLook: isCoupleSelected
               ? {
                   enabled: false,
@@ -2254,6 +2302,17 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             isActive: tplIsActive,
             isCouple: isCoupleSelected,
             optionalPartner: effectiveOptionalPartner,
+            faceSwapTarget: isCoupleSelected
+              ? {
+                  couple: {
+                    personA: { targetIndex: tplCouplePersonAIndex, targetGender: tplCouplePersonAGender },
+                    personB: { targetIndex: tplCouplePersonBIndex, targetGender: tplCouplePersonBGender },
+                    targetFaceCount: tplCoupleFaceCount
+                  }
+                }
+              : {
+                  single: { targetIndex: tplSingleTargetIndex, targetGender: tplSingleTargetGender }
+                },
             ...(tplAvatarLookEnabled && !isCoupleSelected
               ? {
                   avatarLook: {
@@ -3025,13 +3084,50 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     }
   };
 
-  const handleBulkFilesSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const detectClosestAspectRatio = (file: File): Promise<'9:16' | '4:5' | '1:1' | '16:9'> => {
+    return new Promise((resolve) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || 9;
+        const h = img.naturalHeight || 16;
+        URL.revokeObjectURL(objUrl);
+        const ratio = w / Math.max(1, h);
+        const candidates: Array<{ label: '9:16' | '4:5' | '1:1' | '16:9'; val: number }> = [
+          { label: '9:16', val: 9 / 16 },
+          { label: '4:5', val: 4 / 5 },
+          { label: '1:1', val: 1 },
+          { label: '16:9', val: 16 / 9 }
+        ];
+        let best = candidates[0];
+        for (const c of candidates) {
+          if (Math.abs(c.val - ratio) < Math.abs(best.val - ratio)) best = c;
+        }
+        resolve(best.label);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(bulkAspectRatio);
+      };
+      img.src = objUrl;
+    });
+  };
+
+  const handleBulkFilesSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = '';
     if (files.length === 0) return;
 
-    const newItems: BulkTemplateItem[] = files
-      .filter((f) => f.type.startsWith('image/'))
-      .map((f, idx) => {
+    const videoFiles = files.filter((f) => f.type.startsWith('video/'));
+    if (videoFiles.length > 0) {
+      showNotification('Bulk upload is Photo-only. Video files were skipped.', 'error');
+    }
+
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) return;
+
+    const newItems: BulkTemplateItem[] = await Promise.all(
+      imageFiles.map(async (f, idx) => {
         const cleanName = f.name
           .replace(/\.[^/.]+$/, '')
           .replace(/[_-]+/g, ' ')
@@ -3040,19 +3136,23 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         const formattedTitle = cleanName
           ? cleanName.charAt(0).toUpperCase() + cleanName.slice(1)
           : `${bulkCategory} Style ${bulkItems.length + idx + 1}`;
+        const detectedRatio = await detectClosestAspectRatio(f);
+        const stableKey = `bulk_${f.name.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 32)}_${f.size}_${f.lastModified}`;
 
         return {
           id: `bulk_${Date.now()}_${Math.random().toString(36).substr(2, 6)}_${idx}`,
           file: f,
           previewUrl: URL.createObjectURL(f),
           title: formattedTitle,
-          status: 'pending'
+          aspectRatio: detectedRatio,
+          idempotencyKey: stableKey,
+          status: 'pending' as const
         };
-      });
+      })
+    );
 
     setBulkItems((prev) => [...prev, ...newItems]);
     setBulkSummary(null);
-    e.target.value = '';
   };
 
   const handleUpdateBulkTitle = (id: string, newTitle: string) => {
@@ -3077,6 +3177,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       return;
     }
 
+    if (bulkCategory === 'Custom' && !bulkCategoryCustom.trim()) {
+      showNotification('Custom category name is required when Custom is selected.', 'error');
+      return;
+    }
+
     const effectiveCat = (bulkCategory === 'Custom' ? bulkCategoryCustom.trim() : bulkCategory) || 'Devotional';
     if (!effectiveCat) {
       showNotification('Please specify a category', 'error');
@@ -3097,25 +3202,23 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
     const headers = getAdminHeaders();
 
-    // 1. First persist the shared category prompt centrally on the server. Stop if it fails!
-    try {
-      const promptRes = await fetch('/api/admin/categories/prompts', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ category: effectiveCat, prompt: bulkMasterPrompt })
-      });
-      if (!promptRes.ok) {
-        const errJson = await promptRes.json().catch(() => null);
-        throw new Error(errJson?.error || `Server responded with HTTP ${promptRes.status}`);
+    // 1. Preserve shared category Front Message centrally when supplied (never blocks WaveSpeed Face Swap if empty)
+    if (bulkMasterPrompt.trim()) {
+      try {
+        const promptRes = await fetch('/api/admin/categories/prompts', {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({ category: effectiveCat, prompt: bulkMasterPrompt })
+        });
+        if (promptRes.ok) {
+          setCategoryPromptsMap((prev) => ({ ...prev, [effectiveCat]: bulkMasterPrompt.trim() }));
+        }
+      } catch {
+        // Non-blocking for WaveSpeed Image Face Swap (no prompt parameter sent)
       }
-      setCategoryPromptsMap((prev) => ({ ...prev, [effectiveCat]: bulkMasterPrompt.trim() }));
-    } catch (saveErr: any) {
-      setIsBulkUploading(false);
-      showNotification(`Category prompt failed to save: ${saveErr.message}. Bulk publication stopped.`, 'error');
-      return;
     }
 
-    // 2. Process each item sequentially (persisting media to storage & creating template record)
+    // 2. Process each photo item through shared /api/admin/templates/bulk (PHOTO-ONLY, WaveSpeed PHOTO_FACE_SWAP, idempotent)
     for (let i = 0; i < bulkItems.length; i++) {
       const item = bulkItems[i];
       if (item.status === 'success') continue;
@@ -3132,7 +3235,6 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           reader.readAsDataURL(item.file);
         });
 
-        // Upload media to storage for persistent URL (never store large raw base64 permanently)
         const upRes = await fetch('/api/admin/upload-media', {
           method: 'POST',
           headers,
@@ -3147,56 +3249,48 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           throw new Error(upData?.error || `Upload media failed (HTTP ${upRes.status})`);
         }
         const persistentUrl = upData.url;
+        const itemRatio = item.aspectRatio || bulkAspectRatio;
+        const itemIdemKey = item.idempotencyKey || `${effectiveCat}_${item.id}`;
 
-        // Post template with the category's shared prompt & reference image URL
-        const tplPayload = {
-          title: item.title.trim() || `${effectiveCat} Style ${i + 1}`,
-          description: `${effectiveCat} AI Photo Style Template`,
-          category: effectiveCat,
-          aspectRatio: bulkAspectRatio,
-          isFeatured: bulkIsFeatured,
-          isActive: bulkIsActive,
-          tags: bulkTags.split(',').map((t) => t.trim()).filter(Boolean),
-          type: 'photo',
-          inputType: 'IMAGE_ONLY',
-          mediaBase64: persistentUrl,
-          coverBase64: persistentUrl,
-          referenceImageUrl: persistentUrl,
-          referenceImageBase64: persistentUrl,
-          workflow: 'gemini-photo-style',
-          model: 'gemini-3.1-flash-image',
-          engine: 'AI_GENERATION',
-          providerCostUsd: Number(bulkCostUsd) || 0.08,
-          recipe: {
-            version: '1.0',
-            inputType: 'IMAGE_ONLY',
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-image',
-            engine: 'AI_GENERATION',
-            prompt: bulkMasterPrompt.trim(),
-            workflow: 'gemini-photo-style',
-            aspectRatio: bulkAspectRatio,
-            referenceAssets: [persistentUrl],
-            referenceImageUrl: persistentUrl
-          }
-        };
-
-        const createRes = await fetch('/api/admin/templates', {
+        const bulkRes = await fetch('/api/admin/templates/bulk', {
           method: 'POST',
           headers,
-          body: JSON.stringify(tplPayload)
+          body: JSON.stringify({
+            category: effectiveCat,
+            prompt: bulkMasterPrompt.trim(),
+            aspectRatio: itemRatio,
+            tags: bulkTags.split(',').map((t) => t.trim()).filter(Boolean),
+            providerCostUsd: Number(bulkCostUsd) || 0.01,
+            isFeatured: bulkIsFeatured,
+            isActive: bulkIsActive,
+            showInAvatarGallery: bulkShowInAvatarGallery,
+            templates: [
+              {
+                title: item.title.trim() || `${effectiveCat} Style ${i + 1}`,
+                description: `${effectiveCat} AI Photo Face Swap Template`,
+                type: 'photo',
+                aspectRatio: itemRatio,
+                idempotencyKey: itemIdemKey,
+                referenceImageUrl: persistentUrl,
+                coverUrl: persistentUrl,
+                mediaUrl: persistentUrl
+              }
+            ]
+          })
         });
 
-        const createData = await createRes.json().catch(() => null);
-        if (!createRes.ok || !createData?.template) {
-          throw new Error(createData?.error || `Failed to create template (HTTP ${createRes.status})`);
+        const bulkData = await bulkRes.json().catch(() => null);
+        const createdTpl = bulkData?.templates?.[0];
+        if (!bulkRes.ok || !createdTpl) {
+          const itemErr = bulkData?.errors?.[0]?.error || bulkData?.error || `Failed to create template (HTTP ${bulkRes.status})`;
+          throw new Error(itemErr);
         }
 
         successCount++;
         setBulkItems((prev) =>
           prev.map((it) =>
             it.id === item.id
-              ? { ...it, status: 'success', createdTemplateId: createData.template.id }
+              ? { ...it, status: 'success', createdTemplateId: createdTpl.id }
               : it
           )
         );
@@ -3227,7 +3321,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
     await Promise.all([fetchAdminTemplates(), refreshTemplates()]);
     if (failCount === 0) {
-      showNotification(`All ${successCount} photo templates published successfully to ${effectiveCat}!`);
+      showNotification(
+        bulkIsActive
+          ? `All ${successCount} photo templates published live to ${effectiveCat}!`
+          : `All ${successCount} photo templates saved as Draft/Paused in ${effectiveCat}!`
+      );
     } else {
       showNotification(
         `${successCount} published, ${failCount} failed. You can retry failed items.`,
@@ -5684,8 +5782,32 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       placeholder="Enter the category's master style instruction..."
                       className="w-full p-2.5 rounded-xl bg-black/60 border border-white/15 text-xs text-stone-200 focus:outline-none focus:border-amber-400 font-sans"
                     />
+                    <p className="text-[10px] text-amber-200/90 leading-snug">
+                      ℹ️ WaveSpeed Face Swap automatically processes the selected Base Template and Customer Face Photo. Natural-language Prompt is not supported by this model.
+                    </p>
                     <p className="text-[10px] text-stone-400">
-                      ℹ️ इस कैटेगरी के सभी टेम्पलेट्स इसी फ्रंट मैसेज के साथ चलेंगे। जेमिनी AI यूजर की फोटो से चेहरा लेगा और टेम्पलेट की रेफरेंस फोटो से स्टाइल व बैकग्राउंड लेगा।
+                      ऊपर का Category Front Message केवल compatibility / future workflows के लिए सुरक्षित सेव रहता है — यह WaveSpeed Image Face Swap को नहीं भेजा जाता।
+                    </p>
+                  </div>
+
+                  {/* Avatar Gallery Dual-Visibility Toggle (DEFAULT OFF) */}
+                  <div className="p-2.5 rounded-xl bg-black/50 border border-white/10 space-y-1">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkShowInAvatarGallery}
+                        onChange={(e) => setBulkShowInAvatarGallery(e.target.checked)}
+                        className="rounded accent-purple-500 w-4 h-4 cursor-pointer"
+                      />
+                      <span className="text-xs font-bold text-stone-200">
+                        Also Show in AI Avatar Look Gallery
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-stone-300 font-semibold">
+                        {bulkShowInAvatarGallery ? 'Candidate ON' : 'Default OFF'}
+                      </span>
+                    </label>
+                    <p className="text-[10px] text-stone-400 pl-6">
+                      OFF: केवल Main Photo Gallery में दिखेगा। ON होने पर भी प्रत्येक फोटो का <strong>Single Person Verification</strong> Admin द्वारा अलग से करना अनिवार्य रहेगा।
                     </p>
                   </div>
 
@@ -5707,7 +5829,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         type="number"
                         step="0.01"
                         value={bulkCostUsd}
-                        onChange={(e) => setBulkCostUsd(parseFloat(e.target.value) || 0.08)}
+                        onChange={(e) => setBulkCostUsd(parseFloat(e.target.value) || 0.01)}
                         className="w-full px-2.5 py-1.5 rounded-lg bg-black border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
                       />
                     </div>
@@ -5835,6 +5957,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
+                              {item.aspectRatio && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/50 border border-white/10 text-amber-200 font-mono">
+                                  {item.aspectRatio}
+                                </span>
+                              )}
                               {item.status === 'pending' && (
                                 <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/10 text-stone-300 font-semibold">
                                   Ready
@@ -5849,7 +5976,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               {item.status === 'success' && (
                                 <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold flex items-center gap-1">
                                   <Check className="w-3 h-3" />
-                                  <span>Live</span>
+                                  <span>{bulkIsActive ? 'Live' : 'Draft'}</span>
                                 </span>
                               )}
                               {item.status === 'failed' && (
@@ -5902,8 +6029,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   >
                     <span>
                       {bulkSummary.failCount === 0
-                        ? `🎉 All ${bulkSummary.successCount} photo templates are live in "${bulkCategory}"!`
-                        : `⚠️ ${bulkSummary.successCount} templates published, ${bulkSummary.failCount} failed. You can retry failed items.`}
+                        ? bulkIsActive
+                          ? `🎉 All ${bulkSummary.successCount} photo templates are live in "${bulkCategory}"!`
+                          : `✅ All ${bulkSummary.successCount} photo templates saved as Draft/Paused in "${bulkCategory}"!`
+                        : `⚠️ ${bulkSummary.successCount} templates saved, ${bulkSummary.failCount} failed. You can retry failed items.`}
                     </span>
                     <button
                       type="button"
@@ -5928,18 +6057,20 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                   {isBulkUploading ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Publishing ({bulkProgress.current} / {bulkProgress.total})...</span>
+                      <span>{bulkIsActive ? 'Publishing' : 'Saving Drafts'} ({bulkProgress.current} / {bulkProgress.total})...</span>
                     </>
                   ) : bulkItems.every((i) => i.status === 'success') && bulkItems.length > 0 ? (
                     <>
                       <Check className="w-4 h-4" />
-                      <span>All Templates Live · Done</span>
+                      <span>{bulkIsActive ? 'All Templates Live · Done' : 'All Templates Saved as Draft · Done'}</span>
                     </>
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4" />
                       <span>
-                        Publish {bulkItems.filter((i) => i.status !== 'success').length} Templates to "{bulkCategory}" (लाइव पब्लिश करें)
+                        {bulkIsActive
+                          ? `Publish ${bulkItems.filter((i) => i.status !== 'success').length} Templates to "${bulkCategory}" (लाइव पब्लिश करें)`
+                          : `Save ${bulkItems.filter((i) => i.status !== 'success').length} Templates as Paused/Draft in "${bulkCategory}" (ड्राफ्ट सेव करें)`}
                       </span>
                     </>
                   )}
@@ -6285,7 +6416,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                           setTplRoutingMode('auto');
                           setShowManualOverride(false);
                           const inferredType: 'photo' | 'video' =
-                            tplOperation === 'PHOTO_GENERATION' || tplOperation === 'PHOTO_EDIT' ? 'photo' : 'video';
+                            tplOperation === 'PHOTO_FACE_SWAP' || tplOperation === 'PHOTO_GENERATION' || tplOperation === 'PHOTO_EDIT' ? 'photo' : 'video';
                           fetchTemplateOperationRecommendation(tplOperation, inferredType, true);
                         }}
                         className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
@@ -6334,7 +6465,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         const op = e.target.value;
                         setTplOperation(op);
                         const inferredType: 'photo' | 'video' =
-                          op === 'PHOTO_GENERATION' || op === 'PHOTO_EDIT' ? 'photo' : 'video';
+                          op === 'PHOTO_FACE_SWAP' || op === 'PHOTO_GENERATION' || op === 'PHOTO_EDIT' ? 'photo' : 'video';
                         if (tplRoutingMode === 'auto') {
                           fetchTemplateOperationRecommendation(op, inferredType, true);
                         } else {
@@ -6343,6 +6474,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       }}
                       className="w-full px-3 py-2.5 rounded-xl bg-black border border-amber-500/30 text-white text-xs font-semibold focus:border-[#ff9f00] focus:outline-none"
                     >
+                      <option value="PHOTO_FACE_SWAP">Main Photo Face Swap (WaveSpeed image-face-swap)</option>
                       <option value="PHOTO_GENERATION">Photo Portrait / Style Generation (Gemini Photo)</option>
                       <option value="PHOTO_EDIT">Photo Editing & Retouching</option>
                       <option value="MOTION_TRANSFER">Video Motion Transfer / Dance / FaceSwap</option>
@@ -6351,6 +6483,104 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       <option value="SMART_CANVAS">Smart Canvas Frame Render (Local FFmpeg/Resvg)</option>
                     </select>
                   </div>
+
+                  {/* WaveSpeed Image Face Swap Note & Admin Face Target Mapping (Single & Couple Person A/B) */}
+                  {tplDetectedType === 'photo' && (tplOperation === 'PHOTO_FACE_SWAP' || recipeModel === 'wavespeed-ai/image-face-swap') && (
+                    <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-2.5">
+                      <p className="text-[11px] text-cyan-200 leading-snug">
+                        WaveSpeed Face Swap automatically processes the selected Base Template and Customer Face Photo. Natural-language Prompt is not supported by this model.
+                      </p>
+                      {tplCategory === 'Couple' ? (
+                        <div className="space-y-2">
+                          <p className="text-[11px] font-bold text-white">Couple Two-Pass Target Mapping (Person A → Pass 1, Person B → Pass 2)</p>
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                            <div>
+                              <label className="text-[10px] text-stone-400 block">Person A Index</label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={tplCouplePersonAIndex}
+                                onChange={(e) => setTplCouplePersonAIndex(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-stone-400 block">Person A Gender</label>
+                              <select
+                                value={tplCouplePersonAGender}
+                                onChange={(e) => setTplCouplePersonAGender(e.target.value as any)}
+                                className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white"
+                              >
+                                <option value="male">male</option>
+                                <option value="female">female</option>
+                                <option value="all">all</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-stone-400 block">Person B Index</label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={tplCouplePersonBIndex}
+                                onChange={(e) => setTplCouplePersonBIndex(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-stone-400 block">Person B Gender</label>
+                              <select
+                                value={tplCouplePersonBGender}
+                                onChange={(e) => setTplCouplePersonBGender(e.target.value as any)}
+                                className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white"
+                              >
+                                <option value="female">female</option>
+                                <option value="male">male</option>
+                                <option value="all">all</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-stone-400 block">Face Count</label>
+                              <input
+                                type="number"
+                                min={2}
+                                value={tplCoupleFaceCount}
+                                onChange={(e) => setTplCoupleFaceCount(Math.max(2, parseInt(e.target.value, 10) || 2))}
+                                className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white font-mono"
+                              />
+                            </div>
+                          </div>
+                          <p className="text-[10px] text-stone-400">
+                            Published estimate: ~$0.02 (2 sequential runs). Availability is controlled directly by your Active Live / Publish toggle.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] text-stone-400 block">Target Face Index</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={tplSingleTargetIndex}
+                              onChange={(e) => setTplSingleTargetIndex(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                              className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-stone-400 block">Target Gender</label>
+                            <select
+                              value={tplSingleTargetGender}
+                              onChange={(e) => setTplSingleTargetGender(e.target.value as any)}
+                              className="w-full px-2 py-1 rounded bg-black border border-white/15 text-xs text-white"
+                            >
+                              <option value="all">all</option>
+                              <option value="male">male</option>
+                              <option value="female">female</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Recommended Model & Credit Preview Banner */}
                   {(() => {
@@ -10903,7 +11133,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         )}
             </div>
 
-        {/* QUARANTINED TEMPLATES DETAILS MODAL (READ-ONLY — ZERO AUTO-PUBLISH/DELETE) */}
+        {/* QUARANTINED TEMPLATES DETAILS MODAL (INSPECT OR EXPLICIT PERMANENT DELETE; R2 PROTECTED) */}
         {showQuarantineDetailsModal && (
           <div className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
             <div className="w-full max-w-2xl max-h-[85dvh] rounded-3xl bg-[#121118] border border-rose-500/40 flex flex-col overflow-hidden shadow-2xl">
@@ -10917,7 +11147,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       Quarantined Templates Details
                     </h4>
                     <p className="text-[11px] text-stone-400 truncate">
-                      Read-only validation records · GET /api/admin/templates/quarantined
+                      Inspect or explicitly delete invalid records · R2 media stays protected
                     </p>
                   </div>
                 </div>
@@ -10992,18 +11222,35 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             </p>
                           </div>
                           {tpl?.id && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowQuarantineDetailsModal(false);
-                                setActiveTab('templates');
-                                startEditTemplate(tpl as Template);
-                              }}
-                              className="shrink-0 min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                              <span>Inspect in Editor</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowQuarantineDetailsModal(false);
+                                  setActiveTab('templates');
+                                  startEditTemplate(tpl as Template);
+                                }}
+                                className="shrink-0 min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                                <span>Inspect in Editor</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setItemToDelete({
+                                    type: 'template',
+                                    id: tpl.id,
+                                    title: tplName,
+                                    isQuarantined: true
+                                  })
+                                }
+                                className="shrink-0 min-h-[34px] px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/45 text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Permanently</span>
+                              </button>
+                            </div>
                           )}
                         </div>
                         <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/25 text-xs text-rose-100 leading-relaxed">
@@ -11023,7 +11270,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
               </div>
 
               <div className="shrink-0 p-3.5 sm:px-5 border-t border-white/10 bg-stone-950/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
-                <span>Read-only inspection: templates are never auto-published, auto-repaired, or deleted here.</span>
+                <span>Templates are never auto-published or auto-deleted. Deleting a record adds a tombstone; R2 media files are never deleted automatically.</span>
                 <button
                   type="button"
                   onClick={() => setShowQuarantineDetailsModal(false)}
@@ -11267,7 +11514,10 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                 <div>
                   <h4 className="text-sm font-bold text-white">Permanently Delete?</h4>
                   <p className="text-[11px] text-stone-400">
-                    {itemToDelete.type === 'template' && 'Template from catalog and Firestore'}
+                    {itemToDelete.type === 'template' &&
+                      (itemToDelete.isQuarantined
+                        ? 'Quarantined template record (Firestore + tombstone)'
+                        : 'Template from catalog and Firestore')}
                     {itemToDelete.type === 'scene' && 'Face Swap scene from catalog'}
                     {itemToDelete.type === 'banner' && 'Home hero banner'}
                     {itemToDelete.type === 'bannerPool' && 'Pricing banner from rotation pool'}
@@ -11282,7 +11532,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
               </div>
 
               <p className="text-[11px] text-rose-300 leading-relaxed">
-                This action is permanent and cannot be undone. Are you sure you want to proceed?
+                {itemToDelete.isQuarantined
+                  ? 'Only this quarantined template record will be removed from Firestore and added to config/deleted_template_ids so it cannot reappear. Shared R2 media files will NOT be deleted.'
+                  : 'This action is permanent and cannot be undone. Are you sure you want to proceed?'}
               </p>
 
               <div className="flex items-center justify-end gap-2 pt-1">

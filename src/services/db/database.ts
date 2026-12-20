@@ -1674,7 +1674,7 @@ export class ProductionDatabase {
   }
 
   public getQuarantinedTemplatesCount(): number {
-    return this.quarantinedTemplates.length;
+    return this.getQuarantinedTemplates().length;
   }
 
   public getDatabaseGuardState(): DatabaseGuardState {
@@ -4522,7 +4522,8 @@ export class ProductionDatabase {
   }
 
   public getQuarantinedTemplates() {
-    return this.quarantinedTemplates;
+    const deletedSet = new Set(Array.isArray(this.db.deletedTemplateIds) ? this.db.deletedTemplateIds : []);
+    return this.quarantinedTemplates.filter((entry) => !entry?.template?.id || !deletedSet.has(entry.template.id));
   }
 
   public getAllTemplatesAdmin(): Template[] {
@@ -4964,9 +4965,13 @@ export class ProductionDatabase {
       }
     }
 
-    // Remove from local list only after Firestore confirms deletion and tombstone write
+    // Remove from local catalog and quarantine list only after Firestore confirms deletion and tombstone write.
+    // Note: R2 assets are intentionally NOT deleted here so shared media remains protected.
     if (index !== -1) {
       this.db.templates.splice(index, 1);
+    }
+    if (Array.isArray(this.quarantinedTemplates) && this.quarantinedTemplates.length > 0) {
+      this.quarantinedTemplates = this.quarantinedTemplates.filter((entry) => entry?.template?.id !== id);
     }
     if (!this.db.deletedTemplateIds) this.db.deletedTemplateIds = [];
     if (!this.db.deletedTemplateIds.includes(id)) {
