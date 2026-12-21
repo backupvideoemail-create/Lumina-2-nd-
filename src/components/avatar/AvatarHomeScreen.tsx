@@ -107,7 +107,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 lg:gap-6 lg:items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 lg:gap-6 lg:items-center">
       {/* Hero */}
       <div className="lg:col-span-5">
       <div className="relative aspect-[11/5] lg:aspect-[16/10] overflow-hidden rounded-2xl bg-[#14101f] ring-1 ring-white/10">
@@ -200,7 +200,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
       </div>
 
       {/* Shortcuts */}
-      <nav aria-label="Avatar shortcuts" className="mt-3 lg:mt-6 grid grid-cols-3 gap-1 sm:gap-2 lg:gap-4 lg:max-w-2xl lg:mx-auto">
+      <nav aria-label="Avatar shortcuts" className="mt-3 lg:mt-6 grid grid-cols-3 gap-1 sm:gap-2 lg:gap-4 md:max-w-xl lg:max-w-2xl md:mx-auto">
         <button
           type="button"
           onClick={() => document.getElementById('avatar-profiles')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}

@@ -754,8 +754,8 @@ export const HomeView: React.FC = () => {
     <div className="min-h-screen bg-[#070609] pb-28 text-stone-100 overflow-x-hidden">
       {/* 1. TOP APP BAR */}
       <header className="sticky top-0 z-40 px-4 md:px-6 lg:px-8 py-3 bg-[#070609]/90 backdrop-blur-2xl border-b border-white/5">
-        <div className="max-w-7xl mx-auto w-full flex items-center justify-between">
-        <div className="flex items-center gap-3">
+        <div className="max-w-7xl mx-auto w-full flex items-center justify-between gap-3 lg:gap-6">
+        <div className="flex items-center gap-3 shrink-0">
           <button
             onClick={() => setDrawerOpen(true)}
             className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-stone-300 hover:text-white transition-colors cursor-pointer"
@@ -764,6 +764,17 @@ export const HomeView: React.FC = () => {
             <Menu className="w-5 h-5" />
           </button>
           <Logo size="sm" />
+        </div>
+
+        {/* Tablet/Desktop centered header tagline between logo and right controls */}
+        <div className="hidden md:flex flex-1 min-w-0 items-center justify-center px-2">
+          <p className="flex items-center gap-2.5 min-w-0 text-center text-[12px] lg:text-[13px] font-medium tracking-[0.03em] leading-tight">
+            <span className="hidden lg:inline-block h-px w-6 shrink-0 bg-gradient-to-r from-transparent to-[#d4af37]/60" aria-hidden="true" />
+            <span className="truncate bg-gradient-to-r from-stone-200 via-[#f5e3a8] to-stone-200 bg-clip-text text-transparent">
+              AI Face Swap Videos, AI Avatars &amp; AI Video Templates
+            </span>
+            <span className="hidden lg:inline-block h-px w-6 shrink-0 bg-gradient-to-l from-transparent to-[#d4af37]/60" aria-hidden="true" />
+          </p>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -785,8 +796,8 @@ export const HomeView: React.FC = () => {
         </div>
       </header>
 
-      {/* SEO: single visible page heading (text only; does not affect hero video playback) */}
-      <h1 className="px-4 pt-2 text-center text-[13px] font-semibold leading-snug text-stone-300">
+      {/* SEO: single visible page heading on mobile (text only; does not affect hero video playback) */}
+      <h1 className="md:hidden px-4 pt-2 text-center text-[13px] font-semibold leading-snug text-stone-300">
         AI Face Swap Videos, AI Avatars &amp; AI Video Templates
       </h1>
 

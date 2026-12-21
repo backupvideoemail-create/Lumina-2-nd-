@@ -2753,9 +2753,10 @@ export const TemplateDetailModal: React.FC = () => {
       </main>
 
       {/* 5. STICKY BOTTOM GENERATION CTA */}
-      <footer className="fixed bottom-0 inset-x-0 z-40 p-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] lg:px-6 bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
+      <footer className="fixed bottom-0 inset-x-0 z-40 p-3.5 lg:px-6 lg:py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
         <div className="max-w-md lg:max-w-6xl xl:max-w-7xl mx-auto">
-        <div className="space-y-1.5 lg:max-w-xl lg:ml-auto">
+        <div className="space-y-1.5 lg:space-y-0 lg:flex lg:items-center lg:justify-between lg:gap-6">
+          <div className="space-y-1.5 lg:flex-1 lg:min-w-0">
           {(isCustomerPaused || isTemplateBlockedForCustomer) && (
             <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -2774,6 +2775,29 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           )}
 
+          <div className="hidden lg:flex items-center gap-2 flex-wrap text-[11px] text-stone-400">
+            <span>
+              {isCustomerPaused
+                ? 'Templates browsing & My Creations downloads remain active.'
+                : customerQuote.status === 'FX_EXPIRED' && liveFxStatus && !liveFxStatus.isFresh
+                ? 'Price is being refreshed. Please try again in a moment.'
+                : customerQuote.status === 'EVALUATION_ONLY'
+                ? 'Evaluation model reserved for Studio testing.'
+                : isQuotePending || liveCreditCost <= 0
+                ? 'This template is temporarily unavailable right now.'
+                : !hasCredits
+                ? `Requires ${liveCreditCost} credits (Balance: ${userBalance})`
+                : '100% credit refund if generation fails'}
+            </span>
+            {isHiggsfieldMotionTemplate && liveCreditCost > 0 && (
+              <span className="text-stone-300" data-testid="result-length-line-desktop">
+                · Result: {trimmedDuration}s video{hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` (${hfMultiPartQuote.partCount} parts)` : ''} · {liveCreditCost} credits
+              </span>
+            )}
+          </div>
+          </div>
+
+          <div className="space-y-1.5 lg:w-[390px] lg:shrink-0">
           {(() => {
             const isCtaReady =
               !isGenerating &&
@@ -2855,7 +2879,7 @@ export const TemplateDetailModal: React.FC = () => {
             );
           })()}
 
-          <div className="flex items-center justify-center gap-2 flex-wrap text-[10.5px] text-center text-stone-400">
+          <div className="flex lg:hidden items-center justify-center gap-2 flex-wrap text-[10.5px] text-center text-stone-400">
             <span>
               {isCustomerPaused
                 ? 'Templates browsing & My Creations downloads remain active.'
@@ -2874,6 +2898,7 @@ export const TemplateDetailModal: React.FC = () => {
                 · Result: {trimmedDuration}s video{hfMultiPartQuote && hfMultiPartQuote.partCount > 1 ? ` (${hfMultiPartQuote.partCount} parts)` : ''} · {liveCreditCost} credits
               </span>
             )}
+          </div>
           </div>
         </div>
         </div>
