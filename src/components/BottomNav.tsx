@@ -4,7 +4,7 @@ import { Sparkles, Grid, Clapperboard, User, Layers } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const BottomNav: React.FC = () => {
-  const { activeTab, setActiveTab, setStudioSubView, user, triggerHighIntentAction } = useApp();
+  const { activeTab, setActiveTab, setStudioSubView, user, authRestoring, triggerHighIntentAction } = useApp();
   const [scrollingDown, setScrollingDown] = useState(false);
   const lastScrollY = useRef(0);
 
@@ -74,7 +74,7 @@ export const BottomNav: React.FC = () => {
             paddingBottom: scrollingDown ? '6px' : '7px'
           }}
           transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-          className="pointer-events-auto relative flex items-center justify-between w-full max-w-[390px] px-2 rounded-full bg-[#121217]/75 backdrop-blur-2xl border border-white/15 shadow-[0_16px_36px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.18)]"
+          className="pointer-events-auto relative flex items-center justify-between w-full max-w-[390px] lg:max-w-[440px] px-2 rounded-full bg-[#121217]/75 backdrop-blur-2xl border border-white/15 shadow-[0_16px_36px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.18)]"
           aria-label="iPhone Liquid Glass Floating Tab Bar"
         >
           {/* Subtle top edge liquid glass reflection highlight */}
@@ -89,7 +89,7 @@ export const BottomNav: React.FC = () => {
                 key={item.id}
                 whileTap={{ scale: 0.92 }}
                 onClick={() => {
-                  if ((item.id === 'creations' || item.id === 'profile') && !user) {
+                  if ((item.id === 'creations' || item.id === 'profile') && !user && !authRestoring) {
                     triggerHighIntentAction({
                       type: item.id === 'creations' ? 'navigate_creations' : 'navigate_profile'
                     });

@@ -213,7 +213,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
   };
 
   return (
-    <div id="face-swap-scene-gallery" className="relative w-full max-w-5xl mx-auto px-0.5 sm:px-3 space-y-4">
+    <div id="face-swap-scene-gallery" className="relative w-full max-w-5xl md:max-w-7xl mx-auto px-0.5 sm:px-3 md:px-6 lg:px-8 space-y-4">
       {/* Section Header */}
       <div className="flex items-center justify-between px-0.5">
         <div className="flex items-center gap-2 min-w-0">
@@ -260,8 +260,8 @@ export const FaceSwapSceneGallery: React.FC = () => {
               </span>
             </div>
 
-            {/* Horizontal Scroll Row for this Category */}
-            <div className="flex gap-2.5 sm:gap-3 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar">
+            {/* Horizontal Scroll Row on mobile; balanced multi-column grid on tablet/desktop */}
+            <div className="flex gap-2.5 sm:gap-3 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar md:grid md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 md:gap-3.5 lg:gap-4 md:overflow-visible">
               {row.scenes.map((scene) => {
                 const instanceKey = `${row.category}::${scene.id}`;
                 const coordId = `faceswap_gallery_${instanceKey}`;
@@ -302,7 +302,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
                     whileTap={{ scale: 0.97 }}
                     transition={{ type: 'spring', stiffness: 400, damping: 25 }}
                     onContextMenu={(e) => e.preventDefault()}
-                    className={`group relative flex-shrink-0 w-[205px] sm:w-[220px] rounded-[24px] p-[1.5px] transition-all duration-300 select-none protected-media gpu-accelerated focus:outline-none ${
+                    className={`group relative flex-shrink-0 w-[205px] sm:w-[220px] md:w-full rounded-[24px] p-[1.5px] transition-all duration-300 select-none protected-media gpu-accelerated focus:outline-none ${
                       isSelected
                         ? 'luxury-irid-thin-selected faceswap-card-selected-glow'
                         : 'luxury-irid-thin luxury-surface-card'

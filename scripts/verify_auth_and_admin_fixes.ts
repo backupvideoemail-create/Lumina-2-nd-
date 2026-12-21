@@ -201,6 +201,19 @@ async function run() {
     assert.match(src, /authPersistenceWarning/);
     // Make sure hooks remain safe and no raw token is logged
     assert.ok(!src.includes('console.log(token)') && !src.includes('console.log(activeToken)'));
+    // Startup restoration loading state prevents temporary Guest/Sign-In flash
+    assert.match(src, /authRestoring:\s*boolean/);
+    assert.match(src, /useState<boolean>\(true\)/);
+    assert.match(src, /setAuthRestoring\(false\)/);
+    const drawerSrc = read('src/components/Drawer.tsx');
+    assert.match(drawerSrc, /authRestoring/);
+    assert.match(drawerSrc, /Restoring session/);
+    const profileSrc = read('src/views/ProfileView.tsx');
+    assert.match(profileSrc, /authRestoring && !user/);
+    assert.match(profileSrc, /Restoring your session/);
+    assert.match(profileSrc, /\) : authRestoring \?/);
+    const bottomNavSrc = read('src/components/BottomNav.tsx');
+    assert.match(bottomNavSrc, /!user && !authRestoring/);
   });
 
   // 4. Backend /api/auth/me separates transient 503 from 401

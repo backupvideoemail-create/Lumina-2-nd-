@@ -80,7 +80,7 @@ export const BackgroundGenerationPill: React.FC = () => {
     const elapsedText = formatElapsedCompact(primaryJob.createdAt, nowMs);
 
     return (
-      <div className="fixed bottom-[78px] sm:bottom-[84px] inset-x-3 z-40 max-w-md mx-auto pointer-events-none">
+      <div className="fixed bottom-[78px] sm:bottom-[84px] lg:bottom-6 inset-x-3 lg:left-auto lg:right-6 lg:w-[360px] z-40 max-w-md lg:max-w-none mx-auto lg:mx-0 pointer-events-none">
         <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#14141b]/95 backdrop-blur-xl border border-[#d4af37]/40 shadow-[0_12px_30px_rgba(0,0,0,0.85)]">
           <div className="w-8 h-8 rounded-xl bg-[#d4af37]/15 border border-[#d4af37]/30 flex items-center justify-center shrink-0">
             <RefreshCw className="w-4 h-4 text-[#f5d77f] animate-spin" />
@@ -118,7 +118,7 @@ export const BackgroundGenerationPill: React.FC = () => {
     const matchedGen = generations.find((g) => g.id === backgroundJobToast.id);
 
     return (
-      <div className="fixed bottom-[78px] sm:bottom-[84px] inset-x-3 z-40 max-w-md mx-auto pointer-events-none">
+      <div className="fixed bottom-[78px] sm:bottom-[84px] lg:bottom-6 inset-x-3 lg:left-auto lg:right-6 lg:w-[360px] z-40 max-w-md lg:max-w-none mx-auto lg:mx-0 pointer-events-none">
         <div
           className={`pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-2xl backdrop-blur-xl shadow-[0_12px_30px_rgba(0,0,0,0.85)] border ${
             isCompleted

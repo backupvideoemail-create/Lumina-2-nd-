@@ -21,11 +21,13 @@ import { previewLoadScheduler } from '../services/media/previewLoadScheduler';
 interface TemplateCardProps {
   template: Template;
   size?: 'compact' | 'standard' | 'large';
+  fillGrid?: boolean;
 }
 
 export const TemplateCard: React.FC<TemplateCardProps> = memo(({
   template,
-  size = 'standard'
+  size = 'standard',
+  fillGrid = false
 }) => {
   const {
     setSelectedTemplate,
@@ -294,7 +296,9 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
   const wasPaused = videoRef.current?.paused ?? true;
 
   const heightClasses = {
-    compact: 'h-[360px] sm:h-[390px] w-[58vw] max-w-[240px] min-w-[200px] shrink-0',
+    compact: fillGrid
+      ? 'h-[360px] sm:h-[390px] w-[58vw] max-w-[240px] min-w-[200px] shrink-0 md:w-full md:max-w-none md:min-w-0 md:shrink'
+      : 'h-[360px] sm:h-[390px] w-[58vw] max-w-[240px] min-w-[200px] shrink-0',
     standard: 'h-[390px] sm:h-[430px] w-full',
     large: 'h-[440px] sm:h-[480px] w-full'
   };

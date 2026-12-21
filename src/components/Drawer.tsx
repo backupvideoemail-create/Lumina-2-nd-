@@ -28,6 +28,7 @@ export const Drawer: React.FC = () => {
     drawerOpen,
     setDrawerOpen,
     user,
+    authRestoring,
     wallet,
     activeTab,
     setActiveTab,
@@ -116,6 +117,14 @@ export const Drawer: React.FC = () => {
                         <Sparkles className="w-3.5 h-3.5 fill-[#d4af37]" />
                         <span className="font-semibold">{wallet?.balance || 0} Credits</span>
                       </div>
+                    </div>
+                  </div>
+                ) : authRestoring ? (
+                  <div className="flex items-center gap-3" role="status" aria-live="polite">
+                    <div className="w-12 h-12 rounded-xl bg-white/5 border border-white/10 animate-pulse shrink-0" />
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <h4 className="text-sm font-semibold text-stone-200">Restoring session…</h4>
+                      <p className="text-xs text-stone-400">Verifying your account</p>
                     </div>
                   </div>
                 ) : (

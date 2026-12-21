@@ -1263,7 +1263,8 @@ export const TemplateDetailModal: React.FC = () => {
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* 1. TOP IMMERSIVE APP BAR WITH PREV/NEXT NAVIGATION */}
-      <header className="sticky top-0 z-40 flex items-center justify-between px-3 sm:px-4 py-3 bg-[#070609]/90 backdrop-blur-2xl border-b border-white/10">
+      <header className="sticky top-0 z-40 px-3 sm:px-4 lg:px-6 py-3 bg-[#070609]/90 backdrop-blur-2xl border-b border-white/10">
+        <div className="max-w-7xl mx-auto w-full flex items-center justify-between">
         <div className="flex items-center gap-1">
           {/* Close Button */}
           <button
@@ -1296,7 +1297,7 @@ export const TemplateDetailModal: React.FC = () => {
         </div>
 
         {/* Template Title */}
-        <div className="flex flex-col items-center max-w-[190px] sm:max-w-xs text-center truncate">
+        <div className="flex flex-col items-center max-w-[190px] sm:max-w-xs lg:max-w-md text-center truncate">
           <h2 className="text-sm sm:text-base font-extrabold text-white truncate leading-tight">
             {tpl.title}
           </h2>
@@ -1344,6 +1345,7 @@ export const TemplateDetailModal: React.FC = () => {
             <span>{liveCreditCost > 0 ? liveCreditCost : tpl.creditCost}</span>
           </div>
         </div>
+        </div>
       </header>
 
       {/* Hidden File Inputs for Media Selection */}
@@ -1370,7 +1372,9 @@ export const TemplateDetailModal: React.FC = () => {
       />
 
       {/* 2. MAIN SCROLL CONTAINER */}
-      <main className="max-w-lg w-full mx-auto px-4 py-3 space-y-4 pb-40 flex-1">
+      <main className="max-w-lg lg:max-w-6xl xl:max-w-7xl w-full mx-auto px-4 lg:px-6 py-3 lg:py-6 space-y-4 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-8 lg:items-start pb-40 flex-1">
+        {/* LEFT COLUMN (Desktop sticky preview canvas + contextual help) */}
+        <div className="space-y-3 lg:col-span-5 lg:sticky lg:top-20 min-w-0">
         {/* VIDEO TEMPLATE PREVIEW: NEAR FULL-SCREEN MOBILE HEIGHT WITH BEFORE/AFTER TABS */}
         {isVideo ? (
           <section className="space-y-2">
@@ -1417,7 +1421,7 @@ export const TemplateDetailModal: React.FC = () => {
             {/* Video Canvas Container (Responsive Near Full-screen Height) */}
             <div
               onClick={togglePlayPause}
-              className="relative rounded-3xl overflow-hidden bg-black border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.9)] aspect-[9/16] max-h-[75vh] sm:max-h-[82vh] w-full flex items-center justify-center select-none cursor-pointer group"
+              className="relative rounded-3xl overflow-hidden bg-black border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.9)] aspect-[9/16] max-h-[75vh] sm:max-h-[82vh] lg:max-h-[calc(100vh-14rem)] w-full flex items-center justify-center select-none cursor-pointer group"
             >
               {videoError || !currentVideoSrc ? (
                 <div className="flex flex-col items-center justify-center p-6 text-center space-y-3">
@@ -1706,7 +1710,7 @@ export const TemplateDetailModal: React.FC = () => {
             onPointerMove={hasBeforeAfterComparison ? handleSliderPointerMove : undefined}
             onPointerUp={hasBeforeAfterComparison ? handleSliderPointerUp : undefined}
             onPointerCancel={hasBeforeAfterComparison ? handleSliderPointerUp : undefined}
-            className={`relative rounded-3xl overflow-hidden bg-black border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.9)] aspect-[9/16] max-h-[620px] w-full flex items-center justify-center select-none touch-pan-y ${
+            className={`relative rounded-3xl overflow-hidden bg-black border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.9)] aspect-[9/16] max-h-[620px] lg:max-h-[calc(100vh-14rem)] w-full flex items-center justify-center select-none touch-pan-y ${
               hasBeforeAfterComparison ? 'cursor-ew-resize' : ''
             }`}
           >
@@ -1866,7 +1870,10 @@ export const TemplateDetailModal: React.FC = () => {
             nowrap
           />
         </div>
+        </div>
 
+        {/* RIGHT COLUMN (Upload slots, Advanced Settings & customization) */}
+        <div className="space-y-4 lg:col-span-7 min-w-0">
         {/* 3. MULTI-INPUT SLOTS / DIRECT FACE SWAP PHOTOS AREA */}
         <section className="space-y-2.5">
           {isSinglePersonFaceSwap ? (
@@ -2627,10 +2634,11 @@ export const TemplateDetailModal: React.FC = () => {
             </div>
           )}
         </section>
+        </div>
 
         {/* 4. RELATED TEMPLATES SECTION */}
         {relatedTemplates.length > 0 && (
-          <section className="pt-3 space-y-2.5 border-t border-white/10">
+          <section className="pt-3 lg:pt-6 lg:mt-6 lg:col-span-12 space-y-2.5 border-t border-white/10">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-white">
                 Related Templates
@@ -2640,7 +2648,7 @@ export const TemplateDetailModal: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4">
+            <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 lg:mx-0 lg:px-0">
               {relatedTemplates.map((rel) => {
                 const relIsVideo = isVideoTemplateItem(rel);
                 const relStillPoster =
@@ -2723,7 +2731,7 @@ export const TemplateDetailModal: React.FC = () => {
 
         {/* 5. SECONDARY CREATE OWN CTA FOR FACE SWAP TEMPLATES ONLY */}
         {tpl.isFaceSwap && (
-          <section className="pt-3 border-t border-white/10">
+          <section className="pt-3 lg:col-span-12 lg:max-w-xl border-t border-white/10 lg:border-t-0">
             <button
               type="button"
               onClick={handleOpenCreateOwnStudio}
@@ -2745,8 +2753,9 @@ export const TemplateDetailModal: React.FC = () => {
       </main>
 
       {/* 5. STICKY BOTTOM GENERATION CTA */}
-      <footer className="fixed bottom-0 inset-x-0 z-40 p-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
-        <div className="max-w-md mx-auto space-y-1.5">
+      <footer className="fixed bottom-0 inset-x-0 z-40 p-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] lg:px-6 bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
+        <div className="max-w-md lg:max-w-6xl xl:max-w-7xl mx-auto">
+        <div className="space-y-1.5 lg:max-w-xl lg:ml-auto">
           {(isCustomerPaused || isTemplateBlockedForCustomer) && (
             <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -2866,6 +2875,7 @@ export const TemplateDetailModal: React.FC = () => {
               </span>
             )}
           </div>
+        </div>
         </div>
       </footer>
 
