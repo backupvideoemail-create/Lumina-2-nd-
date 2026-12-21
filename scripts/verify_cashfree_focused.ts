@@ -507,6 +507,38 @@ async function run() {
     const g6 = await svc.createCashfreeCheckout(depsIntro, { user: uI, type: 'plan', targetId: 'plan_intro_daily' });
     assert(g6.httpStatus === 409 || g6.httpStatus === 403, 'G6: A second intro purchase is refused (active mandate / claimed offer)');
 
+    // G7: a stale PENDING Razorpay ₹1 intro record must keep blocking a Cashfree intro purchase (no second ₹1, no duplicate mandate).
+    const uG7 = await mkUser('intro_legacy_pending');
+    const legacyIntroId = `sub_rzp_legacy_intro_${Date.now()}`;
+    await db.recordPayment({
+      id: `pay_rec_${legacyIntroId}`,
+      orderId: legacyIntroId,
+      paymentId: legacyIntroId,
+      subscriptionId: legacyIntroId,
+      userId: uG7.id,
+      planId: 'plan_intro_daily',
+      provider: 'razorpay',
+      amount: 1,
+      currency: 'INR',
+      type: 'intro_mandate',
+      status: 'pending',
+      isAutoPay: true,
+      verificationStatus: 'unverified',
+      createdAt: new Date(Date.now() - 3 * 864e5).toISOString(),
+      updatedAt: new Date(Date.now() - 3 * 864e5).toISOString()
+    } as any);
+    gw.calls.length = 0;
+    const g7 = await svc.createCashfreeCheckout(depsIntro, { user: uG7, type: 'plan', targetId: 'plan_intro_daily' });
+    const g7Rec = await db.getPaymentAuthoritative(legacyIntroId);
+    assert(
+      g7.httpStatus === 409 && g7.body.code === 'INTRO_PAYMENT_PENDING_RECONCILIATION' && gw.calls.length === 0,
+      'G7: Stale pending Razorpay ₹1 intro record → Cashfree intro purchase refused (409), Cashfree is never called'
+    );
+    assert(
+      g7Rec?.provider === 'razorpay' && g7Rec.status === 'pending' && g7Rec.verificationStatus === 'unverified' && (await balance(uG7.id)) === 0,
+      'G8: The historical Razorpay record is left untouched (not mutated, not routed to Cashfree) and the wallet is unchanged'
+    );
+
     // =========================================================================================
     console.log('\n--- H. Webhooks (raw body + signature + idempotency) ---');
     const uH = await mkUser('webhook');
@@ -606,6 +638,40 @@ async function run() {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 
+    // H17–H21: remaining subscription events. Every settle event is only a TRIGGER; credits come from Cashfree's own records.
+    const uEx = await mkUser('webhook_exec');
+    const exCheckout = await svc.createCashfreeCheckout(deps, { user: uEx, type: 'plan', targetId: 'plan_weekly_pass' });
+    const subIdEx = exCheckout.body.subscriptionId as string;
+    const exClaim = { subscription_id: subIdEx, cf_payment_id: 'cf_ex_auth', execution_status: 'SUCCESS', payment_status: 'SUCCESS' };
+    w = await svc.processCashfreeWebhook(deps, mkWebhook('SUBSCRIPTION_PAYMENT_EXECUTION_STATUS', exClaim, Date.now(), 'idem-ex-1'));
+    assert(w.httpStatus === 200 && w.body.status === 'pending' && (await balance(uEx.id)) === 0, 'H17: SUBSCRIPTION_PAYMENT_EXECUTION_STATUS claiming SUCCESS while Cashfree shows nothing paid → ZERO credits');
+    gw.setSubStatus(subIdEx, 'ACTIVE');
+    gw.addSubPayment(subIdEx, { cf: 'cf_ex_auth', type: 'AUTH', status: 'SUCCESS', amount: 199 });
+    w = await svc.processCashfreeWebhook(deps, mkWebhook('SUBSCRIPTION_PAYMENT_EXECUTION_STATUS', exClaim, Date.now(), 'idem-ex-2'));
+    assert(w.httpStatus === 200 && w.body.status === 'processed' && (await balance(uEx.id)) === 230, 'H18: SUBSCRIPTION_PAYMENT_EXECUTION_STATUS + a real ₹199 debit at Cashfree → 230 credits once');
+    w = await svc.processCashfreeWebhook(deps, mkWebhook('SUBSCRIPTION_PAYMENT_EXECUTION_STATUS', exClaim, Date.now(), 'idem-ex-3'));
+    assert((await balance(uEx.id)) === 230, 'H19: Redelivered EXECUTION_STATUS with a new idempotency key → no double grant');
+    gw.calls.length = 0;
+    w = await svc.processCashfreeWebhook(deps, mkWebhook('SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS', { subscription_id: subIdEx, notification_status: 'SUCCESS' }, Date.now(), 'idem-nt-1'));
+    assert(w.httpStatus === 200 && w.body.status === 'acknowledged' && gw.calls.length === 0 && (await balance(uEx.id)) === 230, 'H20: SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS is acknowledged only (no Cashfree call, no credits, no state change)');
+    for (const ev of ['SUBSCRIPTION_CONTROLLED_EXECUTION_STATUS', 'SUBSCRIPTION_CONTROLLED_NOTIFICATION_STATUS']) {
+      w = await svc.processCashfreeWebhook(deps, mkWebhook(ev, { subscription_id: subIdEx, execution_status: 'SUCCESS' }, Date.now(), `idem-${ev}`));
+      assert(w.httpStatus === 200 && w.body.status === 'ignored_unsupported_event' && (await balance(uEx.id)) === 230, `H21: ${ev} (merchant-controlled flow, not used by PERIODIC plans) → acknowledged as unsupported, zero effect`);
+    }
+
+    // H22–H24: a renewal whose webhook NEVER arrives is still credited exactly once by the user-triggered reconcile path
+    // (this is what the app's renewal safety net calls — Cashfree does not replay missed subscription webhooks).
+    gw.addSubPayment(subIdEx, { cf: 'cf_ex_renewal1', type: 'CHARGE', status: 'SUCCESS', amount: 199, at: new Date(Date.now() + 7 * 864e5) });
+    const missed1 = await svc.reconcileCashfreeForUser(deps, { userId: uEx.id, subscriptionId: subIdEx });
+    assert(missed1.httpStatus === 200 && (await balance(uEx.id)) === 460, 'H22: Renewal debit with NO webhook is credited (+230) by reconcile, using only Cashfree server-to-server data');
+    const missed2 = await svc.reconcileCashfreeForUser(deps, { userId: uEx.id, subscriptionId: subIdEx });
+    const missed3 = await svc.reconcileCashfreeForUser(deps, { userId: uEx.id, subscriptionId: subIdEx });
+    assert(missed2.httpStatus === 200 && missed3.httpStatus === 200 && (await balance(uEx.id)) === 460, 'H23: Repeating the reconcile (throttled client re-check / late webhook) never grants the same renewal twice');
+    w = await svc.processCashfreeWebhook(deps, mkWebhook('SUBSCRIPTION_PAYMENT_SUCCESS', { subscription_id: subIdEx, cf_payment_id: 'cf_ex_renewal1' }, Date.now(), 'idem-late-1'));
+    assert((await balance(uEx.id)) === 460, 'H24: The late webhook for an already-reconciled renewal adds nothing');
+    const otherUserRecon = await svc.reconcileCashfreeForUser(deps, { userId: uOther.id, subscriptionId: subIdEx });
+    assert(otherUserRecon.httpStatus === 404 && (await balance(uEx.id)) === 460, 'H25: Another user cannot trigger reconcile for my subscription');
+
     // =========================================================================================
     console.log('\n--- I. Cancellation (confirmed state only) ---');
     const wSubForCancel = (await db.getSubscriptionAuthoritative(uM.id))!;
@@ -666,6 +732,26 @@ async function run() {
     assert(!/cf_\$\{|Date\.now\(\)\.toString\(36\)\}\s*`?\s*,\s*paymentSessionId/.test(adapterSrc) && adapterSrc.includes('missing_payment_session') && adapterSrc.includes('missing_subscription_session'), 'K7: No fabricated order/session/subscription IDs — fails closed if Cashfree returns none');
     assert(adapterSrc.includes('timingSafeEqual'), 'K8: Webhook signature compared in constant time');
     assert(!JSON.stringify(cashfreeAdapter.getPublicConfig()).includes('secret'), 'K9: Singleton adapter public config exposes no secret fields');
+    const ctxSrc = read('src/context/AppContext.tsx');
+    const safetyIdx = ctxSrc.indexOf('Cashfree renewal safety net');
+    const safetyEnd = ctxSrc.indexOf('// Initiate Razorpay Checkout Order / Subscription', safetyIdx);
+    const safetySrc = safetyIdx >= 0 && safetyEnd > safetyIdx ? ctxSrc.slice(safetyIdx, safetyEnd) : '';
+    assert(
+      safetyIdx >= 0 &&
+        safetySrc.includes("activeSubscription.provider !== 'cashfree'") &&
+        safetySrc.includes('CASHFREE_RENEWAL_CHECK_INTERVAL_MS') &&
+        safetySrc.includes('lumina_cf_renewal_check_') &&
+        safetySrc.includes('reconcilePayment(undefined, subscriptionId)') &&
+        !/creditWallet|setWallet|addCredits/.test(safetySrc),
+      'K10: Renewal safety net is Cashfree-only, throttled per subscription, only asks the SERVER to reconcile and never touches credits on the client'
+    );
+    const svcSrc = read('src/services/payments/cashfreePaymentService.ts');
+    const settleSet = (/const SUBSCRIPTION_SETTLE_EVENTS = new Set\(\[([\s\S]*?)\]\);/.exec(svcSrc)?.[1] || '');
+    const ackSet = (/const SUBSCRIPTION_ACK_ONLY_EVENTS = new Set\(\[([\s\S]*?)\]\);/.exec(svcSrc)?.[1] || '');
+    assert(
+      settleSet.includes('SUBSCRIPTION_PAYMENT_EXECUTION_STATUS') && ackSet.includes('SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS') && !/CONTROLLED/.test(settleSet + ackSet),
+      'K11: Webhook event sets are exactly as documented (settle incl. EXECUTION_STATUS, ack-only incl. NOTIFICATION_STATUS, CONTROLLED_* deliberately unhandled)'
+    );
   } finally {
     try {
       if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);

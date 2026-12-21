@@ -52,6 +52,11 @@ const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
   'ai_avatar_speak_script'
 ];
 
+// Minimum gap between two "has my Cashfree renewal been charged?" server checks for the same subscription.
+const CASHFREE_RENEWAL_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// A recovery marker (lumina_pending_payment) newer than this means another purchase is still being recovered.
+const CASHFREE_PENDING_MARKER_FRESH_MS = 24 * 60 * 60 * 1000;
+
 // Last REAL public Face Swap catalogue received on this device (used instead of any built-in demo scenes).
 const FACESWAP_SCENES_CACHE_KEY = 'lumina_public_faceswap_scenes_cache';
 const FACESWAP_CATEGORIES_CACHE_KEY = 'lumina_public_faceswap_categories_cache';
@@ -2476,6 +2481,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cancelled = true;
     };
   }, [user?.id]);
+
+  // Cashfree renewal safety net. Cashfree does not replay missed subscription webhooks and the server has no scheduler,
+  // so a weekly/monthly renewal whose webhook never arrived would otherwise stay unpaid in our records until the user
+  // acted. When a Cashfree subscription's next charge date has passed, ask the SERVER to re-read Cashfree (the same
+  // /api/payments/reconcile path: server-to-server check, keyed lock, exactly-once ledger). This never decides anything
+  // on the client, is throttled per subscription (about 6 hours) and does nothing for Razorpay or finished subscriptions.
+  useEffect(() => {
+    if (!user?.id || !activeSubscription) return;
+    if (activeSubscription.provider !== 'cashfree') return;
+    if (activeSubscription.cancelledAt) return;
+    if (!['active', 'past_due', 'grace_period', 'on_hold', 'payment_failed'].includes(String(activeSubscription.status))) return;
+    const subscriptionId = activeSubscription.subscriptionId || activeSubscription.mandateId;
+    const nextChargeMs = Date.parse(String(activeSubscription.nextChargeAt || ''));
+    if (!subscriptionId || !Number.isFinite(nextChargeMs) || Date.now() < nextChargeMs) return;
+
+    const throttleKey = `lumina_cf_renewal_check_${subscriptionId}`;
+    try {
+      // Another purchase is being recovered; let that flow finish first so its marker is not cleared by this check.
+      // A stale marker (older than 24h, or without a timestamp) must not disable the renewal check forever.
+      const rawPending = localStorage.getItem('lumina_pending_payment');
+      if (rawPending) {
+        let markerTs = 0;
+        try { markerTs = Number(JSON.parse(rawPending)?.timestamp) || 0; } catch {}
+        if (markerTs && Date.now() - markerTs < CASHFREE_PENDING_MARKER_FRESH_MS) return;
+      }
+      const last = Number(localStorage.getItem(throttleKey) || 0);
+      if (Number.isFinite(last) && Date.now() - last < CASHFREE_RENEWAL_CHECK_INTERVAL_MS) return;
+      localStorage.setItem(throttleKey, String(Date.now()));
+    } catch {
+      // Storage unavailable: skip rather than risk a request on every render.
+      return;
+    }
+
+    reconcilePayment(undefined, subscriptionId).catch((e) => {
+      console.warn('[Cashfree renewal check] failed:', e);
+    });
+  }, [user?.id, activeSubscription?.provider, activeSubscription?.subscriptionId, activeSubscription?.mandateId, activeSubscription?.nextChargeAt, activeSubscription?.status, activeSubscription?.cancelledAt]);
 
   // Initiate Razorpay Checkout Order / Subscription
   const initiateCheckout = async (

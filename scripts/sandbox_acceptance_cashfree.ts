@@ -7,13 +7,19 @@
  * Safety:
  *  - Refuses to run unless CASHFREE_ENVIRONMENT is explicitly "sandbox" (never touches api.cashfree.com).
  *  - Exits 2 (BLOCKED) when credentials are missing. Credential values are never printed or logged.
- *  - Calls only the adapter (orders, plans, subscriptions, cancel). It never touches Firestore, wallets,
- *    credits or the Razorpay path, and moves no real money (nothing is authorised or charged here).
+ *  - Part 1 (S1-S6) calls only the adapter (orders, plans, subscriptions, cancel).
+ *  - Part 2 (SV1-SV10) drives the real service layer (checkout, settle, signed webhooks, reconcile, cancel) against the
+ *    real Sandbox API but with a THROWAWAY in-memory/temp-file database. It refuses to run unless the isolated test
+ *    environment is active (npm run test:cashfree-sandbox sets it), so it can never write to Firestore, a real wallet,
+ *    real credits or the Razorpay path. Nothing is authorised or charged here, so no money moves.
  *
  * What this CANNOT prove (needs a human/UPI simulator or a public webhook URL) is listed as MANUAL at the end.
  * Mock PASS != Sandbox PASS != Production PASS.
  */
 import crypto from 'crypto';
+import os from 'os';
+import path from 'path';
+import fs from 'fs';
 import {
   CashfreeAdapter,
   CashfreeApiError,
@@ -21,7 +27,16 @@ import {
   readCashfreeConfig
 } from '../src/services/payments/cashfreeAdapter.ts';
 import { CENTRAL_SUBSCRIPTION_PLANS } from '../src/config/subscriptionConfig.ts';
-import { computeFirstChargeMs, getCashfreePlanDefinition } from '../src/services/payments/cashfreePaymentService.ts';
+import {
+  cancelCashfreeSubscriptionForUser,
+  computeFirstChargeMs,
+  createCashfreeCheckout,
+  getCashfreePlanDefinition,
+  processCashfreeWebhook,
+  reconcileCashfreeForUser,
+  settleCashfreeOrder,
+  settleCashfreeSubscription
+} from '../src/services/payments/cashfreePaymentService.ts';
 
 type Status = 'PASS' | 'FAIL' | 'INFO' | 'MANUAL';
 export interface SandboxResult {
@@ -38,6 +53,212 @@ const mask = (value: string | undefined) => (value ? `${value.slice(0, 4)}...(${
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const describeError = (err: any) =>
   err instanceof CashfreeApiError ? `HTTP ${err.status} ${err.code || ''} ${err.message}`.trim() : String(err?.message || err);
+
+
+// ------------------------------------------------------------------------------------------------
+// Part 2 — service layer against the REAL Sandbox API with a throwaway database
+// ------------------------------------------------------------------------------------------------
+async function runServiceLevelSandbox(
+  adapter: CashfreeAdapter,
+  webhookSecret: string,
+  rec: (id: string, status: Status, detail: string) => void,
+  step: (id: string, fn: () => Promise<void>) => Promise<void>,
+  stamp: number
+): Promise<void> {
+  if (process.env.IS_ISOLATED_TEST !== 'true' && process.env.NODE_ENV !== 'test') {
+    rec('SV0 isolated database guard', 'FAIL', 'Refusing to run service-level checks: isolated test environment is not active (use npm run test:cashfree-sandbox). No database was touched.');
+    return;
+  }
+  const { ProductionDatabase } = await import('../src/services/db/database.ts');
+  const dbPath = path.join(os.tmpdir(), `cashfree_sandbox_acceptance_${stamp}.json`);
+  const db = new ProductionDatabase(dbPath);
+  const deps = { db, adapter } as any;
+  const cfg = adapter.getConfig();
+  const sign = (raw: string, ts: string) => crypto.createHmac('sha256', webhookSecret).update(ts + raw).digest('base64');
+  const webhook = (type: string, data: any, idem: string) => {
+    const raw = JSON.stringify({ type, event_time: new Date().toISOString(), data });
+    const ts = String(Date.now());
+    return { rawBody: Buffer.from(raw), headers: { 'x-webhook-signature': sign(raw, ts), 'x-webhook-timestamp': ts, 'x-idempotency-key': idem } };
+  };
+  const balanceOf = async (userId: string) => (await db.getWalletAuthoritative(userId)).balance;
+  const mkUser = async (label: string) => {
+    const created = await db.getOrCreateUserAsync({ firebaseUid: `uid_sbx_${label}_${stamp}`, email: CUSTOMER_EMAIL, name: `Sandbox ${label}` });
+    const user = created.user;
+    user.phone = CUSTOMER_PHONE;
+    await db.saveUser(user);
+    return user;
+  };
+
+  try {
+    // SV1-SV5: weekly subscription through checkout + settle + signed webhooks (nothing is authorised, so nothing may be credited)
+    const subUser = await mkUser('weekly');
+    let subscriptionId = '';
+    await step('SV1 weekly checkout', async () => {
+      const checkout = await createCashfreeCheckout(deps, { user: subUser, type: 'plan', targetId: 'plan_weekly_pass' });
+      subscriptionId = String(checkout.body.subscriptionId || '');
+      rec('SV1.1 checkout returns a real subscription session', checkout.httpStatus === 200 && Boolean(checkout.body.subscriptionSessionId) && Boolean(subscriptionId) ? 'PASS' : 'FAIL', `http=${checkout.httpStatus} sub=${subscriptionId || '-'} session=${mask(checkout.body.subscriptionSessionId)}`);
+      const stored = subscriptionId ? await db.getPaymentAuthoritative(subscriptionId) : null;
+      rec('SV1.2 pending record stored for the user (provider=cashfree)', stored?.provider === 'cashfree' && stored.status === 'pending' && stored.userId === subUser.id ? 'PASS' : 'FAIL', `provider=${stored?.provider} status=${stored?.status}`);
+    });
+
+    if (subscriptionId) {
+      await step('SV2 settle unauthorised subscription', async () => {
+        const first = await settleCashfreeSubscription(deps, { subscriptionId, expectedUserId: subUser.id });
+        const second = await settleCashfreeSubscription(deps, { subscriptionId, expectedUserId: subUser.id });
+        rec('SV2.1 un-authorised subscription grants ZERO credits (pending)', first.httpStatus === 202 && second.httpStatus === 202 && (await balanceOf(subUser.id)) === 0 ? 'PASS' : 'FAIL', `first=${first.httpStatus}/${first.body.status} second=${second.httpStatus}/${second.body.status} balance=${await balanceOf(subUser.id)}`);
+      });
+
+      await step('SV3 signed webhooks', async () => {
+        const bad = webhook('SUBSCRIPTION_PAYMENT_SUCCESS', { subscription_id: subscriptionId }, `sbx-bad-${stamp}`);
+        bad.headers['x-webhook-signature'] = `${bad.headers['x-webhook-signature'].slice(0, -2)}AA`;
+        const rejected = await processCashfreeWebhook(deps, bad);
+        rec('SV3.1 tampered signature rejected (401), nothing processed', rejected.httpStatus === 401 ? 'PASS' : 'FAIL', `http=${rejected.httpStatus}`);
+
+        const claim = await processCashfreeWebhook(deps, webhook('SUBSCRIPTION_PAYMENT_SUCCESS', { subscription_id: subscriptionId, payment_status: 'SUCCESS' }, `sbx-claim-${stamp}`));
+        rec('SV3.2 signed event CLAIMING success while Cashfree shows nothing paid → ZERO credits', claim.httpStatus === 200 && claim.body.status === 'pending' && (await balanceOf(subUser.id)) === 0 ? 'PASS' : 'FAIL', `http=${claim.httpStatus} status=${claim.body.status} balance=${await balanceOf(subUser.id)}`);
+
+        const duplicate = await processCashfreeWebhook(deps, webhook('SUBSCRIPTION_PAYMENT_SUCCESS', { subscription_id: subscriptionId, payment_status: 'SUCCESS' }, `sbx-claim-${stamp}`));
+        rec('SV3.3 duplicate delivery is harmless (still ZERO credits)', duplicate.httpStatus === 200 && (await balanceOf(subUser.id)) === 0 ? 'PASS' : 'FAIL', `http=${duplicate.httpStatus} status=${duplicate.body.status}`);
+
+        const exec = await processCashfreeWebhook(deps, webhook('SUBSCRIPTION_PAYMENT_EXECUTION_STATUS', { subscription_id: subscriptionId, execution_status: 'SUCCESS' }, `sbx-exec-${stamp}`));
+        rec('SV3.4 SUBSCRIPTION_PAYMENT_EXECUTION_STATUS is only a trigger (ZERO credits without a real debit)', exec.httpStatus === 200 && (await balanceOf(subUser.id)) === 0 ? 'PASS' : 'FAIL', `http=${exec.httpStatus} status=${exec.body.status}`);
+
+        const notify = await processCashfreeWebhook(deps, webhook('SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS', { subscription_id: subscriptionId, notification_status: 'SUCCESS' }, `sbx-notify-${stamp}`));
+        rec('SV3.5 SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS acknowledged only', notify.httpStatus === 200 && notify.body.status === 'acknowledged' ? 'PASS' : 'FAIL', `http=${notify.httpStatus} status=${notify.body.status}`);
+
+        const controlled = await processCashfreeWebhook(deps, webhook('SUBSCRIPTION_CONTROLLED_EXECUTION_STATUS', { subscription_id: subscriptionId }, `sbx-ctrl-${stamp}`));
+        rec('SV3.6 SUBSCRIPTION_CONTROLLED_* not handled (controlled flow unused), zero effect', controlled.httpStatus === 200 && controlled.body.status === 'ignored_unsupported_event' ? 'PASS' : 'FAIL', `http=${controlled.httpStatus} status=${controlled.body.status}`);
+
+        const unknown = await processCashfreeWebhook(deps, webhook('SUBSCRIPTION_STATUS_CHANGED', { subscription_id: `aps_sbx_unknown_${stamp}` }, `sbx-unknown-${stamp}`));
+        rec('SV3.7 event for an unknown subscription acknowledged, no retry storm', unknown.httpStatus === 200 && unknown.body.status === 'ignored_unknown_reference' ? 'PASS' : 'FAIL', `http=${unknown.httpStatus} status=${unknown.body.status}`);
+      });
+
+      await step('SV4 cross-user isolation', async () => {
+        const other = await mkUser('other');
+        const wrongUser = await reconcileCashfreeForUser(deps, { userId: other.id, subscriptionId });
+        rec('SV4.1 another user cannot reconcile/settle my subscription', wrongUser.httpStatus === 404 ? 'PASS' : 'FAIL', `http=${wrongUser.httpStatus}`);
+      });
+
+      // SV5: service-level cancel. A local ACTIVE record points at the real Sandbox subscription; the app may only report
+      // success (and mark it cancelled) when Cashfree itself confirms a cancelled state.
+      await step('SV5 cancel through the service', async () => {
+        const nowIso = new Date().toISOString();
+        await db.setSubscription({
+          id: `sbx_local_${subscriptionId}`,
+          userId: subUser.id,
+          planId: 'plan_weekly_pass',
+          planName: 'Creator Weekly',
+          provider: 'cashfree',
+          mandateId: subscriptionId,
+          subscriptionId,
+          status: 'active',
+          startAt: nowIso,
+          nextChargeAt: new Date(Date.now() + 7 * 864e5).toISOString(),
+          renewalAmount: 199,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          paidThroughAt: new Date(Date.now() + 7 * 864e5).toISOString()
+        } as any);
+        const sub = (await db.getSubscriptionAuthoritative(subUser.id))!;
+        const result = await cancelCashfreeSubscriptionForUser(deps, { sub: { ...sub } });
+        const after = await db.getSubscriptionAuthoritative(subUser.id);
+        const consistent = result.body.success === true ? after?.status === 'cancelled' && result.body.providerConfirmed === true : after?.status !== 'cancelled';
+        rec('SV5.1 success reported ONLY with Cashfree confirmation; otherwise local state unchanged', consistent ? 'PASS' : 'FAIL', `http=${result.httpStatus} success=${result.body.success} pending=${result.body.pending ?? false} localStatus=${after?.status}`);
+      });
+    }
+
+    // SV6-SV8: one-time top-up order through the service (entitled customer only)
+    await step('SV6 top-up order', async () => {
+      const topUser = await mkUser('topup');
+      const noPlan = await createCashfreeCheckout(deps, { user: topUser, type: 'topup', targetId: 'topup_49' });
+      rec('SV6.1 top-up without an active plan is refused (no Cashfree order created)', noPlan.httpStatus === 403 ? 'PASS' : 'FAIL', `http=${noPlan.httpStatus}`);
+
+      const nowIso = new Date().toISOString();
+      await db.setSubscription({
+        id: `sbx_entitled_${topUser.id}`,
+        userId: topUser.id,
+        planId: 'plan_weekly_pass',
+        planName: 'Creator Weekly',
+        provider: 'razorpay', // local fixture only; proves a legacy plan still entitles top-ups
+        mandateId: `sbx_entitled_${topUser.id}`,
+        status: 'active',
+        startAt: nowIso,
+        nextChargeAt: new Date(Date.now() + 7 * 864e5).toISOString(),
+        renewalAmount: 199,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        paidThroughAt: new Date(Date.now() + 7 * 864e5).toISOString()
+      } as any);
+      const checkout = await createCashfreeCheckout(deps, { user: topUser, type: 'topup', targetId: 'topup_49' });
+      const orderId = String(checkout.body.orderId || '');
+      rec('SV6.2 entitled top-up returns a real payment_session_id for exactly Rs 49 / 45 credits', checkout.httpStatus === 200 && Boolean(checkout.body.paymentSessionId) && checkout.body.amount === 49 && checkout.body.credits === 45 ? 'PASS' : 'FAIL', `http=${checkout.httpStatus} order=${orderId || '-'} session=${mask(checkout.body.paymentSessionId)} amount=${checkout.body.amount} credits=${checkout.body.credits}`);
+      if (!orderId) return;
+
+      const before = await balanceOf(topUser.id);
+      const settled = await settleCashfreeOrder(deps, { orderId, expectedUserId: topUser.id });
+      rec('SV7.1 unpaid order → pending, ZERO credits', settled.httpStatus === 202 && (await balanceOf(topUser.id)) === before ? 'PASS' : 'FAIL', `http=${settled.httpStatus} status=${settled.body.status} balance=${await balanceOf(topUser.id)}`);
+
+      const claim = await processCashfreeWebhook(deps, webhook('PAYMENT_SUCCESS_WEBHOOK', { order: { order_id: orderId } }, `sbx-order-${stamp}`));
+      rec('SV7.2 signed PAYMENT_SUCCESS_WEBHOOK for an unpaid order → ZERO credits', claim.httpStatus === 200 && (await balanceOf(topUser.id)) === before ? 'PASS' : 'FAIL', `http=${claim.httpStatus} status=${claim.body.status}`);
+
+      rec('SV8 exactly-once credit with a real payment', 'MANUAL', 'Needs a Sandbox card/UPI payment on this order (checkout page). After paying, run settleCashfreeOrder repeatedly and confirm the wallet gains exactly 45 credits once.');
+    });
+
+    // SV9: legacy Razorpay records are never handled by Cashfree
+    await step('SV9 legacy Razorpay record', async () => {
+      const legacyUser = await mkUser('legacy');
+      const legacyOrder = `order_legacy_sbx_${stamp}`;
+      await db.recordPayment({
+        id: `pay_rec_${legacyOrder}`,
+        orderId: legacyOrder,
+        paymentId: legacyOrder,
+        userId: legacyUser.id,
+        planId: 'topup_49',
+        provider: 'razorpay',
+        amount: 49,
+        currency: 'INR',
+        type: 'one_time',
+        status: 'pending',
+        isAutoPay: false,
+        verificationStatus: 'unverified',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      } as any);
+      const reconciled = await reconcileCashfreeForUser(deps, { userId: legacyUser.id, orderId: legacyOrder });
+      const settled = await settleCashfreeOrder(deps, { orderId: legacyOrder, expectedUserId: legacyUser.id });
+      const record = await db.getPaymentAuthoritative(legacyOrder);
+      rec('SV9.1 provider=razorpay record is NOT touched by the Cashfree path', reconciled.httpStatus === 404 && settled.httpStatus === 404 && record?.status === 'pending' && (await balanceOf(legacyUser.id)) === 0 ? 'PASS' : 'FAIL', `reconcile=${reconciled.httpStatus} settle=${settled.httpStatus} recordStatus=${record?.status}`);
+    });
+
+    // SV10: duplicate-mandate protection
+    await step('SV10 active mandate guard', async () => {
+      const guardUser = await mkUser('guard');
+      const nowIso = new Date().toISOString();
+      await db.setSubscription({
+        id: `sbx_guard_${guardUser.id}`,
+        userId: guardUser.id,
+        planId: 'plan_weekly_pass',
+        planName: 'Creator Weekly',
+        provider: 'razorpay',
+        mandateId: `sbx_guard_${guardUser.id}`,
+        status: 'active',
+        startAt: nowIso,
+        nextChargeAt: new Date(Date.now() + 7 * 864e5).toISOString(),
+        renewalAmount: 199,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        paidThroughAt: new Date(Date.now() + 7 * 864e5).toISOString()
+      } as any);
+      const second = await createCashfreeCheckout(deps, { user: guardUser, type: 'plan', targetId: 'plan_monthly_pass' });
+      rec('SV10.1 an existing live (legacy Razorpay) mandate blocks a second Cashfree subscription (409)', second.httpStatus === 409 && second.body.code === 'EXISTING_SUBSCRIPTION_ACTIVE' ? 'PASS' : 'FAIL', `http=${second.httpStatus} code=${second.body.code}`);
+    });
+  } finally {
+    try {
+      if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+    } catch {}
+    rec('SV-env', 'INFO', `service-level checks used ${cfg.environment} (${cfg.baseUrl}) with a throwaway database; no Firestore, wallet or Razorpay data was read or written.`);
+  }
+}
 
 export async function runSandboxAcceptance(
   adapter: CashfreeAdapter,
@@ -165,6 +386,9 @@ export async function runSandboxAcceptance(
     });
   }
 
+  // Part 2 — service layer (checkout / settle / webhooks / reconcile / cancel / legacy / duplicate-mandate guard)
+  await runServiceLevelSandbox(adapter, webhookSecret, rec, step, stamp);
+
   // S6 — webhook signature with the REAL secret (signed locally; no network)
   await step('S6 webhook signature', async () => {
     const body = JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: { order: { order_id: `aps_sbx_ord_${stamp}` } } });
@@ -182,7 +406,9 @@ export async function runSandboxAcceptance(
     'M2 Real Rs 1 initial debit (Double Bonanza): after M1 on the intro subscription, read /subscriptions/{id}/payments and confirm an AUTH payment of exactly 1.00 with status SUCCESS (not refunded/held).',
     'M3 First Rs 499 charge exactly 24h after authorisation and every 7 days after: read payment_schedule_date values; needs Cashfree written confirmation for this merchant (NPCI UPI Autopay scheduling is date-granular).',
     'M4 Real webhook delivery: register https://<deployed host>/api/payments/cashfree/webhook in the Cashfree dashboard (needs a deployed or tunnelled HTTPS endpoint) and confirm signature check + exactly-once credit.',
-    'M5 Merchant-level Subscriptions / UPI AutoPay Production activation and mandate import: Cashfree written confirmation (Support ticket).'
+    'M5 Merchant-level Subscriptions / UPI AutoPay Production activation and mandate import: Cashfree written confirmation (Support ticket).',
+    'M6 Renewal and failed renewal: after M1, wait for (or have Cashfree Sandbox trigger) the next debit; confirm a CHARGE row appears under /subscriptions/{id}/payments, that settle credits exactly once, and that a FAILED charge leaves credits unchanged and marks the plan past_due.',
+    'M7 Webhook signature formula on REAL Sandbox deliveries: confirm both dashboard tabs (Payment Gateway and Subscriptions) send JSON with x-webhook-signature + x-webhook-timestamp verified as HMAC-SHA256(base64) of timestamp+rawBody (the official skill and SDK) — one docs page also shows a timestamp+"."+body variant, so a real delivery must confirm which one applies before Production.'
   ];
   manual.forEach((line) => rec(line.slice(0, 2) + ' (not run)', 'MANUAL', line.slice(3)));
 

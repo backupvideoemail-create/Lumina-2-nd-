@@ -930,15 +930,24 @@ export async function reconcileCashfreeForUser(
 // ------------------------------------------------------------------------------------------------
 // 5. Signed webhook processing
 // ------------------------------------------------------------------------------------------------
+// Every settle event is only a TRIGGER: settleCashfreeSubscription re-reads the subscription and its
+// payments from Cashfree server-to-server and decides credits from that, never from the webhook body.
+// SUBSCRIPTION_PAYMENT_EXECUTION_STATUS is included so a debit result is picked up immediately; if its
+// payload carries no subscription id it is acknowledged and ignored (see processCashfreeWebhook).
 const SUBSCRIPTION_SETTLE_EVENTS = new Set([
   'SUBSCRIPTION_AUTH_STATUS',
   'SUBSCRIPTION_PAYMENT_SUCCESS',
   'SUBSCRIPTION_PAYMENT_FAILED',
   'SUBSCRIPTION_PAYMENT_CANCELLED',
-  'SUBSCRIPTION_STATUS_CHANGED'
+  'SUBSCRIPTION_STATUS_CHANGED',
+  'SUBSCRIPTION_PAYMENT_EXECUTION_STATUS'
 ]);
+// Informational events: acknowledged (so Cashfree stops redelivering) but never grant or change anything.
+// SUBSCRIPTION_CONTROLLED_* are intentionally NOT handled: they belong to the merchant-controlled
+// (ON_DEMAND, account-manager-enabled) flow, which AI Prime Studio does not use (PERIODIC plans only).
 const SUBSCRIPTION_ACK_ONLY_EVENTS = new Set([
   'SUBSCRIPTION_PAYMENT_NOTIFICATION_INITIATED',
+  'SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS',
   'SUBSCRIPTION_REFUND_STATUS',
   'SUBSCRIPTION_CARD_EXPIRY_REMINDER'
 ]);
