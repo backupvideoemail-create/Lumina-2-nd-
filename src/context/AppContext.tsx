@@ -153,6 +153,7 @@ import type { GeminiPresetVoiceId } from '../config/avatarVoiceCatalog';
 import { mediaPlaybackCoordinator } from '../services/media/mediaPlaybackManager';
 import {
   auth,
+  authPersistencePromise,
   getRedirectResult,
   onAuthStateChanged,
   signOut,
@@ -165,7 +166,6 @@ import {
   clearStoredSessionToken,
   exchangeFirebaseSessionWithRetry,
   getSessionStorageDiagnostics,
-  getStoredPersistenceMode,
   getStoredSessionToken,
   PENDING_AUTH_ACTION_STORAGE_KEY,
   REDIRECT_AUTH_IN_PROGRESS_KEY,
@@ -1073,12 +1073,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const waitForInitialFirebaseAuth = useCallback(async (timeoutMs: number = 2500): Promise<void> => {
+  const waitForInitialFirebaseAuth = useCallback(async (timeoutMs: number = 6000): Promise<void> => {
     if (authInitializedRef.current) return;
     const readyPromise = authReadyPromiseRef.current;
-    if (!readyPromise) return;
+    const combinedReady = Promise.allSettled([
+      authPersistencePromise,
+      readyPromise ?? Promise.resolve()
+    ]);
     await Promise.race([
-      readyPromise,
+      combinedReady,
       new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
     ]);
   }, []);
@@ -1493,80 +1496,103 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   // Shared Firebase silent session recovery helper (resets UID lock on transient network/5xx failures)
-  const attemptFirebaseSessionRecovery = useCallback(async (triggerSource: string): Promise<string | null> => {
-    const fbUser = auth.currentUser;
-    if (
-      !fbUser ||
-      explicitLogoutRef.current ||
-      sessionRecoveryInFlightRef.current ||
-      sessionRecoveryAttemptedForUidRef.current === fbUser.uid
-    ) {
-      return null;
-    }
+  const attemptFirebaseSessionRecovery = useCallback(
+    async (
+      triggerSource: string,
+      options?: { allowRetryForSameUid?: boolean; forceRefreshIdToken?: boolean }
+    ): Promise<string | null> => {
+      const fbUser = auth.currentUser;
+      const allowRetryForSameUid = Boolean(options?.allowRetryForSameUid);
+      if (
+        !fbUser ||
+        explicitLogoutRef.current ||
+        sessionRecoveryInFlightRef.current ||
+        (!allowRetryForSameUid && sessionRecoveryAttemptedForUidRef.current === fbUser.uid)
+      ) {
+        return null;
+      }
 
-    sessionRecoveryInFlightRef.current = true;
-    sessionRecoveryAttemptedForUidRef.current = fbUser.uid;
-    let transientFailure = false;
-    try {
-      const freshIdToken = await fbUser.getIdToken(true);
-      const recovered = await exchangeFirebaseSessionWithRetry({
-        idToken: freshIdToken,
-        firebaseUid: fbUser.uid,
-        email: fbUser.email,
-        name: fbUser.displayName,
-        avatar: fbUser.photoURL,
-        authPolicy: AUTH_POLICY.googleOnly ? 'google_only' : 'multi'
-      });
-      if (recovered.ok && recovered.data?.success && recovered.data?.cloudPersisted === true) {
-        const persistStatus = await ensureAuthBestPersistence();
-        const activeMode: 'local' | 'session' | 'none' =
-          persistStatus.mode === 'none'
-            ? 'none'
-            : persistStatus.mode === 'session'
-              ? 'session'
-              : getStoredPersistenceMode();
-        const writeRes = setStoredSessionToken(recovered.data.token, activeMode);
-        if (writeRes.effectiveMode === 'session') {
-          setAuthPersistenceWarning(
-            persistStatus.warning ||
-              'Session-only login: persistent browser storage is unavailable. Sign-in stays active only until this tab/browser closes.'
-          );
-        } else if (writeRes.effectiveMode === 'none') {
-          setAuthPersistenceWarning(
-            'Browser storage rejected the session token. Durable login is unavailable on this browser/webview.'
-          );
-        } else {
-          setAuthPersistenceWarning(null);
-        }
-        updateAuthDiagnostic({
-          persistenceMode: writeRes.effectiveMode === 'local' ? 'LOCAL' : writeRes.effectiveMode === 'session' ? 'SESSION' : 'NONE',
-          firebaseStorageKind: persistStatus.storageKind ?? null,
-          firebaseAuthUserRestored: 'YES',
-          backendTokenPresent: 'YES',
-          storageReadBackVerified: writeRes.readBackVerified
+      sessionRecoveryInFlightRef.current = true;
+      sessionRecoveryAttemptedForUidRef.current = fbUser.uid;
+      let transientFailure = false;
+      try {
+        // Prefer cached valid ID token on cold PWA launch to avoid failing on slow/initializing mobile networks;
+        // force a network refresh only when requested or after an explicit 401 from /api/auth/firebase-session.
+        const useForcedRefresh = Boolean(options?.forceRefreshIdToken);
+        let freshIdToken = await fbUser.getIdToken(useForcedRefresh);
+        let recovered = await exchangeFirebaseSessionWithRetry({
+          idToken: freshIdToken,
+          firebaseUid: fbUser.uid,
+          email: fbUser.email,
+          name: fbUser.displayName,
+          avatar: fbUser.photoURL,
+          authPolicy: AUTH_POLICY.googleOnly ? 'google_only' : 'multi'
         });
-        setUser(recovered.data.user);
-        return recovered.data.token;
+        if (!recovered.ok && recovered.status === 401 && !useForcedRefresh) {
+          freshIdToken = await fbUser.getIdToken(true);
+          recovered = await exchangeFirebaseSessionWithRetry({
+            idToken: freshIdToken,
+            firebaseUid: fbUser.uid,
+            email: fbUser.email,
+            name: fbUser.displayName,
+            avatar: fbUser.photoURL,
+            authPolicy: AUTH_POLICY.googleOnly ? 'google_only' : 'multi'
+          });
+        }
+        if (recovered.ok && recovered.data?.success && recovered.data?.cloudPersisted === true) {
+          const persistStatus = await ensureAuthBestPersistence();
+          // Always honor current durable persistence mode ('local') so a past transient 'session'/'none' flag
+          // cannot permanently trap recovered tokens in volatile sessionStorage.
+          const activeMode: 'local' | 'session' | 'none' =
+            persistStatus.mode === 'none'
+              ? 'none'
+              : persistStatus.mode === 'session'
+                ? 'session'
+                : 'local';
+          const writeRes = setStoredSessionToken(recovered.data.token, activeMode);
+          if (writeRes.effectiveMode === 'session') {
+            setAuthPersistenceWarning(
+              persistStatus.warning ||
+                'Session-only login: persistent browser storage is unavailable. Sign-in stays active only until this tab/browser closes.'
+            );
+          } else if (writeRes.effectiveMode === 'none') {
+            setAuthPersistenceWarning(
+              'Browser storage rejected the session token. Durable login is unavailable on this browser/webview.'
+            );
+          } else {
+            setAuthPersistenceWarning(null);
+          }
+          updateAuthDiagnostic({
+            persistenceMode: writeRes.effectiveMode === 'local' ? 'LOCAL' : writeRes.effectiveMode === 'session' ? 'SESSION' : 'NONE',
+            firebaseStorageKind: persistStatus.storageKind ?? null,
+            firebaseAuthUserRestored: 'YES',
+            backendTokenPresent: 'YES',
+            storageReadBackVerified: writeRes.readBackVerified
+          });
+          setUser(recovered.data.user);
+          return recovered.data.token;
+        }
+        if (recovered.status === 0 || recovered.status >= 500) {
+          transientFailure = true;
+        }
+        return null;
+      } catch (recoverErr: any) {
+        const errCode = String(recoverErr?.code || '');
+        if (errCode !== 'auth/user-token-expired' && errCode !== 'auth/user-disabled' && errCode !== 'auth/invalid-user-token') {
+          transientFailure = true;
+        }
+        console.warn(`[AppContext] Firebase silent session recovery (${triggerSource}) failed:`, recoverErr);
+        return null;
+      } finally {
+        sessionRecoveryInFlightRef.current = false;
+        if (transientFailure) {
+          // Allow automatic retry on future focus, online reconnect, or refreshUserData calls
+          sessionRecoveryAttemptedForUidRef.current = null;
+        }
       }
-      if (recovered.status === 0 || recovered.status >= 500) {
-        transientFailure = true;
-      }
-      return null;
-    } catch (recoverErr: any) {
-      const errCode = String(recoverErr?.code || '');
-      if (errCode !== 'auth/user-token-expired' && errCode !== 'auth/user-disabled' && errCode !== 'auth/invalid-user-token') {
-        transientFailure = true;
-      }
-      console.warn(`[AppContext] Firebase silent session recovery (${triggerSource}) failed:`, recoverErr);
-      return null;
-    } finally {
-      sessionRecoveryInFlightRef.current = false;
-      if (transientFailure) {
-        // Allow automatic retry on future focus, online reconnect, or refreshUserData calls
-        sessionRecoveryAttemptedForUidRef.current = null;
-      }
-    }
-  }, [updateAuthDiagnostic]);
+    },
+    [updateAuthDiagnostic]
+  );
 
   // Fetch User & Wallet (Only if session token exists; wait for Firebase Auth restoration before declaring Guest)
   const refreshUserData = useCallback(async () => {
@@ -1605,8 +1631,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const handleConfirmedUnauthorizedMe = async (stage: string, status: number): Promise<Response | null> => {
         console.warn(`[AppContext] Server confirmed backend token invalid/expired (HTTP ${status} at ${stage}). Waiting for Firebase auth restoration before clearing.`);
         updateAuthDiagnostic({ meHttpStatus: status, meErrorCode: 'AUTH_SESSION_INVALID' });
-        await waitForInitialFirebaseAuth(2500);
-        const recoveredToken = await attemptFirebaseSessionRecovery(stage);
+        await waitForInitialFirebaseAuth(6000);
+        const recoveredToken = await attemptFirebaseSessionRecovery(stage, { allowRetryForSameUid: true });
         if (recoveredToken) {
           activeToken = recoveredToken;
           return await fetch('/api/auth/me', {

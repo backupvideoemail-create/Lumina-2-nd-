@@ -48,35 +48,60 @@ function createMockStorage(mode: 'ok' | 'throw' | 'drop') {
 }
 
 async function run() {
-  // 1. Firebase 3-tier durable persistence chain
-  await test('firebaseClient exports indexedDBLocalPersistence and uses 3-tier durable-first chain', async () => {
+  // 1. Firebase initializeAuth (browserPopupRedirectResolver + IndexedDB-first) & no-downgrade persistence chain
+  await test('firebaseClient initializes single Auth with browserPopupRedirectResolver, IndexedDB-first chain, and never downgrades active IndexedDB', async () => {
     const src = read('src/services/firebase/firebaseClient.ts');
+    assert.match(src, /import\s*\{[\s\S]*initializeAuth[\s\S]*\}\s*from\s*'firebase\/auth'/);
+    assert.match(src, /import\s*\{[\s\S]*browserPopupRedirectResolver[\s\S]*\}\s*from\s*'firebase\/auth'/);
     assert.match(src, /import\s*\{[\s\S]*indexedDBLocalPersistence[\s\S]*\}\s*from\s*'firebase\/auth'/);
     assert.match(src, /export\s*\{[\s\S]*indexedDBLocalPersistence[\s\S]*\}/);
+    assert.match(src, /popupRedirectResolver:\s*browserPopupRedirectResolver/);
+    assert.match(src, /persistence:\s*\[\s*indexedDBLocalPersistence,\s*browserLocalPersistence,\s*browserSessionPersistence\s*\]/);
+    assert.ok(
+      !/export const authPersistencePromise[\s\S]{0,200}setPersistence\(auth,\s*browserLocalPersistence\)/.test(src),
+      'Module load must never call setPersistence(auth, browserLocalPersistence)'
+    );
+    assert.ok(
+      !/export async function ensureAuthLocalPersistence[\s\S]{0,300}setPersistence\(auth,\s*browserLocalPersistence\)/.test(src),
+      'ensureAuthLocalPersistence must never downgrade active IndexedDB to browserLocalPersistence'
+    );
     assert.match(src, /getFirebaseAuthDiagnosticSnapshot/);
 
     const mod = await import('../src/services/firebase/firebaseClient');
+
+    // Already-active IndexedDB persistence must be preserved without calling setPersistence hooks
+    const rActive = await mod.ensureAuthBestPersistence({
+      initialStatus: { persisted: true, durable: true, mode: 'local', storageKind: 'indexedDBLocal' },
+      applyIndexedDb: async () => { throw new Error('must not re-apply when IDB already active'); },
+      applyLocal: async () => { throw new Error('must not downgrade IDB to browserLocal'); },
+      applySession: async () => { throw new Error('must not downgrade to session'); }
+    });
+    assert.equal(rActive.mode, 'local');
+    assert.equal(rActive.storageKind, 'indexedDBLocal');
+    assert.equal(rActive.durable, true);
+
+    // IndexedDB-first fallback chain when no durable persistence is active yet
     const r1 = await mod.ensureAuthBestPersistence({
-      applyLocal: async () => {},
-      applyIndexedDb: async () => { throw new Error('should not hit idb'); },
+      applyIndexedDb: async () => {},
+      applyLocal: async () => { throw new Error('should not downgrade to browserLocal when IDB succeeds'); },
       applySession: async () => { throw new Error('should not hit session'); }
     });
     assert.equal(r1.mode, 'local');
-    assert.equal(r1.storageKind, 'browserLocal');
+    assert.equal(r1.storageKind, 'indexedDBLocal');
     assert.equal(r1.durable, true);
 
     const r2 = await mod.ensureAuthBestPersistence({
-      applyLocal: async () => { throw new Error('local blocked'); },
-      applyIndexedDb: async () => {},
+      applyIndexedDb: async () => { throw new Error('idb blocked'); },
+      applyLocal: async () => {},
       applySession: async () => { throw new Error('should not hit session'); }
     });
     assert.equal(r2.mode, 'local');
-    assert.equal(r2.storageKind, 'indexedDBLocal');
+    assert.equal(r2.storageKind, 'browserLocal');
     assert.equal(r2.durable, true);
 
     const r3 = await mod.ensureAuthBestPersistence({
-      applyLocal: async () => { throw new Error('local blocked'); },
       applyIndexedDb: async () => { throw new Error('idb blocked'); },
+      applyLocal: async () => { throw new Error('local blocked'); },
       applySession: async () => {}
     });
     assert.equal(r3.mode, 'session');
@@ -85,12 +110,25 @@ async function run() {
     assert.ok(r3.warning && r3.warning.length > 10);
 
     const r4 = await mod.ensureAuthBestPersistence({
-      applyLocal: async () => { throw new Error('local blocked'); },
       applyIndexedDb: async () => { throw new Error('idb blocked'); },
+      applyLocal: async () => { throw new Error('local blocked'); },
       applySession: async () => { throw new Error('session blocked'); }
     });
     assert.equal(r4.mode, 'none');
     assert.equal(r4.persisted, false);
+
+    // detectActiveAuthPersistenceStatus correctly distinguishes IndexedDBLocal vs BrowserLocal
+    const dIdb = mod.detectActiveAuthPersistenceStatus({
+      persistenceManager: { persistence: { type: 'LOCAL', dbPromise: Promise.resolve(null), constructor: { name: 'IndexedDBLocalPersistence' } } }
+    });
+    assert.equal(dIdb.storageKind, 'indexedDBLocal');
+    assert.equal(dIdb.durable, true);
+
+    const dLocal = mod.detectActiveAuthPersistenceStatus({
+      persistenceManager: { persistence: { type: 'LOCAL', constructor: { name: 'BrowserLocalPersistence' } } }
+    });
+    assert.equal(dLocal.storageKind, 'browserLocal');
+    assert.equal(dLocal.durable, true);
   });
 
   // 2. authSession read-back verification + non-PII diagnostics
@@ -147,12 +185,16 @@ async function run() {
   });
 
   // 3. AppContext race-condition & transient-error protection
-  await test('AppContext waits for initial Firebase auth restoration and preserves session on transient errors', () => {
+  await test('AppContext waits for initial Firebase auth restoration, uses cached-first recovery without sticky downgrade, and preserves session on transient errors', () => {
     const src = read('src/context/AppContext.tsx');
     assert.match(src, /authInitializedRef/);
     assert.match(src, /waitForInitialFirebaseAuth/);
+    assert.match(src, /authPersistencePromise/);
     assert.match(src, /if \(!authInitializedRef\.current\)/);
-    assert.match(src, /await waitForInitialFirebaseAuth\(2500\);[\s\S]{0,200}attemptFirebaseSessionRecovery\(stage\)/);
+    assert.match(src, /await waitForInitialFirebaseAuth\(6000\);[\s\S]{0,200}attemptFirebaseSessionRecovery\(stage,\s*\{\s*allowRetryForSameUid:\s*true\s*\}\)/);
+    assert.match(src, /fbUser\.getIdToken\(useForcedRefresh\)/);
+    assert.match(src, /recovered\.status === 401 && !useForcedRefresh[\s\S]{0,120}fbUser\.getIdToken\(true\)/);
+    assert.ok(!src.includes('getStoredPersistenceMode()'), 'Recovery must not reuse stale session/none mode when durable local succeeds');
     assert.match(src, /adminCheckRes\.status === 401 \|\|[\s\S]{0,120}adminCheckRes\.status === 403/);
     assert.match(src, /Preserving current admin state/);
     assert.match(src, /authDiagnostic/);

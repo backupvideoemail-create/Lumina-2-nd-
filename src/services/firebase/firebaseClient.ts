@@ -1,6 +1,8 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  initializeAuth,
+  browserPopupRedirectResolver,
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
@@ -11,6 +13,7 @@ import {
   browserSessionPersistence,
   signOut,
   onAuthStateChanged,
+  type Auth,
   User as FirebaseUser
 } from 'firebase/auth';
 import {
@@ -82,7 +85,32 @@ export function getCanonicalDb() {
   return db;
 }
 
-export const auth = getAuth(app);
+/**
+ * Single authoritative Firebase Auth instance.
+ * Uses initializeAuth with browserPopupRedirectResolver (required by signInWithPopup and signInWithRedirect)
+ * and IndexedDB-first durable persistence so Android Chrome / installed PWAs never lose sessions to a
+ * destructive post-init setPersistence(browserLocalPersistence) migration.
+ */
+function createSingleAuthInstance(): Auth {
+  if (typeof window === 'undefined') {
+    return getAuth(app);
+  }
+  try {
+    return initializeAuth(app, {
+      popupRedirectResolver: browserPopupRedirectResolver,
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence
+      ]
+    });
+  } catch {
+    // Already initialized on this app (e.g., during HMR) — reuse the existing single instance
+    return getAuth(app);
+  }
+}
+
+export const auth: Auth = createSingleAuthInstance();
 export type AuthStorageKind = 'browserLocal' | 'indexedDBLocal' | 'browserSession' | 'none';
 export interface AuthPersistenceStatus {
   persisted: boolean;
@@ -93,67 +121,116 @@ export interface AuthPersistenceStatus {
   error?: string;
 }
 
+const SESSION_ONLY_WARNING =
+  'Session-only login: persistent browser storage is blocked. You will remain signed in only until you close this tab or browser.';
+
+export function detectActiveAuthPersistenceStatus(authInstance: any = auth): AuthPersistenceStatus {
+  const activePersistence = authInstance?.persistenceManager?.persistence;
+  const pType = typeof activePersistence?.type === 'string' ? activePersistence.type.toUpperCase() : '';
+  const ctorName = String(activePersistence?.constructor?.name || '');
+
+  if (pType === 'LOCAL') {
+    const isIndexedDb =
+      (activePersistence && 'dbPromise' in activePersistence) || /indexeddb/i.test(ctorName);
+    return {
+      persisted: true,
+      durable: true,
+      mode: 'local',
+      storageKind: isIndexedDb ? 'indexedDBLocal' : 'browserLocal'
+    };
+  }
+  if (pType === 'SESSION') {
+    return {
+      persisted: true,
+      durable: false,
+      mode: 'session',
+      storageKind: 'browserSession',
+      warning: SESSION_ONLY_WARNING
+    };
+  }
+  if (pType === 'NONE') {
+    return {
+      persisted: false,
+      durable: false,
+      mode: 'none',
+      storageKind: 'none',
+      error: 'In-memory auth persistence active; durable browser storage unavailable.'
+    };
+  }
+  return {
+    persisted: false,
+    durable: false,
+    mode: 'failed',
+    storageKind: 'none',
+    error: 'Unable to determine active Firebase Auth persistence mode.'
+  };
+}
+
 export const authPersistencePromise: Promise<AuthPersistenceStatus> =
   typeof window !== 'undefined'
-    ? setPersistence(auth, browserLocalPersistence)
-        .then(() => ({ persisted: true, durable: true, mode: 'local' as const, storageKind: 'browserLocal' as const }))
+    ? Promise.resolve(
+        typeof (auth as any).authStateReady === 'function' ? (auth as any).authStateReady() : undefined
+      )
+        .then(() => detectActiveAuthPersistenceStatus(auth))
         .catch((err: any) => {
-          const msg = err?.message || String(err || 'setPersistence failed');
-          console.warn('[Firebase Auth] browserLocalPersistence fallback note:', msg);
+          const msg = err?.message || String(err || 'authStateReady failed');
+          console.warn('[Firebase Auth] Initial auth persistence readiness note:', msg);
           return { persisted: false, durable: false, mode: 'failed' as const, storageKind: 'none' as const, error: msg };
         })
-    : Promise.resolve({ persisted: true, durable: true, mode: 'local' as const, storageKind: 'browserLocal' as const });
+    : Promise.resolve({ persisted: true, durable: true, mode: 'local' as const, storageKind: 'indexedDBLocal' as const });
 
+/**
+ * Ensures durable Firebase Auth persistence without ever downgrading an already-active
+ * IndexedDB persistence back to browserLocalPersistence.
+ */
 export async function ensureAuthLocalPersistence(): Promise<AuthPersistenceStatus> {
   if (typeof window === 'undefined') {
-    return { persisted: true, durable: true, mode: 'local', storageKind: 'browserLocal' };
+    return { persisted: true, durable: true, mode: 'local', storageKind: 'indexedDBLocal' };
   }
-  try {
-    await authPersistencePromise;
-    await setPersistence(auth, browserLocalPersistence);
-    return { persisted: true, durable: true, mode: 'local', storageKind: 'browserLocal' };
-  } catch (err: any) {
-    const msg = err?.message || String(err || 'setPersistence failed');
-    console.warn('[Firebase Auth] ensureAuthLocalPersistence notice:', msg);
-    return { persisted: false, durable: false, mode: 'failed', storageKind: 'none', error: msg };
-  }
+  return ensureAuthBestPersistence();
 }
 
 /**
- * Tiered Firebase Auth persistence resolver:
- * 1. Primary: browserLocalPersistence (durable across browser/app restarts)
- * 2. Durable Fallback: indexedDBLocalPersistence (reliable in Android Chrome/PWA when localStorage is restricted)
- * 3. Session Fallback: browserSessionPersistence ONLY when both durable modes fail (explicit warning notice)
- * 4. Fail-honest: 'none' if all fail (never claim durable login)
+ * Durable-first Firebase Auth persistence resolver (never downgrades active IndexedDB):
+ * 1. If Firebase Auth already initialized with a durable store (indexedDBLocal or browserLocal), preserve it as-is.
+ * 2. Primary fallback: indexedDBLocalPersistence (most durable in Android Chrome / installed PWAs).
+ * 3. Secondary durable fallback: browserLocalPersistence.
+ * 4. Session fallback: browserSessionPersistence ONLY when both durable modes fail (explicit warning notice).
+ * 5. Fail-honest: 'none' if all fail (never claim durable login).
  */
 export async function ensureAuthBestPersistence(hooks?: {
+  initialStatus?: AuthPersistenceStatus;
   applyLocal?: () => Promise<void>;
   applyIndexedDb?: () => Promise<void>;
   applySession?: () => Promise<void>;
 }): Promise<AuthPersistenceStatus> {
   if (typeof window === 'undefined' && !hooks) {
-    return { persisted: true, durable: true, mode: 'local', storageKind: 'browserLocal' };
+    return { persisted: true, durable: true, mode: 'local', storageKind: 'indexedDBLocal' };
   }
-  const applyLocal = hooks?.applyLocal || (async () => {
-    const initial = await authPersistencePromise;
-    if (initial.mode === 'local' && initial.persisted) return;
-    await setPersistence(auth, browserLocalPersistence);
-  });
+
+  // Preserve an already-active durable persistence (indexedDBLocal or browserLocal) without calling setPersistence
+  const activeStatus = hooks?.initialStatus ?? (!hooks ? await authPersistencePromise : undefined);
+  if (activeStatus && activeStatus.persisted && activeStatus.durable === true && activeStatus.mode === 'local') {
+    return activeStatus;
+  }
+
+  // Re-check live auth instance in case authStateReady settled after module load
+  if (!hooks) {
+    const liveStatus = detectActiveAuthPersistenceStatus(auth);
+    if (liveStatus.persisted && liveStatus.durable === true && liveStatus.mode === 'local') {
+      return liveStatus;
+    }
+  }
+
   const applyIndexedDb = hooks?.applyIndexedDb || (async () => {
     await setPersistence(auth, indexedDBLocalPersistence);
+  });
+  const applyLocal = hooks?.applyLocal || (async () => {
+    await setPersistence(auth, browserLocalPersistence);
   });
   const applySession = hooks?.applySession || (async () => {
     await setPersistence(auth, browserSessionPersistence);
   });
-
-  let localMsg = '';
-  try {
-    await applyLocal();
-    return { persisted: true, durable: true, mode: 'local', storageKind: 'browserLocal' };
-  } catch (localErr: any) {
-    localMsg = localErr?.message || String(localErr || 'browserLocalPersistence unavailable');
-    console.warn('[Firebase Auth] browserLocalPersistence unavailable, trying indexedDBLocalPersistence:', localMsg);
-  }
 
   let idbMsg = '';
   try {
@@ -161,7 +238,16 @@ export async function ensureAuthBestPersistence(hooks?: {
     return { persisted: true, durable: true, mode: 'local', storageKind: 'indexedDBLocal' };
   } catch (idbErr: any) {
     idbMsg = idbErr?.message || String(idbErr || 'indexedDBLocalPersistence unavailable');
-    console.warn('[Firebase Auth] indexedDBLocalPersistence unavailable, trying browserSessionPersistence:', idbMsg);
+    console.warn('[Firebase Auth] indexedDBLocalPersistence unavailable, trying browserLocalPersistence:', idbMsg);
+  }
+
+  let localMsg = '';
+  try {
+    await applyLocal();
+    return { persisted: true, durable: true, mode: 'local', storageKind: 'browserLocal' };
+  } catch (localErr: any) {
+    localMsg = localErr?.message || String(localErr || 'browserLocalPersistence unavailable');
+    console.warn('[Firebase Auth] browserLocalPersistence unavailable, trying browserSessionPersistence:', localMsg);
   }
 
   try {
@@ -171,9 +257,8 @@ export async function ensureAuthBestPersistence(hooks?: {
       durable: false,
       mode: 'session',
       storageKind: 'browserSession',
-      warning:
-        'Session-only login: persistent browser storage is blocked. You will remain signed in only until you close this tab or browser.',
-      error: `local=${localMsg}; idb=${idbMsg}`
+      warning: SESSION_ONLY_WARNING,
+      error: `idb=${idbMsg}; local=${localMsg}`
     };
   } catch (sessionErr: any) {
     const sessionMsg = sessionErr?.message || String(sessionErr || 'browserSessionPersistence unavailable');
@@ -183,7 +268,7 @@ export async function ensureAuthBestPersistence(hooks?: {
       durable: false,
       mode: 'none',
       storageKind: 'none',
-      error: `Local (${localMsg}), IndexedDB (${idbMsg}), and session (${sessionMsg}) persistence unavailable.`
+      error: `IndexedDB (${idbMsg}), local (${localMsg}), and session (${sessionMsg}) persistence unavailable.`
     };
   }
 }
