@@ -87,7 +87,7 @@ const AvatarPromoBanner: React.FC<{
   const [artBroken, setArtBroken] = useState(false);
 
   return (
-    <div className="mx-auto w-full max-w-[640px] px-0.5 sm:px-3">
+    <div className="mx-auto w-full max-w-[640px] lg:max-w-none px-0.5 sm:px-3 lg:px-0">
       <div className={AVATAR_BANNER_FRAME}>
         <div className="@container relative flex aspect-[812/162] min-h-[72px] items-center overflow-hidden rounded-[14.5px] bg-[radial-gradient(ellipse_at_26%_50%,#3a1048_0%,#220a2e_52%,#12041a_100%)]">
           {!artBroken && (
@@ -753,7 +753,8 @@ export const HomeView: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#070609] pb-28 text-stone-100 overflow-x-hidden">
       {/* 1. TOP APP BAR */}
-      <header className="sticky top-0 z-40 flex items-center justify-between px-4 py-3 bg-[#070609]/90 backdrop-blur-2xl border-b border-white/5">
+      <header className="sticky top-0 z-40 px-4 md:px-6 lg:px-8 py-3 bg-[#070609]/90 backdrop-blur-2xl border-b border-white/5">
+        <div className="max-w-7xl mx-auto w-full flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
             onClick={() => setDrawerOpen(true)}
@@ -781,6 +782,7 @@ export const HomeView: React.FC = () => {
           </span>
         </button>
         </div>
+        </div>
       </header>
 
       {/* SEO: single visible page heading (text only; does not affect hero video playback) */}
@@ -788,14 +790,16 @@ export const HomeView: React.FC = () => {
         AI Face Swap Videos, AI Avatars &amp; AI Video Templates
       </h1>
 
+      {/* Responsive top showcase: exact vertical stack on mobile/tablet; balanced 2-column showcase on desktop */}
+      <div className="flex flex-col lg:grid lg:grid-cols-12 lg:gap-x-6 lg:gap-y-3 lg:items-start lg:max-w-7xl lg:mx-auto lg:px-8 lg:pt-2">
       {/* 2. ROTATING HERO CAROUSEL BANNER (Auto-cycles every 8.0 seconds) */}
       <section
-        className="px-3 pt-1.5 pb-1 relative flex justify-center"
+        className="px-3 lg:px-0 pt-1.5 lg:pt-0 pb-1 lg:pb-0 relative flex justify-center lg:col-span-5 lg:row-span-2 lg:order-1 lg:self-center"
         onMouseEnter={() => setIsPaused(true)}
         onMouseLeave={() => setIsPaused(false)}
       >
         {bannersLoading && banners.length === 0 ? (
-          <div className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-white/10 aspect-square w-full max-w-[460px] bg-[#121118] flex flex-col justify-end p-6 animate-pulse">
+          <div className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-white/10 aspect-square w-full max-w-[460px] lg:max-w-none bg-[#121118] flex flex-col justify-end p-6 animate-pulse">
             <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />
             <div className="relative z-10 space-y-3">
               <div className="h-6 w-3/4 rounded-xl bg-white/10" />
@@ -804,7 +808,7 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
         ) : banners.length === 0 ? (
-          <div className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-amber-500/20 aspect-square w-full max-w-[460px] bg-gradient-to-b from-[#1a141e] via-[#0d0c14] to-[#070609] flex flex-col justify-between p-6">
+          <div className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-amber-500/20 aspect-square w-full max-w-[460px] lg:max-w-none bg-gradient-to-b from-[#1a141e] via-[#0d0c14] to-[#070609] flex flex-col justify-between p-6">
             <div className="flex items-center justify-between z-10">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black tracking-wide uppercase bg-gradient-to-r from-[#ff9f00]/20 to-[#ea580c]/20 text-[#ffb703] border border-[#ff9f00]/30 shadow-sm">
                 <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703]" /> AI Prime Studio
@@ -837,7 +841,7 @@ export const HomeView: React.FC = () => {
         ) : activeBanner ? (
           <div
             ref={heroContainerRef}
-            className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-white/10 aspect-square w-full max-w-[460px] bg-[#16141d] group select-none touch-pan-y"
+            className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-white/10 aspect-square w-full max-w-[460px] lg:max-w-none bg-[#16141d] group select-none touch-pan-y"
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchCancel}
@@ -1057,7 +1061,7 @@ export const HomeView: React.FC = () => {
       </section>
 
       {/* 3. COMPACT 1-ROW QUICK ACTION BAR (Create Own, Photo, Video, Trending) */}
-      <section className="px-3 pt-1 pb-0.5 max-w-4xl mx-auto">
+      <section className="px-3 lg:px-0 pt-1 pb-0.5 max-w-4xl lg:max-w-none mx-auto lg:mx-0 w-full lg:col-span-5 lg:order-4">
         <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
           <button
             type="button"
@@ -1112,7 +1116,7 @@ export const HomeView: React.FC = () => {
       </section>
 
       {/* 4. OVERLAPPING SEARCH BAR WITH SLIDER FILTER */}
-      <section className="px-3 pt-1 pb-0.5 max-w-4xl mx-auto">
+      <section className="px-3 lg:px-0 pt-1 pb-0.5 max-w-4xl lg:max-w-none mx-auto lg:mx-0 w-full lg:col-span-7 lg:order-5">
         <div className={`relative flex items-center rounded-2xl ${NEON_VIOLET_PANEL_SURFACE} luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_20px_-4px_rgba(245,215,127,0.36)]`}>
           {/* Amber Magnifying Glass */}
           <div className="w-8 h-8 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] flex items-center justify-center ml-1 text-black shadow-md shrink-0">
@@ -1167,7 +1171,7 @@ export const HomeView: React.FC = () => {
 
       {/* 5. QUICK PILL TAGS UNDER SEARCH BAR (Only Active Categories when 2+ exist) */}
       {sortedCategories.length > 1 && (
-        <section className="px-3 pt-1 pb-0.5 max-w-4xl mx-auto">
+        <section className="px-3 lg:px-0 pt-1 pb-0.5 max-w-4xl lg:max-w-none mx-auto lg:mx-0 w-full lg:col-span-12 lg:order-6">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-[9px] -my-[8px]">
             {sortedCategories.map((cat) => {
               const isSelected = cat === 'All' ? selectedCategories.length === 0 : selectedCategories.includes(cat);
@@ -1204,17 +1208,18 @@ export const HomeView: React.FC = () => {
       )}
 
       {/* PRIORITY 1: TOP FEATURED FACE SWAP VIDEO */}
-      <div className="px-2 sm:px-3 pt-1">
+      <div className="px-2 sm:px-3 lg:px-0 pt-1 lg:pt-0 lg:col-span-7 lg:order-2">
         <FaceSwapFeaturedCard />
       </div>
 
       {/* SEPARATE AI AVATAR CTA (Respects AI_AVATAR_ENABLED kill switch; never alters Try FaceSwap or Home previews) */}
-      <div className="px-2 sm:px-3 pt-1.5">
+      <div className="px-2 sm:px-3 lg:px-0 pt-1.5 lg:pt-0 lg:col-span-7 lg:order-3">
         <AvatarPromoBanner
           gateEnabled={aiAvatarGate.enabled}
           canPreview={aiAvatarGate.enabled || Boolean(isAdmin && serverAdminVerified) || import.meta.env.DEV}
           onOpen={openAvatarStudio}
         />
+      </div>
       </div>
 
       {/* PRIORITY 1.5: DYNAMIC FACE SWAP SCENE GALLERY */}
@@ -1223,7 +1228,7 @@ export const HomeView: React.FC = () => {
       </div>
 
       {/* 6. DENSE TEMPLATE SECTIONS & HORIZONTAL RAILS (Dynamic Data-Driven System) */}
-      <div className="max-w-4xl mx-auto px-3 space-y-4 mt-2">
+      <div className="max-w-4xl md:max-w-7xl mx-auto px-3 md:px-6 lg:px-8 space-y-4 mt-2 lg:mt-4">
         {searchQuery.trim() ? (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -1236,9 +1241,9 @@ export const HomeView: React.FC = () => {
                 No templates found matching "{searchQuery}". Try another keyword or browse categories below.
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 lg:gap-4">
                 {searchResults.map((tpl) => (
-                  <TemplateCard key={tpl.id} template={tpl} size="compact" />
+                  <TemplateCard key={tpl.id} template={tpl} size="compact" fillGrid />
                 ))}
               </div>
             )}
@@ -1276,9 +1281,9 @@ export const HomeView: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar pb-2 pt-0.5 -mx-3.5 px-3.5">
+                <div className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar pb-2 pt-0.5 -mx-3.5 px-3.5 md:grid md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 md:gap-3.5 lg:gap-4 md:overflow-visible md:mx-0 md:px-0">
                   {catTemplates.slice(0, 8).map((tpl) => (
-                    <TemplateCard key={tpl.id} template={tpl} size="compact" />
+                    <TemplateCard key={tpl.id} template={tpl} size="compact" fillGrid />
                   ))}
                 </div>
               </div>

@@ -89,7 +89,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
   };
 
   return (
-    <AvatarScreenShell>
+    <AvatarScreenShell size="wide">
       <header className="mb-3 grid grid-cols-[44px_1fr_44px] items-start">
         <AvatarBackButton onClick={onBackToStudioHub} label="Back to Creator Studio" />
         <div className="px-1 text-center">
@@ -107,8 +107,10 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
         </div>
       )}
 
+      <div className="grid grid-cols-1 lg:grid-cols-12 lg:gap-6 lg:items-start">
       {/* Hero */}
-      <div className="relative aspect-[11/5] overflow-hidden rounded-2xl bg-[#14101f] ring-1 ring-white/10">
+      <div className="lg:col-span-5">
+      <div className="relative aspect-[11/5] lg:aspect-[16/10] overflow-hidden rounded-2xl bg-[#14101f] ring-1 ring-white/10">
         {!heroImgError ? (
           <img
             src={previewImageUrl}
@@ -140,9 +142,10 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           </>
         )}
       </button>
+      </div>
 
       {/* Modes */}
-      <div className="mt-4 space-y-3">
+      <div className="mt-4 lg:mt-0 lg:col-span-7 space-y-3">
         <button type="button" onClick={onSelectLipSync} className={`${FRAME} block w-full cursor-pointer text-left ${FOCUS}`}>
           <span className={`${INNER} flex items-center gap-2.5 p-2`}>
             <span className="relative block h-[96px] w-[34%] shrink-0 overflow-hidden rounded-xl bg-[#0c151a] ring-1 ring-white/10">
@@ -194,9 +197,10 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           <img src={reelsSoonImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </div>
       </div>
+      </div>
 
       {/* Shortcuts */}
-      <nav aria-label="Avatar shortcuts" className="mt-3 grid grid-cols-3 gap-1">
+      <nav aria-label="Avatar shortcuts" className="mt-3 lg:mt-6 grid grid-cols-3 gap-1 sm:gap-2 lg:gap-4 lg:max-w-2xl lg:mx-auto">
         <button
           type="button"
           onClick={() => document.getElementById('avatar-profiles')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
@@ -257,7 +261,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
             <p className="text-xs text-stone-400">Tap "Create My Avatar" to add your photo (up to 5 profiles).</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 lg:gap-4">
             {savedAvatars.map((avatar) => {
               const isConfirming = confirmDeleteId === avatar.id;
               const isDeleting = deletingId === avatar.id;

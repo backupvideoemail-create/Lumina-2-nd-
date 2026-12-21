@@ -264,8 +264,8 @@ export const TemplatesView: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#08080a] pb-28 text-stone-100">
       {/* Top Header */}
-      <div className="sticky top-0 z-30 bg-[#08080a]/85 backdrop-blur-xl border-b border-white/5 px-4 py-3">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
+      <div className="sticky top-0 z-30 bg-[#08080a]/85 backdrop-blur-xl border-b border-white/5 px-4 md:px-6 lg:px-8 py-3">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
           <div>
             <h2 className="text-xl font-bold font-display text-white">Template Gallery</h2>
             <p className="text-xs text-stone-400">{countLabel}</p>
@@ -322,7 +322,7 @@ export const TemplatesView: React.FC = () => {
         </div>
 
         {/* Search Bar */}
-        <div className="max-w-4xl mx-auto mt-3">
+        <div className="max-w-7xl mx-auto mt-3">
           <div className={`relative flex items-center rounded-xl ${NEON_VIOLET_PANEL_SURFACE} luxury-input-focus p-1 focus-within:border-[#f5d77f]/70 focus-within:shadow-[0_0_0_3px_rgba(212,175,55,0.16),0_0_18px_-4px_rgba(245,215,127,0.36)]`}>
             <Search className="w-4 h-4 text-stone-400 ml-2.5" />
             <input
@@ -345,7 +345,7 @@ export const TemplatesView: React.FC = () => {
 
         {/* Video Subcategory Pills (FaceSwap shown inside Video filter) */}
         {filterType === 'video' && faceSwapCount > 0 && (
-          <div className="max-w-4xl mx-auto flex items-center gap-2 pt-2.5">
+          <div className="max-w-7xl mx-auto flex items-center gap-2 pt-2.5">
             <span className="text-[11px] uppercase tracking-wider font-semibold text-stone-400">
               Video Mode:
             </span>
@@ -377,7 +377,7 @@ export const TemplatesView: React.FC = () => {
 
         {/* Horizontally scrollable Category Chips (Only shown when 2+ usable categories exist) */}
         {activeCategories.length > 1 && (
-          <div className="max-w-4xl mx-auto flex items-center gap-2 overflow-x-auto no-scrollbar pt-3 pb-[9px] -mb-[9px]">
+          <div className="max-w-7xl mx-auto flex items-center gap-2 overflow-x-auto no-scrollbar pt-3 pb-[9px] -mb-[9px]">
             <button
               onClick={() => handleToggleCategory('All')}
               className={`hit-44 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
@@ -421,7 +421,7 @@ export const TemplatesView: React.FC = () => {
       </div>
 
       {/* Main Grid Content */}
-      <div className="max-w-4xl mx-auto px-4 pt-4">
+      <div className="max-w-7xl mx-auto px-4 md:px-6 lg:px-8 pt-4">
         {/* Spotlight Banner when Dance Category is Selected */}
         {(effectiveSelectedCategories.includes('Dance') || selectedCategory === 'Dance') && (
           <motion.div
@@ -503,7 +503,7 @@ export const TemplatesView: React.FC = () => {
 
         {/* Cards Grid / Loading / Offline / Empty States */}
         {loadingTemplates && templates.length === 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
             {[0, 1, 2, 3].map((idx) => (
               <div
                 key={idx}
@@ -557,7 +557,7 @@ export const TemplatesView: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
             {displayList.map((tpl) => (
               <TemplateCard key={tpl.id} template={tpl} size="standard" />
             ))}

@@ -29,13 +29,24 @@ export const SoonPill: React.FC<{ className?: string }> = ({ className = '' }) =
   </span>
 );
 
-export const AvatarScreenShell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+export const AvatarScreenShell: React.FC<{ children: React.ReactNode; size?: 'default' | 'wide' }> = ({
+  children,
+  size = 'default'
+}) => (
   <div className="relative min-h-screen overflow-x-hidden bg-[#07080C] pb-28 text-stone-100">
     <div
       aria-hidden="true"
       className="pointer-events-none absolute inset-x-0 top-0 h-[420px] bg-[radial-gradient(ellipse_at_top,rgba(106,0,255,0.28),transparent_68%)]"
     />
-    <div className="relative mx-auto max-w-[480px] px-4 pt-3 md:max-w-xl">{children}</div>
+    <div
+      className={`relative mx-auto px-4 pt-3 ${
+        size === 'wide'
+          ? 'max-w-[480px] md:max-w-3xl md:px-6 lg:max-w-6xl lg:px-8'
+          : 'max-w-[480px] md:max-w-xl'
+      }`}
+    >
+      {children}
+    </div>
   </div>
 );
 

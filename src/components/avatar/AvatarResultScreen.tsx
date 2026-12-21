@@ -339,8 +339,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
 
   return (
     <div className="min-h-screen bg-[#07080C] pb-28 text-stone-100">
-      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-[#07080C]/90 backdrop-blur-xl border-b border-white/10 px-4 md:px-6 lg:px-8 py-3">
+        <div className="max-w-3xl lg:max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -394,7 +394,7 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
         </div>
       </header>
 
-      <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
+      <div className="max-w-3xl lg:max-w-6xl mx-auto px-4 md:px-6 lg:px-8 pt-5 space-y-5">
         {!result.isDemoPreview && (chargeStatus === 'admin_free' || (isVerifiedAdminUser && creditCost === 0)) && (
           <div className="rounded-2xl border border-emerald-500/45 bg-emerald-950/45 px-4 py-3 text-xs text-emerald-100 space-y-1">
             <div className="flex items-center gap-2 font-extrabold tracking-wide text-emerald-300">
@@ -444,9 +444,10 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           </div>
         )}
 
+        <div className="space-y-5 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
         {/* Private Preview / Live Video Card */}
-        <section className="rounded-3xl overflow-hidden bg-[#12151D] border border-purple-500/35 shadow-2xl">
-          <div className="relative aspect-[9/16] max-h-[520px] w-full bg-[#090A0F] flex items-center justify-center overflow-hidden">
+        <section className="rounded-3xl overflow-hidden bg-[#12151D] border border-purple-500/35 shadow-2xl lg:col-span-5 lg:sticky lg:top-24">
+          <div className="relative aspect-[9/16] max-h-[520px] lg:max-h-[calc(100vh-14rem)] w-full bg-[#090A0F] flex items-center justify-center overflow-hidden">
             {stage === 'completed' && !result.isDemoPreview && resultVideoUrl ? (
               <AuthorizedAvatarVideo src={resultVideoUrl} className="w-full h-full object-contain bg-black" />
             ) : (
@@ -638,6 +639,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
           </div>
         </section>
 
+        <div className="space-y-5 lg:col-span-7 min-w-0">
+
         {/* Background-Safe Minimize & Patience Banner during Live Avatar Render */}
         {isLiveJobActive && (
           <section className="rounded-2xl bg-[#12151D] border border-white/10 p-4 space-y-3">
@@ -764,6 +767,8 @@ export const AvatarResultScreen: React.FC<AvatarResultScreenProps> = ({
             {downloadNotice}
           </div>
         )}
+        </div>
+        </div>
       </div>
 
       {/* In-App Report / Flag Dialog */}

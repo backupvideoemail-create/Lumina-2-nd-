@@ -34,6 +34,7 @@ import {
 export const ProfileView: React.FC = () => {
   const {
     user,
+    authRestoring,
     wallet,
     activeSubscription,
     cancelSubscription,
@@ -103,8 +104,8 @@ export const ProfileView: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#08080a] pb-32 text-stone-100">
       {/* Header */}
-      <div className="sticky top-0 z-30 bg-[#08080a]/85 backdrop-blur-xl border-b border-white/5 px-4 py-3">
-        <div className="max-w-xl mx-auto flex items-center justify-between">
+      <div className="sticky top-0 z-30 bg-[#08080a]/85 backdrop-blur-xl border-b border-white/5 px-4 md:px-6 lg:px-8 py-3">
+        <div className="max-w-xl md:max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto flex items-center justify-between">
           <h2 className="text-xl font-bold font-display text-white">Profile & Account</h2>
           {hasActivePlan ? (
             <button
@@ -132,67 +133,81 @@ export const ProfileView: React.FC = () => {
         </div>
       </div>
 
-      <div className="max-w-xl mx-auto px-4 pt-6 space-y-6">
+      <div className="max-w-xl md:max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 md:px-6 lg:px-8 pt-6 space-y-6 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
+        {/* Left Column on Desktop */}
+        <div className="space-y-6 lg:col-span-6 min-w-0">
         {/* 1. Profile Card Header (Overlapping UI concept with Avatar) */}
         <div className={`relative rounded-3xl ${NEON_VIOLET_CARD_SURFACE} p-6 shadow-2xl`}>
           {/* Subtle gold gradient header backdrop */}
           <div className="absolute top-0 inset-x-0 h-20 rounded-t-3xl bg-gradient-to-r from-[#d4af37]/20 via-[#d4af37]/5 to-transparent pointer-events-none" />
 
           <div className="relative z-10 flex items-start gap-4">
-            {/* Avatar */}
-            <div className="relative">
-              <img
-                src={user?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80'}
-                alt={user?.name || 'Creator'}
-                className="w-16 h-16 rounded-2xl object-cover border-2 border-[#d4af37]/60 shadow-[0_0_16px_rgba(212,175,55,0.25)]"
-              />
-              <div className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-full bg-[#d4af37] text-stone-950 text-[9px] font-extrabold uppercase">
-                {user?.role || 'Creator'}
+            {authRestoring && !user ? (
+              <div className="flex items-center gap-4 w-full" role="status" aria-live="polite">
+                <div className="w-16 h-16 rounded-2xl bg-white/5 border border-white/10 animate-pulse shrink-0" />
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="h-5 w-40 rounded-lg bg-white/10 animate-pulse" />
+                  <p className="text-xs text-stone-400">Restoring your session…</p>
+                </div>
               </div>
-            </div>
-
-            {/* User Meta */}
-            <div className="flex-1 min-w-0">
-              {isEditing ? (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    className="px-2.5 py-1 bg-stone-900 border border-white/20 rounded-lg text-sm text-white focus:outline-none focus:border-[#d4af37]"
+            ) : (
+              <>
+                {/* Avatar */}
+                <div className="relative">
+                  <img
+                    src={user?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80'}
+                    alt={user?.name || 'Creator'}
+                    className="w-16 h-16 rounded-2xl object-cover border-2 border-[#d4af37]/60 shadow-[0_0_16px_rgba(212,175,55,0.25)]"
                   />
-                  <button
-                    onClick={handleSaveProfile}
-                    className="p-1.5 rounded-lg bg-[#d4af37] text-black hover:bg-amber-400"
-                  >
-                    <Check className="w-4 h-4" />
-                  </button>
+                  <div className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-full bg-[#d4af37] text-stone-950 text-[9px] font-extrabold uppercase">
+                    {user?.role || 'Creator'}
+                  </div>
                 </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-bold font-display text-white truncate">
-                    {user?.name || 'Guest Creator'}
-                  </h3>
-                  <button
-                    onClick={() => {
-                      setNameInput(user?.name || '');
-                      setIsEditing(true);
-                    }}
-                    className="p-1 text-stone-400 hover:text-white"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
+
+                {/* User Meta */}
+                <div className="flex-1 min-w-0">
+                  {isEditing ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={nameInput}
+                        onChange={(e) => setNameInput(e.target.value)}
+                        className="px-2.5 py-1 bg-stone-900 border border-white/20 rounded-lg text-sm text-white focus:outline-none focus:border-[#d4af37]"
+                      />
+                      <button
+                        onClick={handleSaveProfile}
+                        className="p-1.5 rounded-lg bg-[#d4af37] text-black hover:bg-amber-400"
+                      >
+                        <Check className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-lg font-bold font-display text-white truncate">
+                        {user?.name || 'Guest Creator'}
+                      </h3>
+                      <button
+                        onClick={() => {
+                          setNameInput(user?.name || '');
+                          setIsEditing(true);
+                        }}
+                        className="p-1 text-stone-400 hover:text-white"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <p className="text-xs text-stone-400 mt-0.5 truncate">
+                    {user?.email || 'creator@aiprime.studio'}
+                  </p>
+                  <div className="flex items-center gap-3 mt-2 text-xs text-stone-400">
+                    <span>{user?.generationCount || 0} Total Creations</span>
+                    <span aria-hidden="true" className="text-stone-600">·</span>
+                    <span className="text-[#d4af37]">Active Member</span>
+                  </div>
                 </div>
-              )}
-              <p className="text-xs text-stone-400 mt-0.5 truncate">
-                {user?.email || 'creator@aiprime.studio'}
-              </p>
-              <div className="flex items-center gap-3 mt-2 text-xs text-stone-400">
-                <span>{user?.generationCount || 0} Total Creations</span>
-                <span aria-hidden="true" className="text-stone-600">·</span>
-                <span className="text-[#d4af37]">Active Member</span>
-              </div>
-            </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -315,7 +330,10 @@ export const ProfileView: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
 
+        {/* Right Column on Desktop */}
+        <div className="space-y-6 lg:col-span-6 min-w-0">
         {/* 3. Subscription & Plan Status Card */}
         <div className={`p-5 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
           <div className="flex items-center justify-between">
@@ -390,9 +408,10 @@ export const ProfileView: React.FC = () => {
             </div>
           )}
         </div>
+        </div>
 
         {/* 4. Liked Templates / Favorites (Keeps creations and liked templates separate) */}
-        <div className={`p-5 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
+        <div className={`p-5 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3 lg:col-span-12`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Heart className="w-4 h-4 text-rose-400 fill-rose-400" />
@@ -410,7 +429,7 @@ export const ProfileView: React.FC = () => {
               <p className="text-[11px] text-stone-600 mt-0.5">Tap the heart icon on any template to save it here.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 lg:gap-3.5 pt-1">
               {templates
                 .filter((t) => likedTemplates.includes(t.id))
                 .map((tpl) => (
@@ -438,6 +457,8 @@ export const ProfileView: React.FC = () => {
           )}
         </div>
 
+        {/* Support & Policies side-by-side on desktop */}
+        <div className="space-y-6 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-6 lg:col-span-12 lg:items-start">
         {/* 5. Support & Direct Assistance */}
         <div className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2`}>
           <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-400 px-1">
@@ -558,6 +579,14 @@ export const ProfileView: React.FC = () => {
                 </div>
                 <ChevronRight className="w-4 h-4 text-stone-500" />
               </button>
+            ) : authRestoring ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="w-full p-3 rounded-2xl flex items-center justify-between text-xs text-stone-400 min-h-[44px]"
+              >
+                <span>Restoring session…</span>
+              </div>
             ) : (
               <button
                 type="button"
@@ -573,9 +602,10 @@ export const ProfileView: React.FC = () => {
             )}
           </div>
         </div>
+        </div>
 
         {/* Footer info */}
-        <div className="text-center text-[11px] text-stone-600 pt-2 pb-6">
+        <div className="text-center text-[11px] text-stone-600 pt-2 pb-6 lg:col-span-12">
           AI Prime Studio · Secure HTTPS connection
         </div>
       </div>

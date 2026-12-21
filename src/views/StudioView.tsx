@@ -129,36 +129,39 @@ export const StudioView: React.FC = () => {
       />
 
       {/* Same top app bar as Home (menu, logo, Get Pro / Credits), using the same shared drawer and plans actions. */}
-      <header className="sticky top-0 z-40 flex items-center justify-between border-b border-white/5 bg-[#070609]/90 px-4 py-3 backdrop-blur-2xl">
-        <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-40 border-b border-white/5 bg-[#070609]/90 px-4 md:px-6 lg:px-8 py-3 backdrop-blur-2xl">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="cursor-pointer rounded-xl bg-white/5 p-2 text-stone-300 transition-colors hover:bg-white/10 hover:text-white"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <Logo size="sm" />
+          </div>
+
           <button
             type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="cursor-pointer rounded-xl bg-white/5 p-2 text-stone-300 transition-colors hover:bg-white/10 hover:text-white"
-            aria-label="Open menu"
+            onClick={() => setPlansModalOpen(true)}
+            className="hit-44 flex cursor-pointer items-center gap-1.5 rounded-full border border-[#ff9f00]/50 bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] px-3 py-1.5 shadow-[0_0_15px_rgba(255,159,0,0.25)] transition-all hover:border-[#ff9f00]"
           >
-            <Menu className="h-5 w-5" />
+            <Sparkles className="h-3.5 w-3.5 fill-[#ffb703] text-[#ffb703]" />
+            <span className="text-xs font-black text-[#ffb703]">
+              {wallet && wallet.balance > 0 ? `${wallet.balance} Credits` : 'Get Pro'}
+            </span>
+            <span className="border-l border-white/10 pl-1 text-[10px] font-bold uppercase text-amber-300/80">✦</span>
           </button>
-          <Logo size="sm" />
         </div>
-
-        <button
-          type="button"
-          onClick={() => setPlansModalOpen(true)}
-          className="hit-44 flex cursor-pointer items-center gap-1.5 rounded-full border border-[#ff9f00]/50 bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] px-3 py-1.5 shadow-[0_0_15px_rgba(255,159,0,0.25)] transition-all hover:border-[#ff9f00]"
-        >
-          <Sparkles className="h-3.5 w-3.5 fill-[#ffb703] text-[#ffb703]" />
-          <span className="text-xs font-black text-[#ffb703]">
-            {wallet && wallet.balance > 0 ? `${wallet.balance} Credits` : 'Get Pro'}
-          </span>
-          <span className="border-l border-white/10 pl-1 text-[10px] font-bold uppercase text-amber-300/80">✦</span>
-        </button>
       </header>
 
       <h1 className="sr-only">Creator Studio</h1>
 
       {/* The bottom padding keeps the content clear of the floating bottom navigation, so the block is centred in the visible area above it. */}
-      <main className="relative mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-4 px-1 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3">
+      <main className="relative mx-auto flex w-full max-w-2xl lg:max-w-5xl xl:max-w-6xl flex-1 flex-col justify-center gap-4 lg:gap-6 px-1 md:px-4 lg:px-6 pb-[calc(5.4rem+env(safe-area-inset-bottom,0px))] pt-3 lg:pt-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 lg:items-center gap-4 lg:gap-6">
         {/* 1. Create Own / Face Swap */}
         <button
           type="button"
@@ -274,9 +277,10 @@ export const StudioView: React.FC = () => {
             </span>
           </div>
         )}
+        </div>
 
         {/* 3. Bottom row: three cinematic artwork buttons (labels are part of the artwork; aria-labels keep them accessible) */}
-        <div className="grid grid-cols-3 gap-1 sm:gap-2">
+        <div className="grid grid-cols-3 gap-1 sm:gap-2 lg:gap-4 lg:max-w-3xl lg:w-full lg:mx-auto">
           {[
             { label: 'Video Templates', src: videoTplBtnImg, onClick: () => openTemplates('video') },
             { label: 'Photo Templates', src: photoTplBtnImg, onClick: () => openTemplates('photo') },

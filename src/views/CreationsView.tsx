@@ -242,8 +242,8 @@ export const CreationsView: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#08080a] pb-28 text-stone-100">
       {/* Header */}
-      <div className="sticky top-0 z-30 bg-[#08080a]/85 backdrop-blur-xl border-b border-white/5 px-4 py-3">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
+      <div className="sticky top-0 z-30 bg-[#08080a]/85 backdrop-blur-xl border-b border-white/5 px-4 md:px-6 lg:px-8 py-3">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div>
             <h2 className="text-xl font-bold font-display text-white">My Creations</h2>
             <p className="text-xs text-stone-400">
@@ -261,7 +261,8 @@ export const CreationsView: React.FC = () => {
         </div>
 
         {/* Filter Tabs */}
-        <div className={`max-w-4xl mx-auto flex items-center p-1 rounded-xl ${NEON_VIOLET_PANEL_SURFACE} mt-3`}>
+        <div className="max-w-7xl mx-auto mt-3">
+          <div className={`flex items-center p-1 rounded-xl ${NEON_VIOLET_PANEL_SURFACE} md:max-w-md`}>
           {(['all', 'processing', 'completed', 'failed'] as const).map((tab) => (
             <button
               key={tab}
@@ -275,11 +276,12 @@ export const CreationsView: React.FC = () => {
               {tab}
             </button>
           ))}
+          </div>
         </div>
       </div>
 
       {/* List Container */}
-      <div className="max-w-4xl mx-auto px-4 pt-4">
+      <div className="max-w-7xl mx-auto px-4 md:px-6 lg:px-8 pt-4">
         {actionError && (
           <div className="mb-4 p-3 rounded-xl bg-red-950/60 border border-red-500/40 text-xs text-red-200 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -318,7 +320,7 @@ export const CreationsView: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
             {filteredGenerations.map((gen) => {
               const isProcessing =
                 gen.status === 'processing' ||

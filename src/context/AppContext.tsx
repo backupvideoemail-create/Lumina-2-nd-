@@ -338,6 +338,7 @@ interface AppContextType {
   cancelSubscription: () => Promise<boolean>;
 
   // High-Intent Auth Modal & Pending Action Execution
+  authRestoring: boolean;
   authModalOpen: boolean;
   setAuthModalOpen: (open: boolean) => void;
   pendingAction: PendingAction | null;
@@ -1015,6 +1016,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       authReadyResolveRef.current = resolve;
     });
   }
+  const [authRestoring, setAuthRestoring] = useState<boolean>(true);
   const [authPersistenceWarning, setAuthPersistenceWarning] = useState<string | null>(null);
   const [authDiagnostic, setAuthDiagnostic] = useState<{
     persistenceMode: 'LOCAL' | 'SESSION' | 'NONE';
@@ -1618,6 +1620,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBillingUnavailable(false);
       setIsAdmin(false);
       setServerAdminVerified(false);
+      setAuthRestoring(false);
       updateAuthDiagnostic({ backendTokenPresent: 'NO', meHttpStatus: null, meErrorCode: null });
       return;
     }
@@ -1645,6 +1648,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUser(null);
         setIsAdmin(false);
         setServerAdminVerified(false);
+        setAuthRestoring(false);
         return null;
       };
 
@@ -1659,6 +1663,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setUser(null);
           setIsAdmin(false);
           setServerAdminVerified(false);
+          setAuthRestoring(false);
           return;
         }
       }
@@ -1679,6 +1684,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setUser(null);
             setIsAdmin(false);
             setServerAdminVerified(false);
+            setAuthRestoring(false);
             return;
           }
         }
@@ -1693,6 +1699,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           meErrorCode: parsedMe.data?.code || (parsedMe.isStartupHtml ? 'STARTUP_HTML' : 'TRANSIENT_ERROR')
         });
         console.warn(`[AppContext] /api/auth/me returned HTTP ${res.status} (${parsedMe.error || 'transient'}). Preserving session token for outage recovery.`);
+        setAuthRestoring(false);
         return;
       }
 
@@ -1752,12 +1759,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setIsAdmin(false);
           setServerAdminVerified(false);
         }
+        setAuthRestoring(false);
       } else {
         console.warn('[AppContext] User record not returned in /api/auth/me. Preserving session token for recovery.');
+        setAuthRestoring(false);
       }
     } catch (err) {
       updateAuthDiagnostic({ backendTokenPresent: 'YES', meHttpStatus: 0, meErrorCode: 'NETWORK_ERROR' });
       console.warn('[AppContext] Network or timeout error during session refresh. Preserving session token:', err);
+      setAuthRestoring(false);
     }
   }, [attemptFirebaseSessionRecovery, updateAuthDiagnostic, waitForInitialFirebaseAuth]);
 
@@ -1834,6 +1844,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (isMounted && redirectResult?.user) {
           if (persistStatus.mode === 'none') {
             clearStoredSessionToken();
+            setAuthRestoring(false);
             return;
           }
           explicitLogoutRef.current = false;
@@ -1859,18 +1870,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 storageReadBackVerified: writeRes.readBackVerified
               });
               setUser(sessionRes.data.user);
+              setAuthRestoring(false);
               setAuthModalOpen(false);
               await refreshUserData();
               await refreshGenerations();
+            } else if (isMounted) {
+              setAuthRestoring(false);
             }
           } finally {
             sessionRecoveryInFlightRef.current = false;
           }
+        } else if (isMounted && authInitializedRef.current && !getStoredSessionToken() && !auth.currentUser) {
+          setAuthRestoring(false);
         }
       } catch (err: any) {
         try {
           sessionStorage.removeItem(REDIRECT_AUTH_IN_PROGRESS_KEY);
         } catch {}
+        if (isMounted && authInitializedRef.current && !getStoredSessionToken() && !auth.currentUser) {
+          setAuthRestoring(false);
+        }
         console.warn('[AppContext] getRedirectResult notice:', err?.code || err?.message);
       }
     };
@@ -1884,6 +1903,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const recovered = await attemptFirebaseSessionRecovery(source);
       if (isMounted && recovered) {
         await refreshUserData();
+      } else if (isMounted && !sessionRecoveryInFlightRef.current) {
+        setAuthRestoring(false);
       }
     };
 
@@ -1899,10 +1920,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!firebaseUser) {
         // If no Firebase user AND no backend token after initial restoration completes, ensure Guest state
         if (!getStoredSessionToken()) {
+          let redirectPending = false;
+          try {
+            redirectPending = sessionStorage.getItem(REDIRECT_AUTH_IN_PROGRESS_KEY) === '1';
+          } catch {}
           setUser(null);
           setIsAdmin(false);
           setServerAdminVerified(false);
           updateAuthDiagnostic({ backendTokenPresent: 'NO' });
+          if (!redirectPending) {
+            setAuthRestoring(false);
+          }
         }
         return;
       }
@@ -2279,6 +2307,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       storageReadBackVerified: writeRes.readBackVerified
     });
     setUser(authenticatedUser);
+    setAuthRestoring(false);
     setAuthModalOpen(false);
 
     // If authenticated user is an authorized admin candidate, proactively enable pending verification
@@ -2373,6 +2402,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await signOut(auth);
         } catch {}
         setUser(null);
+        setAuthRestoring(false);
         setBillingUnavailable(false);
         setIsAdmin(false);
         setServerAdminVerified(false);
@@ -2404,6 +2434,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await signOut(auth);
     } catch {}
     setUser(null);
+    setAuthRestoring(false);
     setBillingUnavailable(false);
     setIsAdmin(false);
     setServerAdminVerified(false);
@@ -3902,6 +3933,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         verifyPayment,
         reconcilePayment,
         cancelSubscription,
+        authRestoring,
         authModalOpen,
         setAuthModalOpen,
         pendingAction,

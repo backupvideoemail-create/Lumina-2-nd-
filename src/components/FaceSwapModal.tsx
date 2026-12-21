@@ -625,7 +625,8 @@ export const FaceSwapModal: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 bg-[#08080a] flex flex-col justify-between overflow-y-auto no-scrollbar">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 px-3 sm:px-4 py-3 bg-[#08080a]/90 backdrop-blur-xl border-b border-white/5">
+      <header className="sticky top-0 z-30 px-3 sm:px-4 lg:px-6 py-3 bg-[#08080a]/90 backdrop-blur-xl border-b border-white/5">
+        <div className="max-w-6xl mx-auto w-full flex items-center justify-between gap-2">
         <button
           onClick={() => setFaceSwapModalOpen(false)}
           className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-stone-300 hover:text-white transition-colors text-xs font-semibold cursor-pointer shrink-0"
@@ -647,12 +648,13 @@ export const FaceSwapModal: React.FC = () => {
             <span>{userBalance} ✦</span>
           </div>
         </div>
+        </div>
       </header>
 
       {/* Main Form Body */}
-      <main className="max-w-2xl w-full mx-auto px-4 py-5 space-y-5 pb-44 flex-1">
+      <main className="max-w-2xl lg:max-w-6xl w-full mx-auto px-4 lg:px-6 py-5 space-y-5 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start pb-44 flex-1">
         {/* Architecture & Single Consolidated Help Bar */}
-        <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2.5`}>
+        <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2.5 lg:col-span-12`}>
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#d4af37] text-black text-[10px] font-black uppercase tracking-wider">
               {quoteModelUsed === 'hf_genjutsu_motion_transfer_standard'
@@ -681,6 +683,8 @@ export const FaceSwapModal: React.FC = () => {
           </div>
         </section>
 
+        {/* Left Column on Desktop: Source Video, Face Photos, Advanced Options */}
+        <div className="space-y-5 lg:col-span-7 min-w-0">
         {/* STEP 1: Source Video Selection & Start/End Trimming */}
         <section className={`space-y-3 p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE}`}>
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1184,7 +1188,10 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           )}
         </section>
+        </div>
 
+        {/* Right Column on Desktop: Sticky Cost Summary & Diagnostics */}
+        <div className="space-y-4 lg:col-span-5 lg:sticky lg:top-20 min-w-0">
         {/* STEP 5: Authoritative Real-Time Cost Calculation Card */}
         <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
           {isVerifiedAdminUser && (
@@ -1369,11 +1376,12 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </main>
 
       {/* Sticky Bottom Generate Button (Static subtle gold border when disabled) */}
       <footer className="sticky bottom-0 inset-x-0 z-40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
-        <div className="max-w-md mx-auto space-y-2">
+        <div className="max-w-md lg:max-w-2xl mx-auto space-y-2">
           {isCreateOwn && (
             <div
               ref={consentSectionRef}

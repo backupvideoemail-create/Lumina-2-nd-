@@ -537,7 +537,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
   const canOpenActiveScene = activeClickAction.type !== 'preview_only';
 
   return (
-    <div ref={containerRef} id="face-swap-featured-card" className="relative w-full max-w-5xl mx-auto px-0.5 sm:px-3 mt-0.5 mb-1">
+    <div ref={containerRef} id="face-swap-featured-card" className="relative w-full max-w-5xl lg:max-w-none mx-auto px-0.5 sm:px-3 lg:px-0 mt-0.5 mb-1 lg:mt-0 lg:mb-0">
       {/* Liquid-Glass Outer Frame with Gold Ambient Glow */}
       <motion.div
         tabIndex={0}
@@ -592,7 +592,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
             }}
             data-swipe-dir={swipeDirection}
             title={canOpenActiveScene ? `Open ${activeScene.title}` : `${activeScene.title} (Preview only)`}
-            className={`relative rounded-2xl overflow-hidden aspect-video sm:aspect-[21/9] max-h-[205px] sm:max-h-[250px] w-full bg-[#16141d] border border-white/10 shadow-2xl flex items-center justify-center touch-pan-y ${
+            className={`relative rounded-2xl overflow-hidden aspect-video sm:aspect-[21/9] max-h-[205px] sm:max-h-[250px] lg:max-h-[272px] w-full bg-[#16141d] border border-white/10 shadow-2xl flex items-center justify-center touch-pan-y ${
               canOpenActiveScene ? 'cursor-pointer' : ''
             }`}
           >
