@@ -39,3 +39,29 @@ New `public/og-image.jpg`, 1200x630, 59,450 bytes (progressive JPEG), built from
 ## 4. Search Console and GA4
 - Search Console (Markifact connection `ai.prime.studio.pro@gmail.com`): property accessible, Performance report empty. No extra access required. Do not resubmit the sitemap or retry Request Indexing. When data appears, export Queries and Pages (India, 28 days) or give the same account read access.
 - GA4: connection exists but no property is visible and the live Home HTML has no gtag. Measurement gap: no analytics at all. Next step (Owner): create the property himself, then supply the Measurement ID and explicit approval before any tag is added.
+
+---
+# Addendum 2026-12-21 (Owner-approved implementation, base main 62b0809c090d44950a62bf5801e7f3ba70aebed5)
+
+## A. Soft 404: IMPLEMENTED (server.ts production fallback only)
+Change: `app.get('*')` now sends index.html with 200 only for `/`, `/privacy`, `/privacy-policy`, `/terms`, `/terms-of-service`, `/refund`, `/refund-policy`, `/delete-account` (case and trailing slash normalised). An extensionless path such as `/face-swap-video` gets a 301 to `/face-swap-video.html` only when `dist/<slug>.html` exists (also `/legal/<slug>`). Everything else still shows the Home UI but returns 404 with `X-Robots-Tag: noindex`. `/api` handling, static files and the dev (Vite) branch are unchanged.
+Regression run (LOCAL, `NODE_ENV=production` server on port 3099 against a fresh `vite build`, 2026-12-21):
+- Home and the 7 SPA/legal routes, plus `/PRIVACY` and `/privacy/`: 200 and Home UI.
+- 17 sitemap URLs: all 200. Assets: sw.js (javascript), manifest.webmanifest, robots.txt, sitemap.xml, both google*.html, og-image.jpg, logo.jpg, favicon.ico, brand logo webp: 200 with correct content types.
+- Unknown `/this-page-does-not-exist-seo-check`, `/xyz/abc`, `/Face-Swap-Video`, `/missing.html`, `/assets/missing.js`: 404, `X-Robots-Tag: noindex`, Home UI.
+- `/face-swap-video`, `/face-swap-video/`, `/faq`, `/legal/refund-policy`: 301 to the exact .html page.
+- `/api/templates` 200 JSON; `/api/this-does-not-exist` 404 JSON `API_NOT_FOUND` (unchanged).
+- `/.well-known/assetlinks.json`: 404 locally because `public/.well-known/assetlinks.json` is not in the repo (existing handler, not changed by this PR). NOT TESTED on production: confirm the file is served there before the Play release.
+- NOT TESTED: Android WebView/TWA deep links, live deployment. Note `/assets/<missing>` and other genuine-unknown paths now return 404 instead of 200.
+
+## B. Canonical logo
+Master: `public/brand/AI-Prime-Studio-Official-Logo-Master.webp`, WebP 1536x1536, 53,600 bytes, SHA-256 `09973443f799f47d821039f4248710a3a67f96c2a95a94d2294a97b9dae47ee4` (verified identical before and after the copy). `public/og-image.jpg`: 1200x630, 70,418 bytes, built only by uniform contain-fit scaling (630x630, centred) on a black canvas: no redraw, crop, stretch, text or effects. The previous OG image built from logo.jpg is replaced; logo.jpg and logo.png are untouched. OG/Twitter references already point to og-image.jpg (1200x630, `summary_large_image`). Other app logo placements not changed.
+
+## C. GA4 (Measurement ID G-CBEJRDF0QR)
+Inspection: no existing gtag/GTM in index.html, src or the 17 pages. `firebase-applet-config.json` holds a different Firebase measurementId (G-CTB15DKKP0) but no `getAnalytics` call exists, so no second Google tag runs. One tag added to `index.html` and every generated SEO/legal page (exactly one `gtag/js` per page; validator enforces it).
+Settings: `send_page_view:false`, Google signals off, ad personalization signals off. One page_view is sent per URL path using `page_location = origin + pathname` (query string and hash removed) and `page_title`; it re-fires on `popstate`, `pushState` and `replaceState` only when the path changes. No user ID, no custom parameters, no event tracking, no payment events.
+Privacy review: the app has no forms on SEO pages. The app has free-text forms (feedback, report, admin broadcast, avatar report), so Enhanced Measurement "Form interactions" must stay OFF. No query-string or hash use was found in src, but the tag strips them anyway. The in-app Privacy Policy (LegalModal.tsx, a protected app file) does not mention analytics and there is no consent banner; the static public privacy summary now has a "Website analytics" paragraph. **Owner decision:** update the in-app policy and decide on a consent notice for India before deployment. The Android app loads the same index.html, so its sessions would also be counted.
+Owner GA4 settings to avoid double counts: Admin > Data streams > Enhanced measurement > turn OFF "Page changes based on browser history events" and "Form interactions". NOT TESTED: DebugView/Realtime (nothing is deployed).
+
+## D. Social drafts and stills
+`docs/seo/social/SOCIAL_DRAFTS.md` updated in place (Medium x2, LinkedIn x3, Reddit x2, media table with alt text and crop notes). 8 privacy-cropped stills in `docs/seo/social/media/` from the Owner's recording (576x1280 source, 2x upscaled to 1152 wide; admin banners, credit amounts, balances, status bar and account details removed). The raw recording is not committed. A native HD recording is needed for sharper images. All DRAFT / UNPUBLISHED.
