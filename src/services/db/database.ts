@@ -6370,6 +6370,47 @@ export class ProductionDatabase {
     return this.getSubscription(userId);
   }
 
+  /**
+   * Lists live, non-cancelled Cashfree subscriptions whose nextChargeAt has passed (read-only).
+   * Uses a single-field Firestore equality query (provider == 'cashfree') so no composite index is required.
+   * Never returns Razorpay or Google Play subscriptions.
+   */
+  public async listDueCashfreeSubscriptions(nowMs: number = Date.now(), limit: number = 25): Promise<UserSubscription[]> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to list due Cashfree subscriptions.');
+    }
+    const LIVE_SWEEP_STATUSES = new Set(['trial', 'active', 'past_due', 'grace_period', 'on_hold', 'payment_failed']);
+    const cap = Math.max(1, Math.min(100, Math.floor(limit)));
+    let candidates: UserSubscription[] = [];
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      try {
+        const snap = await fsDb.collection('subscriptions').where('provider', '==', 'cashfree').get();
+        snap.forEach((d: any) => {
+          const data = d.data() as UserSubscription;
+          if (data) candidates.push(data);
+        });
+      } catch (err: any) {
+        console.error('[Firestore] FAIL-CLOSED listDueCashfreeSubscriptions error:', err?.message || err);
+        throw new AuthoritativeDatabaseError(`Firestore Cashfree subscription list failed: ${err?.message || err}`);
+      }
+    } else {
+      candidates = Object.values(this.db.subscriptions).filter((s) => s && s.provider === 'cashfree');
+    }
+
+    return candidates
+      .filter((s) => {
+        if (s.provider !== 'cashfree') return false;
+        if (s.cancelledAt) return false;
+        if (!LIVE_SWEEP_STATUSES.has(s.status)) return false;
+        if (!(s.subscriptionId || s.mandateId)) return false;
+        const nextMs = Date.parse(String(s.nextChargeAt || ''));
+        return Number.isFinite(nextMs) && nextMs <= nowMs;
+      })
+      .sort((a, b) => Date.parse(String(a.nextChargeAt || '')) - Date.parse(String(b.nextChargeAt || '')))
+      .slice(0, cap);
+  }
+
   public async isWebhookProcessed(eventId: string): Promise<boolean> {
     if (!eventId) return false;
     if (this.isStrictAuthoritativeUnavailable()) {

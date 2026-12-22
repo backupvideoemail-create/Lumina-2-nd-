@@ -2212,7 +2212,7 @@ async function runSystemVerification() {
   assert(cfVerify36.success === false && cfVerify36.creditsAdded === 0, '36.1 cashfreeAdapter.verifyPayment fails closed with zero credits');
   assert(cfCancel36.success === false, '36.1 cashfreeAdapter.cancelSubscription fails closed instead of returning fake success');
   const routerContent36 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/services/payments/paymentRouter.ts'), 'utf8');
-  assert(routerContent36.includes("defaultProvider: 'cashfree' | 'razorpay' = 'razorpay'"), '36.1 paymentRouter defaults to authoritative razorpay provider');
+  assert(routerContent36.includes("defaultProvider: 'cashfree' = 'cashfree'") && routerContent36.includes("return 'unavailable'"), '36.1 paymentRouter defaults to cashfree and fails closed (unavailable) with zero Razorpay fallback');
 
   // 36.2 VideoProviderAdapter Fails Closed & Honors Requested Duration/Resolution
   const videoAdapter36 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/services/ai/videoProviderAdapter.ts'), 'utf8');

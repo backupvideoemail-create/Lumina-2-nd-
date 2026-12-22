@@ -259,11 +259,19 @@ async function run() {
     const savedEnv = { id: process.env.CASHFREE_APP_ID, secret: process.env.CASHFREE_SECRET_KEY, prov: process.env.PAYMENT_PROVIDER };
     delete process.env.CASHFREE_APP_ID;
     delete process.env.CASHFREE_SECRET_KEY;
-    assert(router.getActiveProviderName({ PAYMENT_PROVIDER: 'cashfree' }) === 'razorpay', 'B9: PAYMENT_PROVIDER=cashfree WITHOUT credentials → stays on Razorpay');
+    assert(router.getActiveProviderName({ PAYMENT_PROVIDER: 'cashfree' }) === 'unavailable', 'B9: PAYMENT_PROVIDER=cashfree WITHOUT credentials → unavailable (never Razorpay)');
     process.env.CASHFREE_APP_ID = TEST_APP_ID;
     process.env.CASHFREE_SECRET_KEY = TEST_SECRET;
     assert(router.getActiveProviderName({ PAYMENT_PROVIDER: 'cashfree' }) === 'cashfree', 'B10: PAYMENT_PROVIDER=cashfree WITH credentials → Cashfree');
-    assert(router.getActiveProviderName({}) === 'razorpay', 'B11: Provider unset → Razorpay (feature-gated, server-side only)');
+    assert(router.getActiveProviderName({}) === 'unavailable', 'B11: Provider unset → unavailable (fail-closed, never Razorpay)');
+    assert(router.getActiveProviderName({ PAYMENT_PROVIDER: 'razorpay' }) === 'unavailable', 'B11b: PAYMENT_PROVIDER=razorpay → unavailable (Razorpay permanently shut down for new payments)');
+    let rzpBlocked = false;
+    try {
+      await router.createOrder({ userId: 'u_x', type: 'topup', itemId: 'topup_99', amount: 99, credits: 95, itemTitle: 'Test', isMandate: false }, 'razorpay');
+    } catch {
+      rzpBlocked = true;
+    }
+    assert(rzpBlocked, 'B11c: PaymentRouter.createOrder refuses razorpay (no new Razorpay orders)');
     if (savedEnv.id === undefined) delete process.env.CASHFREE_APP_ID; else process.env.CASHFREE_APP_ID = savedEnv.id;
     if (savedEnv.secret === undefined) delete process.env.CASHFREE_SECRET_KEY; else process.env.CASHFREE_SECRET_KEY = savedEnv.secret;
     const rc = await router.cancelSubscription({ mandateId: 'sub_x' } as any);
@@ -734,7 +742,7 @@ async function run() {
     assert(!JSON.stringify(cashfreeAdapter.getPublicConfig()).includes('secret'), 'K9: Singleton adapter public config exposes no secret fields');
     const ctxSrc = read('src/context/AppContext.tsx');
     const safetyIdx = ctxSrc.indexOf('Cashfree renewal safety net');
-    const safetyEnd = ctxSrc.indexOf('// Initiate Razorpay Checkout Order / Subscription', safetyIdx);
+    const safetyEnd = ctxSrc.indexOf('// Initiate Cashfree Checkout Order / Subscription', safetyIdx);
     const safetySrc = safetyIdx >= 0 && safetyEnd > safetyIdx ? ctxSrc.slice(safetyIdx, safetyEnd) : '';
     assert(
       safetyIdx >= 0 &&
@@ -752,6 +760,106 @@ async function run() {
       settleSet.includes('SUBSCRIPTION_PAYMENT_EXECUTION_STATUS') && ackSet.includes('SUBSCRIPTION_PAYMENT_NOTIFICATION_STATUS') && !/CONTROLLED/.test(settleSet + ackSet),
       'K11: Webhook event sets are exactly as documented (settle incl. EXECUTION_STATUS, ack-only incl. NOTIFICATION_STATUS, CONTROLLED_* deliberately unhandled)'
     );
+    const checkoutBlock = serverSrc.slice(serverSrc.indexOf("app.post('/api/payments/checkout/order'"), serverSrc.indexOf("app.post('/api/payments/verify'"));
+    assert(
+      checkoutBlock.includes("paymentRouter.getActiveProviderName() !== 'cashfree'") &&
+        checkoutBlock.includes('res.status(503)') &&
+        !checkoutBlock.includes('razorpayAdapter.createOrder') &&
+        !checkoutBlock.includes('razorpayAdapter.createSubscription'),
+      'K12: /api/payments/checkout/order returns 503 when Cashfree is unavailable and has ZERO Razorpay creation paths'
+    );
+    const configBlock = serverSrc.slice(serverSrc.indexOf("app.get('/api/payments/config'"), serverSrc.indexOf("app.get('/api/payments/razorpay/capabilities'"));
+    assert(
+      !configBlock.includes('RAZORPAY_KEY_ID') && configBlock.includes('newPaymentsAvailable'),
+      'K13: /api/payments/config no longer exposes RAZORPAY_KEY_ID or Razorpay live flag'
+    );
+    assert(!read('index.html').includes('checkout.razorpay.com'), 'K14: index.html removed obsolete Razorpay checkout script');
+    assert(
+      !/window\.Razorpay|\(window as any\)\.Razorpay/.test(read('src/components/PlansModal.tsx') + read('src/components/TopUpModal.tsx')),
+      'K15: PlansModal and TopUpModal have ZERO window.Razorpay checkout paths'
+    );
+    const cronBlock = serverSrc.slice(serverSrc.indexOf("app.post('/api/internal/advance-jobs'"), serverSrc.indexOf("app.get('/api/notifications/config'"));
+    assert(
+      cronBlock.includes('INTERNAL_CRON_SECRET') && cronBlock.includes('timingSafeEqual') && cronBlock.includes('sweepDueCashfreeSubscriptions'),
+      'K16: /api/internal/advance-jobs keeps INTERNAL_CRON_SECRET constant-time auth and triggers Cashfree renewal sweep'
+    );
+    const capBlock = serverSrc.slice(serverSrc.indexOf("app.get('/api/payments/razorpay/capabilities'"), serverSrc.indexOf("app.post('/api/payments/checkout/order'"));
+    assert(capBlock.includes('res.status(410)'), 'K17: /api/payments/razorpay/capabilities returns 410 Gone (disabled)');
+
+    // =========================================================================================
+    console.log('\n--- L. Server-side Cashfree renewal sweep ---');
+    const uncfgAdapter = new CashfreeAdapter({ fetchImpl: gw.fetchImpl as any, env: { CASHFREE_ENVIRONMENT: 'sandbox' } });
+    const lSkip = await svc.sweepDueCashfreeSubscriptions({ db, adapter: uncfgAdapter } as any);
+    assert(lSkip.skipped === true && lSkip.reason === 'cashfree_not_configured' && lSkip.checked === 0, 'L1: Renewal sweep skips cleanly when Cashfree is unconfigured');
+
+    // Create an active due Cashfree weekly subscription whose renewal webhook was missed
+    const uSw = await mkUser('sweep_due');
+    const swCheckout = await svc.createCashfreeCheckout(deps, { user: uSw, type: 'plan', targetId: 'plan_weekly_pass' });
+    const swSubId = swCheckout.body.subscriptionId;
+    gw.subs.get(swSubId).subscription_status = 'ACTIVE';
+    gw.subPayments.set(swSubId, [
+      { payment_id: 'pa_sw1', cf_payment_id: 'cf_sw_auth_1', subscription_id: swSubId, payment_type: 'AUTH', payment_status: 'SUCCESS', payment_amount: 199, payment_currency: 'INR', payment_initiated_date: new Date(Date.now() - 8 * 86400_000).toISOString() }
+    ]);
+    await svc.settleCashfreeSubscription(deps, { subscriptionId: swSubId, expectedUserId: uSw.id });
+    const swSubDoc = await db.getSubscriptionAuthoritative(uSw.id);
+    if (swSubDoc) {
+      swSubDoc.nextChargeAt = new Date(Date.now() - 60_000).toISOString(); // due now
+      await db.setSubscription(swSubDoc);
+    }
+    // Add a legacy Razorpay subscription & a cancelled Cashfree subscription (both must be ignored by sweep)
+    const uSwRzp = await mkUser('sweep_rzp');
+    await db.setSubscription({
+      id: 'sub_rzp_due_1',
+      userId: uSwRzp.id,
+      planId: 'plan_weekly_pass',
+      planName: 'Creator Weekly',
+      provider: 'razorpay',
+      mandateId: 'sub_rzp_due_1',
+      status: 'active',
+      startAt: new Date(Date.now() - 8 * 86400_000).toISOString(),
+      nextChargeAt: new Date(Date.now() - 60_000).toISOString(),
+      renewalAmount: 199
+    });
+    const uSwCan = await mkUser('sweep_cancelled');
+    await db.setSubscription({
+      id: 'aps_sub_cancelled_1',
+      userId: uSwCan.id,
+      planId: 'plan_weekly_pass',
+      planName: 'Creator Weekly',
+      provider: 'cashfree',
+      mandateId: 'aps_sub_cancelled_1',
+      subscriptionId: 'aps_sub_cancelled_1',
+      status: 'cancelled',
+      cancelledAt: new Date().toISOString(),
+      startAt: new Date(Date.now() - 8 * 86400_000).toISOString(),
+      nextChargeAt: new Date(Date.now() - 60_000).toISOString(),
+      renewalAmount: 199
+    });
+    // Record missed renewal debit at Cashfree
+    gw.subPayments.get(swSubId)!.push({
+      payment_id: 'pc_sw1',
+      cf_payment_id: 'cf_sw_ren_1',
+      subscription_id: swSubId,
+      payment_type: 'CHARGE',
+      payment_status: 'SUCCESS',
+      payment_amount: 199,
+      payment_currency: 'INR',
+      payment_initiated_date: new Date(Date.now() - 30_000).toISOString()
+    });
+    const dueList = await db.listDueCashfreeSubscriptions(Date.now(), 25);
+    assert(
+      dueList.some((s) => s.subscriptionId === swSubId) &&
+        !dueList.some((s) => s.provider === 'razorpay') &&
+        !dueList.some((s) => s.subscriptionId === 'aps_sub_cancelled_1'),
+      'L2: listDueCashfreeSubscriptions includes due active Cashfree sub and excludes Razorpay and cancelled subs'
+    );
+    const lSweep1 = await svc.sweepDueCashfreeSubscriptions(deps, { maxPerTick: 25 });
+    assert(
+      lSweep1.skipped === false && lSweep1.settled >= 1 && lSweep1.creditsAdded === 230 && (await balance(uSw.id)) === 460,
+      'L3: Renewal sweep recovers missed Cashfree renewal debit (+230 exactly once)'
+    );
+    const lSweep2 = await svc.sweepDueCashfreeSubscriptions(deps, { maxPerTick: 25 });
+    assert(lSweep2.creditsAdded === 0 && (await balance(uSw.id)) === 460 && (await balance(uSwRzp.id)) === 0, 'L4: Repeat renewal sweep grants ZERO duplicate credits and never touches Razorpay');
   } finally {
     try {
       if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);

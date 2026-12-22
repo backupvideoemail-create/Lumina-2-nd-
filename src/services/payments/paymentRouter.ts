@@ -9,20 +9,22 @@ import { cashfreeAdapter } from './cashfreeAdapter.ts';
 import { razorpayAdapter } from './razorpayAdapter.ts';
 
 export type PaymentProviderName = 'cashfree' | 'razorpay';
+export type ActiveNewPaymentProvider = 'cashfree' | 'unavailable';
 
 export class PaymentRouter {
-  private defaultProvider: 'cashfree' | 'razorpay' = 'razorpay';
+  // Razorpay is permanently disabled for ALL new payments (Owner decision).
+  private defaultProvider: 'cashfree' = 'cashfree';
 
   /**
-   * Server-side, feature-gated provider selector for NEW checkouts.
-   * Cashfree is active only when PAYMENT_PROVIDER=cashfree AND Cashfree credentials are configured on the server;
-   * otherwise Razorpay stays active. The client can never choose the provider.
-   * Stored records are ALWAYS handled by their own provider (never by this selector).
+   * Server-side, fail-closed provider selector for NEW checkouts.
+   * Returns 'cashfree' ONLY when PAYMENT_PROVIDER=cashfree AND Cashfree credentials are configured on the server;
+   * otherwise returns 'unavailable' (HTTP 503 at checkout). NEVER falls back to Razorpay.
+   * Stored legacy records are ALWAYS handled by their own stored provider via verify/reconcile/cancel.
    */
-  getActiveProviderName(env: Record<string, string | undefined> = process.env): PaymentProviderName {
+  getActiveProviderName(env: Record<string, string | undefined> = process.env): ActiveNewPaymentProvider {
     const requested = (env.PAYMENT_PROVIDER || '').trim().toLowerCase();
     if (requested === 'cashfree' && cashfreeAdapter.isConfigured()) return 'cashfree';
-    return 'razorpay';
+    return 'unavailable';
   }
 
   getAdapter(providerName?: string) {
@@ -33,8 +35,13 @@ export class PaymentRouter {
   }
 
   async createOrder(params: CreateOrderParams, preferredProvider?: 'cashfree' | 'razorpay'): Promise<OrderResult> {
-    const adapter = this.getAdapter(preferredProvider || this.defaultProvider);
-    return await adapter.createOrder(params);
+    if (preferredProvider === 'razorpay') {
+      throw new Error('Razorpay is permanently disabled for new payments. Use Cashfree.');
+    }
+    if (!cashfreeAdapter.isConfigured()) {
+      throw new Error('Online payments are temporarily unavailable. Cashfree is not configured on the server.');
+    }
+    return await cashfreeAdapter.createOrder(params);
   }
 
   async verifyPayment(

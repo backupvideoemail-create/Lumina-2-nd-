@@ -1107,3 +1107,77 @@ export async function cancelCashfreeSubscriptionForUser(
     }
   };
 }
+
+// ------------------------------------------------------------------------------------------------
+// 7. Scheduled renewal sweep (server-side safety net for missed Cashfree webhooks)
+// ------------------------------------------------------------------------------------------------
+export interface CashfreeRenewalSweepResult {
+  skipped: boolean;
+  reason?: string;
+  checked: number;
+  settled: number;
+  creditsAdded: number;
+  pending: number;
+  errors: number;
+}
+
+let renewalSweepInFlight: Promise<CashfreeRenewalSweepResult> | null = null;
+
+/**
+ * Re-reads due Cashfree subscriptions server-to-server via settleCashfreeSubscription().
+ * - Never touches Razorpay or Google Play subscriptions.
+ * - Single-flight guarded inside the process; cross-instance dedupe is enforced by the wallet ledger.
+ * - Logs only aggregate counts and opaque hashes on error (no customer PII, no secrets).
+ */
+export async function sweepDueCashfreeSubscriptions(
+  deps: CashfreeServiceDeps,
+  opts: { maxPerTick?: number } = {}
+): Promise<CashfreeRenewalSweepResult> {
+  if (!deps.adapter.isConfigured()) {
+    return { skipped: true, reason: 'cashfree_not_configured', checked: 0, settled: 0, creditsAdded: 0, pending: 0, errors: 0 };
+  }
+  if (renewalSweepInFlight) {
+    return { skipped: true, reason: 'already_running', checked: 0, settled: 0, creditsAdded: 0, pending: 0, errors: 0 };
+  }
+
+  const run = async (): Promise<CashfreeRenewalSweepResult> => {
+    const nowMs = nowOf(deps);
+    const maxPerTick = opts.maxPerTick ?? 25;
+    const due = await deps.db.listDueCashfreeSubscriptions(nowMs, maxPerTick);
+    const result: CashfreeRenewalSweepResult = {
+      skipped: false,
+      checked: due.length,
+      settled: 0,
+      creditsAdded: 0,
+      pending: 0,
+      errors: 0
+    };
+
+    for (const sub of due) {
+      const subscriptionId = sub.subscriptionId || sub.mandateId || '';
+      if (!subscriptionId) continue;
+      try {
+        const res = await settleCashfreeSubscription(deps, { subscriptionId });
+        if (res.httpStatus === 200 && res.body?.status === 'verified') {
+          result.settled += 1;
+          result.creditsAdded += Number(res.body?.creditsAdded || 0);
+        } else if (res.httpStatus === 202) {
+          result.pending += 1;
+        } else if (res.httpStatus >= 500) {
+          result.errors += 1;
+        }
+      } catch (err: any) {
+        result.errors += 1;
+        console.warn('[Cashfree renewal sweep] sub error:', shortHash(subscriptionId), err?.message || 'unknown error');
+      }
+    }
+    return result;
+  };
+
+  renewalSweepInFlight = run();
+  try {
+    return await renewalSweepInFlight;
+  } finally {
+    renewalSweepInFlight = null;
+  }
+}

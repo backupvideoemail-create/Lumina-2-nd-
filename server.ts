@@ -59,7 +59,8 @@ import {
   createCashfreeCheckout,
   reconcileCashfreeForUser,
   processCashfreeWebhook,
-  cancelCashfreeSubscriptionForUser
+  cancelCashfreeSubscriptionForUser,
+  sweepDueCashfreeSubscriptions
 } from './src/services/payments/cashfreePaymentService.ts';
 import {
   processRazorpayWebhookEvent,
@@ -14407,116 +14408,40 @@ const cashfreeDeps = () => ({ db: prodDb, adapter: cashfreeAdapter });
 // Public payment client configuration (NO secrets: only the provider name, public mode and approved catalogue)
 app.get('/api/payments/config', (_req, res) => {
   const activeProvider = paymentRouter.getActiveProviderName();
+  const isCashfree = activeProvider === 'cashfree';
+  const cfPublic = isCashfree ? cashfreeAdapter.getPublicConfig() : null;
   res.json({
     provider: activeProvider,
-    cashfreeMode: activeProvider === 'cashfree' ? cashfreeAdapter.getPublicConfig().mode : undefined,
-    keyId: process.env.RAZORPAY_KEY_ID || '',
+    newPaymentsAvailable: isCashfree,
+    cashfreeMode: cfPublic?.mode,
     currency: 'INR',
-    isLive: Boolean(process.env.RAZORPAY_KEY_ID && !process.env.RAZORPAY_KEY_ID.startsWith('rzp_test_')),
+    isLive: Boolean(cfPublic && cfPublic.mode === 'production' && cfPublic.configured),
     plans: CENTRAL_SUBSCRIPTION_PLANS,
     topUps: CENTRAL_TOP_UP_PACKS,
     supportEmail: SUPPORT_CONFIG.email
   });
 });
 
-// Live Razorpay Merchant Capabilities Diagnostic API
-app.get('/api/payments/razorpay/capabilities', async (_req, res) => {
-  const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
-  const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
-
-  if (!keyId || !keySecret) {
-    return res.json({
-      configured: false,
-      keyId: keyId || null,
-      error: 'RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET is missing from environment.'
-    });
-  }
-
-  const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-  try {
-    // 1. Authenticate credentials against official server-side Razorpay API
-    const authTestRes = await fetch('https://api.razorpay.com/v1/orders?count=1', {
-      headers: { Authorization: `Basic ${authHeader}` }
-    });
-
-    if (!authTestRes.ok) {
-      const errText = await authTestRes.text();
-      return res.json({
-        configured: true,
-        httpStatus: authTestRes.status,
-        keyId,
-        authSuccess: false,
-        error: errText,
-        diagnostic:
-          authTestRes.status === 401
-            ? 'Authentication failed (401). Ensure RAZORPAY_KEY_SECRET matches the live key ID.'
-            : `Razorpay API responded with HTTP ${authTestRes.status}`
-      });
-    }
-
-    // 2. Separately verify Subscriptions API access (Recurring Mandates API permission)
-    const subsRes = await fetch('https://api.razorpay.com/v1/subscriptions?count=1', {
-      headers: { Authorization: `Basic ${authHeader}` }
-    });
-    const subsData = subsRes.ok ? await subsRes.json() : null;
-    const subscriptionsApiActive = subsRes.ok;
-    const latestSubId = subsData?.items?.[0]?.id || null;
-
-    // 3. Fetch account-level payment methods & recurring capabilities
-    const rzpRes = await fetch(`https://api.razorpay.com/v1/methods?key_id=${encodeURIComponent(keyId)}`);
-    const data = rzpRes.ok ? await rzpRes.json() : {};
-
-    // 4. If a sample subscription exists, check methods directly against that subscription
-    let subMethodsData: any = null;
-    if (latestSubId) {
-      try {
-        const subMethodsRes = await fetch(`https://api.razorpay.com/v1/methods?key_id=${encodeURIComponent(keyId)}&subscription_id=${latestSubId}`);
-        if (subMethodsRes.ok) {
-          subMethodsData = await subMethodsRes.json();
-        }
-      } catch {
-        // Fallback
-      }
-    }
-
-    const recurringObj = subMethodsData?.recurring || data.recurring || {};
-    const recurringUpi = Boolean(recurringObj.upi);
-    const recurringUpiAutopay = recurringObj.upi_autopay || { collect: false, intent: false };
-    const hasUpiAutopay = Boolean(recurringUpi || recurringUpiAutopay.intent || recurringUpiAutopay.collect);
-
-    return res.json({
-      configured: true,
-      httpStatus: 200,
-      keyId,
-      authSuccess: true,
-      subscriptionsApiActive,
-      checkoutConfig: {
-        upiCollectMigration: 'applied',
-        hiddenFlows: ['collect'],
-        targetFlows: {
-          mobile: 'upi_intent',
-          desktop: 'upi_qr'
-        }
-      },
-      oneTimeUpi: Boolean(data.upi),
-      oneTimeUpiIntent: Boolean(data.upi_intent),
-      recurringUpi,
-      recurringUpiAutopay,
-      recurringNach: Boolean(recurringObj.nach),
-      recurringCards: Boolean(recurringObj.card),
-      hasUpiAutopay,
-      latestSubscriptionTested: latestSubId,
-      summary: hasUpiAutopay
-        ? 'Razorpay UPI AutoPay is active on your merchant account! Eligible mobile users will see UPI AutoPay.'
-        : 'UPI is enabled for one-time payments, but recurring.upi_autopay is currently DISABLED on your Razorpay Merchant ID. Razorpay will only show Cards & E-Mandate for subscriptions until Razorpay activates UPI AutoPay on your Merchant account.'
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
+// Razorpay merchant diagnostics permanently disabled (Razorpay is shut down for all new payments)
+app.get('/api/payments/razorpay/capabilities', (_req, res) => {
+  return res.status(410).json({
+    configured: false,
+    disabled: true,
+    error: 'Razorpay is permanently disabled for new payments. Cashfree is the only active provider.'
+  });
 });
 
-// Create Order on Razorpay (Requires authenticated user)
+// Create Order / Subscription (Cashfree ONLY; fails closed with HTTP 503 whenever Cashfree is not ready)
 app.post('/api/payments/checkout/order', requireAuth, rateLimit(60000, 20), async (req, res) => {
+  // Server-enforced fail-closed gate: NEVER fall back to Razorpay for new payments.
+  if (paymentRouter.getActiveProviderName() !== 'cashfree') {
+    return res.status(503).json({
+      error: 'Online payments are temporarily unavailable. Please try again later.',
+      code: 'PAYMENT_PROVIDER_UNAVAILABLE',
+      retryable: true
+    });
+  }
+
   const user = (req as any).user as UserProfile;
   const { type = 'plan', planId, itemId, topUpId, phone } = req.body;
 
@@ -14536,236 +14461,20 @@ app.post('/api/payments/checkout/order', requireAuth, rateLimit(60000, 20), asyn
   const targetId = itemId || topUpId || planId || 'plan_intro_daily';
   const isTopUp = type === 'topup' || targetId.startsWith('topup_');
 
-  // Cashfree checkout (server-selected provider; the client can never choose the gateway).
-  // Razorpay code below is untouched and stays active whenever PAYMENT_PROVIDER is not 'cashfree'.
-  if (paymentRouter.getActiveProviderName() === 'cashfree') {
-    try {
-      const cfResult = await createCashfreeCheckout(cashfreeDeps(), {
-        user,
-        type: isTopUp ? 'topup' : 'plan',
-        targetId
-      });
-      return res.status(cfResult.httpStatus).json(cfResult.body);
-    } catch (err: any) {
-      if (err instanceof AuthoritativeDatabaseError) {
-        return res.status(503).json({ error: err.message, code: err.code, retryable: true });
-      }
-      console.error('[Cashfree Checkout Error]:', err?.message || 'unknown error');
-      return res.status(500).json({ error: 'Failed to start checkout. Please try again.' });
-    }
-  }
-
-  // TOP-UP FINAL BUSINESS RULE:
-  // User MUST have activated a valid plan first (e.g. ₹1 intro plan or active subscription).
-  if (isTopUp) {
-    try {
-      const sub = await prodDb.getSubscriptionAuthoritative(user.id);
-      const hasActivePlan = isSubscriptionEntitled(sub);
-
-      if (!hasActivePlan) {
-        return res.status(403).json({
-          error: 'Top-up is only available after activating an active subscription plan.',
-          requiresPlan: true
-        });
-      }
-    } catch (err: any) {
-      if (err instanceof AuthoritativeDatabaseError) {
-        return res.status(503).json({
-          error: err.message,
-          code: err.code,
-          retryable: true
-        });
-      }
-      throw err;
-    }
-
-    const pack = getTopUpPackById(targetId);
-    if (!pack) {
-      return res.status(400).json({ error: `Invalid top-up pack specified: ${targetId}` });
-    }
-
-    try {
-      const orderResult = await razorpayAdapter.createOrder({
-        userId: user.id,
-        type: 'topup',
-        itemId: pack.id,
-        amount: pack.price,
-        credits: pack.credits,
-        itemTitle: pack.name,
-        isMandate: false // Top-Up is one-time purchase, NEVER AutoPay
-      });
-
-      const paymentRecord: PaymentRecord = {
-        id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        orderId: orderResult.orderId,
-        paymentId: orderResult.paymentToken,
-        planId: pack.id,
-        userId: user.id,
-        provider: 'razorpay',
-        amount: pack.price,
-        currency: 'INR',
-        type: 'one_time',
-        status: 'pending',
-        isAutoPay: false,
-        verificationStatus: 'unverified',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-      await prodDb.recordPayment(paymentRecord);
-
-      return res.json({
-        success: true,
-        orderId: orderResult.orderId,
-        amount: pack.price,
-        currency: 'INR',
-        type: 'topup',
-        itemId: pack.id,
-        itemTitle: pack.name,
-        credits: pack.credits
-      });
-    } catch (err: any) {
-      if (err instanceof AuthoritativeDatabaseError) {
-        return res.status(503).json({ error: err.message, code: err.code, retryable: true });
-      }
-      console.error('[Create Top-Up Order Error]:', err.message);
-      return res.status(500).json({ error: err.message || 'Failed to create top-up payment order' });
-    }
-  }
-
-  // Subscription Plan Order Creation
-  const plan = getSubscriptionPlanById(targetId);
-  if (!plan) {
-    return res.status(400).json({ error: `Invalid plan specified: ${targetId}` });
-  }
-
+  // Cashfree is the sole server-selected provider for all new checkouts (the client can never choose the gateway).
   try {
-    // For autoPayEnabled plans, create actual Razorpay subscription (mandate)
-    if (plan.autoPayEnabled) {
-      const isIntro = Boolean(plan.isIntro || plan.id === 'plan_intro_daily');
-
-      // Server-authoritative Intro Offer check:
-      // 1) Block only if already verified & claimed
-      // 2) Prevent duplicate ₹1 charges if a pending/unverified intro mandate already exists
-      if (isIntro) {
-        const introCheck = await checkPendingIntroBeforeCheckout({ db: prodDb, userId: user.id });
-        if (introCheck.action === 'block_claimed') {
-          return res.status(403).json({
-            error: 'You have already claimed your 1-time ₹1 Introductory Offer. Please select a Creator Weekly or Monthly plan.',
-            code: 'INTRO_OFFER_ALREADY_USED'
-          });
-        }
-        if (introCheck.action === 'reconciled') {
-          return res.json({
-            success: true,
-            alreadyReconciled: true,
-            planId: plan.id,
-            ...introCheck.reconcileBody
-          });
-        }
-        if (introCheck.action === 'block_pending') {
-          return res.status(409).json({
-            error: 'Your ₹1 intro payment is pending confirmation. Please verify your existing payment instead of paying again.',
-            code: 'INTRO_PAYMENT_PENDING_RECONCILIATION',
-            pendingPayment: introCheck.pendingPayment
-          });
-        }
-      }
-
-      const startAt = isIntro
-        ? Math.floor(Date.now() / 1000) + Math.max(86400, (plan.validityHours || 24) * 3600)
-        : undefined;
-      const introAddonRupees = isIntro ? plan.price : 0;
-
-      const subRes = await razorpayAdapter.createSubscription({
-        userId: user.id,
-        userEmail: user.email,
-        userPhone: user.phone,
-        userName: user.name,
-        amountInRupees: plan.renewalPrice,
-        introAddonRupees,
-        startAt,
-        period: plan.renewalInterval
-      });
-
-      // Store authoritative pending payment record keyed by subscriptionId
-      const paymentRecord: PaymentRecord = {
-        id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        orderId: subRes.subscriptionId,
-        paymentId: subRes.subscriptionId,
-        planId: plan.id,
-        userId: user.id,
-        provider: 'razorpay',
-        amount: plan.price,
-        currency: 'INR',
-        type: isIntro ? 'intro_mandate' : 'subscription',
-        status: 'pending',
-        isAutoPay: true,
-        verificationStatus: 'unverified',
-        subscriptionId: subRes.subscriptionId,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-      await prodDb.recordPayment(paymentRecord);
-
-      return res.json({
-        success: true,
-        subscriptionId: subRes.subscriptionId,
-        customerId: subRes.customerId,
-        shortUrl: subRes.shortUrl,
-        isAutoPay: true,
-        planId: plan.id,
-        itemTitle: plan.name,
-        amount: plan.price,
-        currency: 'INR',
-        credits: plan.includedCredits
-      });
-    }
-
-    // For standard one-time plans, create standard order
-    const orderResult = await razorpayAdapter.createOrder({
-      userId: user.id,
-      type: 'plan',
-      itemId: plan.id,
-      amount: plan.price,
-      credits: plan.includedCredits,
-      itemTitle: plan.name,
-      isMandate: false
+    const cfResult = await createCashfreeCheckout(cashfreeDeps(), {
+      user,
+      type: isTopUp ? 'topup' : 'plan',
+      targetId
     });
-
-    // Store authoritative payment record in DB
-    const paymentRecord: PaymentRecord = {
-      id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-      orderId: orderResult.orderId,
-      paymentId: orderResult.paymentToken,
-      planId: plan.id,
-      userId: user.id,
-      provider: 'razorpay',
-      amount: plan.price,
-      currency: 'INR',
-      type: 'one_time',
-      status: 'pending',
-      isAutoPay: false,
-      verificationStatus: 'unverified',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    await prodDb.recordPayment(paymentRecord);
-
-    res.json({
-      success: true,
-      orderId: orderResult.orderId,
-      amount: plan.price,
-      currency: 'INR',
-      planId: plan.id,
-      itemTitle: plan.name,
-      credits: plan.includedCredits
-    });
+    return res.status(cfResult.httpStatus).json(cfResult.body);
   } catch (err: any) {
     if (err instanceof AuthoritativeDatabaseError) {
       return res.status(503).json({ error: err.message, code: err.code, retryable: true });
     }
-    console.error('[Create Order Error]:', err.message);
-    res.status(500).json({ error: err.message || 'Failed to create payment order' });
+    console.error('[Cashfree Checkout Error]:', err?.message || 'unknown error');
+    return res.status(500).json({ error: 'Failed to start checkout. Please try again.' });
   }
 });
 
@@ -20981,7 +20690,14 @@ app.post('/api/internal/advance-jobs', async (req, res) => {
     return res.status(403).json({ error: 'Forbidden' });
   }
   const result = await backgroundJobAdvancer.tickOnce();
-  return res.json({ success: true, ...result });
+  let cashfreeRenewalSweep: any = null;
+  try {
+    cashfreeRenewalSweep = await sweepDueCashfreeSubscriptions(cashfreeDeps(), { maxPerTick: 25 });
+  } catch (err: any) {
+    console.warn('[Cashfree renewal sweep] tick error:', err?.message || 'unknown error');
+    cashfreeRenewalSweep = { skipped: false, checked: 0, settled: 0, creditsAdded: 0, pending: 0, errors: 1 };
+  }
+  return res.json({ success: true, ...result, cashfreeRenewalSweep });
 });
 
 app.get('/api/notifications/config', (_req, res) => {

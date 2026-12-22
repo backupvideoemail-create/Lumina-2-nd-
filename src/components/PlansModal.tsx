@@ -43,9 +43,9 @@ export const PlansModal: React.FC = () => {
     cashfreeMode
   } = useApp();
 
-  // Customer-facing gateway wording: Razorpay keeps its existing text; Cashfree uses provider-neutral wording.
+  // Cashfree is the sole provider for new website checkouts (Razorpay is permanently disabled for new payments).
   const isCashfree = paymentProvider === 'cashfree';
-  const gatewayLabel = isCashfree ? 'our payment partner' : 'Razorpay';
+  const gatewayLabel = 'our payment partner';
 
   // Default selection: If eligible for intro offer, default to 'plan_intro_daily'
   // If user has already claimed intro offer, default to 'plan_weekly_pass' (Creator Weekly)
@@ -171,153 +171,11 @@ export const PlansModal: React.FC = () => {
   };
 
   const proceedWithCheckout = async (phoneToUse: string) => {
-    if (isCashfree) {
-      await proceedWithCashfreeCheckout(phoneToUse);
-    } else {
-      await proceedWithRazorpayCheckout(phoneToUse);
-    }
-  };
-
-  const proceedWithRazorpayCheckout = async (phoneToUse: string) => {
-    setErrorMessage(null);
-    setStatusMessage(null);
-    setPhoneError(null);
-
-    // 1. Request real order or subscription mandate from server with phone
-    const res = await initiateCheckout('plan', currentPlan.id, 'razorpay', phoneToUse);
-    if (res.alreadyReconciled) {
-      await refreshUserData();
-      setPlansModalOpen(false);
+    if (!isCashfree) {
+      setErrorMessage('Online payments are temporarily unavailable. Please try again later.');
       return;
     }
-    if (!res.success || (!res.orderId && !res.subscriptionId)) {
-      setErrorMessage(res.error || 'Failed to initiate checkout order with payment server. Please try again.');
-      return;
-    }
-
-    // 2. Fetch live Razorpay client configuration from server
-    try {
-      const configRes = await fetch('/api/payments/config');
-      const isJson = (configRes.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) {
-        setErrorMessage('Payment service warming up (503). Please retry in a few moments.');
-        return;
-      }
-      const configData = await configRes.json().catch(() => null);
-
-      if (!configData?.keyId) {
-        setErrorMessage('Razorpay live configuration is missing on the server. Please contact support.');
-        return;
-      }
-
-      if (!(window as any).Razorpay) {
-        setErrorMessage('Razorpay Checkout SDK is still loading. Please check your network and retry.');
-        return;
-      }
-
-      // 3. Open actual Razorpay Checkout Modal
-      const isAutoPay = Boolean(res.subscriptionId || currentPlan.autoPayEnabled);
-      const logoUrl = `${window.location.origin}/logo.png`;
-
-      const options: any = {
-        key: configData.keyId,
-        name: 'AI Prime Studio',
-        description:
-          currentPlan.id === 'plan_intro_daily'
-            ? '₹1 for 24 hours, then ₹499 every 7 days until cancellation'
-            : `${currentPlan.name} AutoPay`,
-        image: logoUrl,
-        handler: async (response: any) => {
-          const effectiveOrderId = response.razorpay_order_id || res.orderId || response.razorpay_subscription_id || res.subscriptionId || '';
-          
-          // Pre-record pending transaction in localStorage to survive transient disconnection
-          try {
-            localStorage.setItem('lumina_pending_payment', JSON.stringify({
-              orderId: effectiveOrderId,
-              type: 'plan',
-              itemId: currentPlan.id,
-              provider: 'razorpay',
-              paymentId: response.razorpay_payment_id,
-              signature: response.razorpay_signature,
-              subscriptionId: response.razorpay_subscription_id || res.subscriptionId,
-              timestamp: Date.now()
-            }));
-          } catch {}
-
-          const verifyResult = await verifyPayment(
-            effectiveOrderId,
-            'plan',
-            currentPlan.id,
-            'razorpay',
-            response.razorpay_payment_id,
-            response.razorpay_signature,
-            response.razorpay_subscription_id || res.subscriptionId
-          );
-
-          if (verifyResult.success) {
-            try {
-              localStorage.removeItem('lumina_pending_payment');
-            } catch {}
-            await refreshUserData();
-            setPlansModalOpen(false);
-          } else {
-            console.error('[Razorpay Verify Error]:', verifyResult.error);
-            setErrorMessage(
-              verifyResult.error
-                ? `${verifyResult.error}. If money was debited, your transaction is safely saved and will activate automatically.`
-                : 'Payment verification pending. If money was debited from your bank, credits will activate automatically.'
-            );
-          }
-        },
-        prefill: {
-          name: user?.name || 'AI Prime Creator',
-          contact: phoneToUse.startsWith('+91') ? phoneToUse : `+91${phoneToUse.slice(-10)}`,
-          email: user?.email || 'ai.prime.studio.pro@gmail.com'
-        },
-        send_sms_hash: true,
-        retry: {
-          enabled: true,
-          max_count: 3
-        },
-        notes: {
-          planId: currentPlan.id,
-          isAutoPay: String(isAutoPay),
-          renewalPrice: currentPlan.renewalPrice
-        },
-        theme: {
-          color: '#ff9f00'
-        },
-        modal: {
-          backdropclose: false,
-          escape: true,
-          handleback: true,
-          confirm_close: true,
-          ondismiss: () => {
-            console.log('[Razorpay] Checkout modal dismissed by user');
-          }
-        }
-      };
-
-      if (res.subscriptionId) {
-        options.subscription_id = res.subscriptionId;
-        if (res.customerId) {
-          options.customer_id = res.customerId;
-        }
-      } else {
-        options.order_id = res.orderId;
-        options.amount = Math.round(currentPlan.price * 100);
-        options.currency = 'INR';
-      }
-
-      const rzp = new (window as any).Razorpay(options);
-      rzp.on('payment.failed', (failResponse: any) => {
-        console.error('[Razorpay Payment Failed]:', failResponse.error);
-        setErrorMessage(failResponse.error?.description || 'Payment was declined or cancelled.');
-      });
-      rzp.open();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Could not launch Razorpay checkout.');
-    }
+    await proceedWithCashfreeCheckout(phoneToUse);
   };
 
   const handleStartRealPayment = async () => {
@@ -455,7 +313,7 @@ export const PlansModal: React.FC = () => {
         </div>
 
         {showPhoneStep ? (
-          /* DEDICATED MOBILE VERIFICATION STEP (NPCI & RAZORPAY RECEIPT) */
+          /* DEDICATED MOBILE VERIFICATION STEP (NPCI & CASHFREE RECEIPT) */
           <div className="px-4 pt-3 pb-2 space-y-3.5 relative z-20">
             <button
               onClick={() => {
@@ -557,7 +415,7 @@ export const PlansModal: React.FC = () => {
 
                   <div className="flex items-center justify-center gap-1.5 text-[10px] text-stone-400 pt-2">
                     <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{isCashfree ? 'Official 256-bit Encrypted Secure Checkout' : 'Official 256-bit Encrypted Checkout via Razorpay'}</span>
+                    <span>Official 256-bit Encrypted Secure Checkout</span>
                   </div>
                 </>
               )}
@@ -688,7 +546,7 @@ export const PlansModal: React.FC = () => {
                   disabled={isReconciling || isPaying}
                   className="w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {isReconciling ? `Checking ${isCashfree ? 'Payment' : 'Razorpay'} Status...` : 'Verify Pending ₹1 Payment'}
+                  {isReconciling ? 'Checking Payment Status...' : 'Verify Pending ₹1 Payment'}
                 </button>
               </div>
             )}
@@ -730,7 +588,7 @@ export const PlansModal: React.FC = () => {
                     <span className="luxury-sheen" aria-hidden="true" />
                     <span className="relative z-10">
                       {isReconciling
-                        ? `Checking ${isCashfree ? 'Payment' : 'Razorpay'}...`
+                        ? 'Checking Payment...'
                         : isPaying
                         ? `Connecting to ${gatewayLabel}...`
                         : introOfferState === 'pending_reconciliation' && selectedPlanId === 'plan_intro_daily'
