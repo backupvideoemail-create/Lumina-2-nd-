@@ -53,6 +53,14 @@ import {
 } from './src/services/pricing/pricingService.ts';
 import { CURATED_HINDI_FIRST_PRESET_VOICES, type GeminiPresetVoiceId } from './src/config/avatarVoiceCatalog.ts';
 import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
+import { cashfreeAdapter } from './src/services/payments/cashfreeAdapter.ts';
+import { paymentRouter } from './src/services/payments/paymentRouter.ts';
+import {
+  createCashfreeCheckout,
+  reconcileCashfreeForUser,
+  processCashfreeWebhook,
+  cancelCashfreeSubscriptionForUser
+} from './src/services/payments/cashfreePaymentService.ts';
 import {
   processRazorpayWebhookEvent,
   reconcileCustomerRazorpayPayment,
@@ -14393,10 +14401,15 @@ app.get('/api/admin/storage/status', requireAdmin, async (_req, res) => {
    5. REAL RAZORPAY PAYMENT & RECURRING MANDATE PIPELINE
 ========================================================================= */
 
-// Public Razorpay client configuration
+// Cashfree service dependencies (server-side only; credentials are read from the server environment by the adapter)
+const cashfreeDeps = () => ({ db: prodDb, adapter: cashfreeAdapter });
+
+// Public payment client configuration (NO secrets: only the provider name, public mode and approved catalogue)
 app.get('/api/payments/config', (_req, res) => {
+  const activeProvider = paymentRouter.getActiveProviderName();
   res.json({
-    provider: 'razorpay',
+    provider: activeProvider,
+    cashfreeMode: activeProvider === 'cashfree' ? cashfreeAdapter.getPublicConfig().mode : undefined,
     keyId: process.env.RAZORPAY_KEY_ID || '',
     currency: 'INR',
     isLive: Boolean(process.env.RAZORPAY_KEY_ID && !process.env.RAZORPAY_KEY_ID.startsWith('rzp_test_')),
@@ -14522,6 +14535,25 @@ app.post('/api/payments/checkout/order', requireAuth, rateLimit(60000, 20), asyn
 
   const targetId = itemId || topUpId || planId || 'plan_intro_daily';
   const isTopUp = type === 'topup' || targetId.startsWith('topup_');
+
+  // Cashfree checkout (server-selected provider; the client can never choose the gateway).
+  // Razorpay code below is untouched and stays active whenever PAYMENT_PROVIDER is not 'cashfree'.
+  if (paymentRouter.getActiveProviderName() === 'cashfree') {
+    try {
+      const cfResult = await createCashfreeCheckout(cashfreeDeps(), {
+        user,
+        type: isTopUp ? 'topup' : 'plan',
+        targetId
+      });
+      return res.status(cfResult.httpStatus).json(cfResult.body);
+    } catch (err: any) {
+      if (err instanceof AuthoritativeDatabaseError) {
+        return res.status(503).json({ error: err.message, code: err.code, retryable: true });
+      }
+      console.error('[Cashfree Checkout Error]:', err?.message || 'unknown error');
+      return res.status(500).json({ error: 'Failed to start checkout. Please try again.' });
+    }
+  }
 
   // TOP-UP FINAL BUSINESS RULE:
   // User MUST have activated a valid plan first (e.g. ₹1 intro plan or active subscription).
@@ -14741,6 +14773,30 @@ app.post('/api/payments/checkout/order', requireAuth, rateLimit(60000, 20), asyn
 app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const { orderId, type = 'plan', itemId = 'plan_intro_daily', paymentId, signature } = req.body;
+
+  // Cashfree-owned records are ALWAYS verified server-to-server against Cashfree (never client-trusted, never routed to Razorpay).
+  // The provider is decided by the STORED payment record, not by anything the client sends.
+  try {
+    for (const candidateId of [req.body.subscriptionId, orderId, paymentId]) {
+      if (!candidateId || typeof candidateId !== 'string') continue;
+      const stored = await prodDb.getPaymentAuthoritative(candidateId);
+      if (stored && stored.provider === 'cashfree') {
+        const cfVerify = await reconcileCashfreeForUser(cashfreeDeps(), {
+          userId: user.id,
+          orderId: typeof orderId === 'string' ? orderId : undefined,
+          subscriptionId: typeof req.body.subscriptionId === 'string' ? req.body.subscriptionId : undefined,
+          paymentId: typeof paymentId === 'string' ? paymentId : undefined
+        });
+        return res.status(cfVerify.httpStatus).json(cfVerify.body);
+      }
+    }
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code, retryable: true });
+    }
+    console.error('[Cashfree Verify Error]:', err?.message || 'unknown error');
+    return res.status(500).json({ error: 'Payment verification failed' });
+  }
 
   if (!orderId) {
     return res.status(400).json({ error: 'Missing orderId for verification' });
@@ -15081,8 +15137,24 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
 app.post('/api/payments/reconcile', requireAuth, rateLimit(60000, 10), async (req, res) => {
   const user = (req as any).user as UserProfile;
   const { paymentId, subscriptionId } = req.body || {};
+  const reconcileOrderId = typeof req.body?.orderId === 'string' ? req.body.orderId : undefined;
 
   try {
+    // Cashfree-owned records reconcile only against Cashfree (decided by the stored record's provider).
+    for (const candidateId of [subscriptionId, reconcileOrderId, paymentId]) {
+      if (!candidateId || typeof candidateId !== 'string') continue;
+      const stored = await prodDb.getPaymentAuthoritative(candidateId);
+      if (stored && stored.provider === 'cashfree') {
+        const cfResult = await reconcileCashfreeForUser(cashfreeDeps(), {
+          userId: user.id,
+          orderId: reconcileOrderId,
+          subscriptionId: typeof subscriptionId === 'string' ? subscriptionId : undefined,
+          paymentId: typeof paymentId === 'string' ? paymentId : undefined
+        });
+        return res.status(cfResult.httpStatus).json(cfResult.body);
+      }
+    }
+
     const result = await reconcileCustomerRazorpayPayment({
       db: prodDb,
       userId: user.id,
@@ -15896,6 +15968,24 @@ const handleRazorpayWebhook = async (req: express.Request, res: express.Response
 app.post('/api/razorpay/webhook', handleRazorpayWebhook);
 app.post('/api/payments/webhook', handleRazorpayWebhook);
 
+// Cashfree webhook (PG + Subscriptions). Signature is verified over the EXACT raw body + x-webhook-timestamp
+// before any state change; the event is only a trigger — credits are decided by re-reading Cashfree server-to-server.
+app.post('/api/payments/cashfree/webhook', async (req, res) => {
+  try {
+    const result = await processCashfreeWebhook(cashfreeDeps(), {
+      rawBody: (req as any).rawBody as Buffer | undefined,
+      headers: req.headers as Record<string, any>
+    });
+    return res.status(result.httpStatus).json(result.body);
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ status: 'retry' });
+    }
+    console.error('[Cashfree Webhook Error]:', err?.message || 'unknown error');
+    return res.status(500).json({ status: 'retry' });
+  }
+});
+
 // Subscription Cancellation Endpoint (Strict: do NOT mark cancelled if Razorpay fails)
 app.post('/api/subscription/cancel', requireAuth, async (req, res) => {
   const user = (req as any).user as UserProfile;
@@ -15904,6 +15994,12 @@ app.post('/api/subscription/cancel', requireAuth, async (req, res) => {
 
     if (!sub || sub.status === 'cancelled') {
       return res.status(400).json({ error: 'No active subscription found to cancel' });
+    }
+
+    // Cashfree subscriptions are cancelled only at Cashfree and only marked cancelled locally after Cashfree confirms.
+    if (sub.provider === 'cashfree') {
+      const cfCancel = await cancelCashfreeSubscriptionForUser(cashfreeDeps(), { sub });
+      return res.status(cfCancel.httpStatus).json(cfCancel.body);
     }
 
     // Cancel on Razorpay if real subscription exists

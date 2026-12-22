@@ -18,6 +18,7 @@ import {
 import creatorModelImg from '../assets/images/nikhil_creator_hero_1791103631854.jpg';
 import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901426.jpg';
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
+import { openCashfreeSubscriptionCheckout } from '../utils/cashfreeCheckout';
 import {
   NEON_VIOLET_PANEL_SURFACE,
   NEON_VIOLET_OPTION_SURFACE
@@ -37,8 +38,14 @@ export const PlansModal: React.FC = () => {
     triggerHighIntentAction,
     isIntroEligible,
     introOfferState,
-    pendingIntroPayment
+    pendingIntroPayment,
+    paymentProvider,
+    cashfreeMode
   } = useApp();
+
+  // Customer-facing gateway wording: Razorpay keeps its existing text; Cashfree uses provider-neutral wording.
+  const isCashfree = paymentProvider === 'cashfree';
+  const gatewayLabel = isCashfree ? 'our payment partner' : 'Razorpay';
 
   // Default selection: If eligible for intro offer, default to 'plan_intro_daily'
   // If user has already claimed intro offer, default to 'plan_weekly_pass' (Creator Weekly)
@@ -96,6 +103,80 @@ export const PlansModal: React.FC = () => {
     visiblePlans.find((p) => p.id === selectedPlanId) ||
     visiblePlans[0] ||
     CENTRAL_SUBSCRIPTION_PLANS[0];
+
+  // Cashfree UPI AutoPay subscription flow: server creates a REAL Cashfree subscription and returns only the session id.
+  // Anything the browser reports afterwards is a hint; credits are granted only after the SERVER verifies with Cashfree.
+  const proceedWithCashfreeCheckout = async (phoneToUse: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setPhoneError(null);
+
+    const res = await initiateCheckout('plan', currentPlan.id, 'cashfree', phoneToUse);
+    if (res.alreadyReconciled) {
+      await refreshUserData();
+      setPlansModalOpen(false);
+      return;
+    }
+    if (!res.success || !res.subscriptionId || !res.subscriptionSessionId) {
+      setErrorMessage(res.error || 'Failed to start checkout. Please try again.');
+      return;
+    }
+
+    // Recovery marker: survives the full-page redirect to the bank / UPI app and any network drop.
+    try {
+      localStorage.setItem('lumina_pending_payment', JSON.stringify({
+        orderId: res.subscriptionId,
+        type: 'plan',
+        itemId: currentPlan.id,
+        provider: 'cashfree',
+        subscriptionId: res.subscriptionId,
+        timestamp: Date.now()
+      }));
+    } catch {}
+
+    try {
+      const outcome = await openCashfreeSubscriptionCheckout({
+        subscriptionSessionId: res.subscriptionSessionId,
+        mode: res.cashfreeMode || cashfreeMode
+      });
+      // Full-page redirect in progress: verification happens when the customer returns (AppContext return handler).
+      if (outcome.redirected) return;
+
+      // Still on this page (checkout closed / not completed): ask the server for the real state.
+      const verifyResult = await verifyPayment(
+        res.subscriptionId,
+        'plan',
+        currentPlan.id,
+        'cashfree',
+        undefined,
+        undefined,
+        res.subscriptionId
+      );
+      if (verifyResult.success) {
+        try {
+          localStorage.removeItem('lumina_pending_payment');
+        } catch {}
+        await refreshUserData();
+        setPlansModalOpen(false);
+      } else {
+        setErrorMessage(
+          outcome.notCompleted
+            ? 'The AutoPay setup was not completed. If money was debited from your bank, credits will activate automatically.'
+            : verifyResult.error || 'Payment verification pending. If money was debited from your bank, credits will activate automatically.'
+        );
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Could not launch checkout. Please try again.');
+    }
+  };
+
+  const proceedWithCheckout = async (phoneToUse: string) => {
+    if (isCashfree) {
+      await proceedWithCashfreeCheckout(phoneToUse);
+    } else {
+      await proceedWithRazorpayCheckout(phoneToUse);
+    }
+  };
 
   const proceedWithRazorpayCheckout = async (phoneToUse: string) => {
     setErrorMessage(null);
@@ -257,7 +338,7 @@ export const PlansModal: React.FC = () => {
 
     if (clean.length >= 10) {
       setShowPhoneStep(false);
-      await proceedWithRazorpayCheckout(clean.slice(-10));
+      await proceedWithCheckout(clean.slice(-10));
       return;
     }
 
@@ -272,7 +353,7 @@ export const PlansModal: React.FC = () => {
       return;
     }
     setShowPhoneStep(false);
-    await proceedWithRazorpayCheckout(clean.slice(-10));
+    await proceedWithCheckout(clean.slice(-10));
   };
 
   const handleVerifyPendingIntro = async () => {
@@ -289,7 +370,7 @@ export const PlansModal: React.FC = () => {
         await refreshUserData();
         setPlansModalOpen(false);
       } else {
-        setErrorMessage(result.error || 'Payment is still awaiting confirmation from Razorpay.');
+        setErrorMessage(result.error || `Payment is still awaiting confirmation from ${gatewayLabel}.`);
         await refreshUserData();
       }
     } finally {
@@ -469,14 +550,14 @@ export const PlansModal: React.FC = () => {
                   >
                     <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent -translate-x-full animate-[shimmer_2.5s_infinite]" />
                     <span className="relative z-10">
-                      {isPaying ? 'Connecting to Razorpay...' : `Proceed to Secure Checkout · ₹${currentPlan.price}`}
+                      {isPaying ? `Connecting to ${gatewayLabel}...` : `Proceed to Secure Checkout · ₹${currentPlan.price}`}
                     </span>
                     <ArrowRight className="w-5 h-5 stroke-[3] text-black relative z-10" />
                   </motion.button>
 
                   <div className="flex items-center justify-center gap-1.5 text-[10px] text-stone-400 pt-2">
                     <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Official 256-bit Encrypted Checkout via Razorpay</span>
+                    <span>{isCashfree ? 'Official 256-bit Encrypted Secure Checkout' : 'Official 256-bit Encrypted Checkout via Razorpay'}</span>
                   </div>
                 </>
               )}
@@ -597,7 +678,7 @@ export const PlansModal: React.FC = () => {
                   <div className="text-xs text-amber-100 space-y-1">
                     <p className="font-bold text-amber-300">Pending ₹1 Payment Verification</p>
                     <p className="text-[11px] text-stone-300 leading-relaxed">
-                      A previous ₹1 intro attempt is waiting for Razorpay confirmation. Tap below to verify and unlock your 40 credits without paying twice.
+                      A previous ₹1 intro attempt is waiting for {gatewayLabel} confirmation. Tap below to verify and unlock your 40 credits without paying twice.
                     </p>
                   </div>
                 </div>
@@ -607,7 +688,7 @@ export const PlansModal: React.FC = () => {
                   disabled={isReconciling || isPaying}
                   className="w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {isReconciling ? 'Checking Razorpay Status...' : 'Verify Pending ₹1 Payment'}
+                  {isReconciling ? `Checking ${isCashfree ? 'Payment' : 'Razorpay'} Status...` : 'Verify Pending ₹1 Payment'}
                 </button>
               </div>
             )}
@@ -649,9 +730,9 @@ export const PlansModal: React.FC = () => {
                     <span className="luxury-sheen" aria-hidden="true" />
                     <span className="relative z-10">
                       {isReconciling
-                        ? 'Checking Razorpay...'
+                        ? `Checking ${isCashfree ? 'Payment' : 'Razorpay'}...`
                         : isPaying
-                        ? 'Connecting to Razorpay...'
+                        ? `Connecting to ${gatewayLabel}...`
                         : introOfferState === 'pending_reconciliation' && selectedPlanId === 'plan_intro_daily'
                         ? 'Verify Pending ₹1 Payment'
                         : selectedPlanId === 'plan_intro_daily'
