@@ -52,6 +52,11 @@ const ALL_TUTORIAL_PLACEMENTS: TutorialPlacementId[] = [
   'ai_avatar_speak_script'
 ];
 
+// Minimum gap between two "has my Cashfree renewal been charged?" server checks for the same subscription.
+const CASHFREE_RENEWAL_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// A recovery marker (lumina_pending_payment) newer than this means another purchase is still being recovered.
+const CASHFREE_PENDING_MARKER_FRESH_MS = 24 * 60 * 60 * 1000;
+
 // Last REAL public Face Swap catalogue received on this device (used instead of any built-in demo scenes).
 const FACESWAP_SCENES_CACHE_KEY = 'lumina_public_faceswap_scenes_cache';
 const FACESWAP_CATEGORIES_CACHE_KEY = 'lumina_public_faceswap_categories_cache';
@@ -174,6 +179,7 @@ import {
   setStoredSessionToken
 } from '../utils/authSession';
 import { isSubscriptionEntitled } from '../utils/subscriptionEntitlement';
+import { readCashfreeReturnParams, clearCashfreeReturnParams } from '../utils/cashfreeCheckout';
 
 export type PendingAction =
   | {
@@ -332,9 +338,12 @@ interface AppContextType {
   introOfferState: IntroOfferStatus;
   pendingIntroPayment: PendingIntroPaymentSummary | null;
   isPaying: boolean;
-  initiateCheckout: (type: 'plan' | 'topup', itemId: string, provider?: 'cashfree' | 'razorpay', phone?: string) => Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string }>;
+  /** Server-selected gateway for NEW checkouts (read-only; the server decides, never the client). */
+  paymentProvider: 'razorpay' | 'cashfree';
+  cashfreeMode: 'sandbox' | 'production';
+  initiateCheckout: (type: 'plan' | 'topup', itemId: string, provider?: 'cashfree' | 'razorpay', phone?: string) => Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'razorpay' | 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }>;
   verifyPayment: (orderId: string, type: 'plan' | 'topup', itemId: string, provider?: string, paymentId?: string, signature?: string, subscriptionId?: string) => Promise<{ success: boolean; error?: string }>;
-  reconcilePayment: (paymentId?: string, subscriptionId?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
+  reconcilePayment: (paymentId?: string, subscriptionId?: string, orderId?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   cancelSubscription: () => Promise<boolean>;
 
   // High-Intent Auth Modal & Pending Action Execution
@@ -984,6 +993,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [plans, setPlans] = useState<PricingPlan[]>(INITIAL_PLANS);
   const [topUps, setTopUps] = useState<TopUpOption[]>(INITIAL_TOP_UPS);
   const [isPaying, setIsPaying] = useState(false);
+  const [paymentProvider, setPaymentProvider] = useState<'razorpay' | 'cashfree'>('razorpay');
+  const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('sandbox');
 
   // High-Intent Action & Auth Modal
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -1210,6 +1221,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!cancelled && parsed.ok && parsed.data) {
           if (parsed.data.plans) setPlans(parsed.data.plans);
           if (parsed.data.topUps) setTopUps(parsed.data.topUps);
+          if (parsed.data.provider === 'cashfree' || parsed.data.provider === 'razorpay') {
+            setPaymentProvider(parsed.data.provider);
+          }
+          if (parsed.data.cashfreeMode === 'production' || parsed.data.cashfreeMode === 'sandbox') {
+            setCashfreeMode(parsed.data.cashfreeMode);
+          }
         }
       } catch (err) {
         console.warn('[AppContext] Payment config sync note:', err);
@@ -2775,7 +2792,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const pending = JSON.parse(rawPending);
         if (pending && (pending.paymentId || pending.subscriptionId || pending.orderId)) {
           console.log('[Payment Resilience] Auto-reconciling pending payment from storage:', pending);
-          const recon = await reconcilePayment(pending.paymentId, pending.subscriptionId);
+          const recon = await reconcilePayment(pending.paymentId, pending.subscriptionId, pending.orderId);
           if (recon.success) {
             console.log('[Payment Resilience] Auto-reconciliation succeeded:', recon.message);
             localStorage.removeItem('lumina_pending_payment');
@@ -2791,13 +2808,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('online', attemptPendingReconciliation);
   }, []);
 
+  // Cashfree return handling: the customer comes back from Cashfree's hosted page (UPI AutoPay mandate / checkout) with
+  // `?payment_return=cashfree[_sub]&cf_...=<id>`. These markers are only a hint — the SERVER re-reads Cashfree to decide
+  // whether anything was paid. Pending bank approvals are polled for a short while; the rest is finished by the webhook.
+  useEffect(() => {
+    if (!user?.id) return;
+    const ret = readCashfreeReturnParams(window.location.search);
+    let pendingCashfree: { orderId?: string; subscriptionId?: string } | null = null;
+    if (!ret) {
+      try {
+        const raw = localStorage.getItem('lumina_pending_payment');
+        const stored = raw ? JSON.parse(raw) : null;
+        if (stored && stored.provider === 'cashfree' && (stored.orderId || stored.subscriptionId)) {
+          pendingCashfree = { orderId: stored.orderId, subscriptionId: stored.subscriptionId };
+        }
+      } catch {}
+    }
+    const target = ret
+      ? { orderId: ret.orderId, subscriptionId: ret.subscriptionId }
+      : pendingCashfree;
+    if (!target) return;
+
+    let cancelled = false;
+    (async () => {
+      const maxAttempts = ret ? 8 : 1;
+      for (let attempt = 0; attempt < maxAttempts && !cancelled; attempt++) {
+        const result = await reconcilePayment(undefined, target.subscriptionId, target.orderId);
+        if (result.success) {
+          try { localStorage.removeItem('lumina_pending_payment'); } catch {}
+          break;
+        }
+        if (ret && attempt < maxAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 5000));
+        } else if (ret) {
+          // Not confirmed yet: keep a recovery marker so the app retries later; never assume success.
+          try {
+            localStorage.setItem('lumina_pending_payment', JSON.stringify({
+              orderId: target.orderId || target.subscriptionId,
+              subscriptionId: target.subscriptionId,
+              provider: 'cashfree',
+              timestamp: Date.now()
+            }));
+          } catch {}
+        }
+      }
+      if (ret && !cancelled) clearCashfreeReturnParams();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  // Cashfree renewal safety net. Cashfree does not replay missed subscription webhooks and the server has no scheduler,
+  // so a weekly/monthly renewal whose webhook never arrived would otherwise stay unpaid in our records until the user
+  // acted. When a Cashfree subscription's next charge date has passed, ask the SERVER to re-read Cashfree (the same
+  // /api/payments/reconcile path: server-to-server check, keyed lock, exactly-once ledger). This never decides anything
+  // on the client, is throttled per subscription (about 6 hours) and does nothing for Razorpay or finished subscriptions.
+  useEffect(() => {
+    if (!user?.id || !activeSubscription) return;
+    if (activeSubscription.provider !== 'cashfree') return;
+    if (activeSubscription.cancelledAt) return;
+    if (!['active', 'past_due', 'grace_period', 'on_hold', 'payment_failed'].includes(String(activeSubscription.status))) return;
+    const subscriptionId = activeSubscription.subscriptionId || activeSubscription.mandateId;
+    const nextChargeMs = Date.parse(String(activeSubscription.nextChargeAt || ''));
+    if (!subscriptionId || !Number.isFinite(nextChargeMs) || Date.now() < nextChargeMs) return;
+
+    const throttleKey = `lumina_cf_renewal_check_${subscriptionId}`;
+    try {
+      // Another purchase is being recovered; let that flow finish first so its marker is not cleared by this check.
+      // A stale marker (older than 24h, or without a timestamp) must not disable the renewal check forever.
+      const rawPending = localStorage.getItem('lumina_pending_payment');
+      if (rawPending) {
+        let markerTs = 0;
+        try { markerTs = Number(JSON.parse(rawPending)?.timestamp) || 0; } catch {}
+        if (markerTs && Date.now() - markerTs < CASHFREE_PENDING_MARKER_FRESH_MS) return;
+      }
+      const last = Number(localStorage.getItem(throttleKey) || 0);
+      if (Number.isFinite(last) && Date.now() - last < CASHFREE_RENEWAL_CHECK_INTERVAL_MS) return;
+      localStorage.setItem(throttleKey, String(Date.now()));
+    } catch {
+      // Storage unavailable: skip rather than risk a request on every render.
+      return;
+    }
+
+    reconcilePayment(undefined, subscriptionId).catch((e) => {
+      console.warn('[Cashfree renewal check] failed:', e);
+    });
+  }, [user?.id, activeSubscription?.provider, activeSubscription?.subscriptionId, activeSubscription?.mandateId, activeSubscription?.nextChargeAt, activeSubscription?.status, activeSubscription?.cancelledAt]);
+
   // Initiate Razorpay Checkout Order / Subscription
   const initiateCheckout = async (
     type: 'plan' | 'topup',
     itemId: string,
     provider: 'razorpay' | 'cashfree' = 'razorpay',
     phone?: string
-  ): Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string }> => {
+  ): Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'razorpay' | 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }> => {
     if (!user) {
       setPendingAction({ type: 'buy_plan', planId: itemId });
       setAuthModalOpen(true);
@@ -2824,6 +2929,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         code?: string;
         pendingPayment?: PendingIntroPaymentSummary;
         error?: string;
+        provider?: string;
+        paymentSessionId?: string;
+        subscriptionSessionId?: string;
+        cashfreeMode?: string;
       }>(res);
       setIsPaying(false);
 
@@ -2842,7 +2951,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           subscriptionId: parsed.data.subscriptionId,
           customerId: parsed.data.customerId,
           shortUrl: parsed.data.shortUrl,
-          isAutoPay: Boolean(parsed.data.isAutoPay || parsed.data.subscriptionId)
+          isAutoPay: Boolean(parsed.data.isAutoPay || parsed.data.subscriptionId),
+          provider: parsed.data.provider === 'cashfree' ? 'cashfree' : 'razorpay',
+          paymentSessionId: parsed.data.paymentSessionId,
+          subscriptionSessionId: parsed.data.subscriptionSessionId,
+          cashfreeMode: parsed.data.cashfreeMode === 'production' ? 'production' : parsed.data.cashfreeMode === 'sandbox' ? 'sandbox' : undefined
         };
       } else {
         if (parsed.data?.code === 'INTRO_PAYMENT_PENDING_RECONCILIATION' || parsed.data?.code === 'INTRO_OFFER_ALREADY_USED') {
@@ -2938,7 +3051,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Idempotent Customer Payment Reconciliation
   const reconcilePayment = async (
     paymentId?: string,
-    subscriptionId?: string
+    subscriptionId?: string,
+    orderId?: string
   ): Promise<{ success: boolean; message?: string; error?: string }> => {
     try {
       const res = await fetch('/api/payments/reconcile', {
@@ -2947,7 +3061,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Content-Type': 'application/json',
           ...getAuthHeaders()
         },
-        body: JSON.stringify({ paymentId, subscriptionId })
+        body: JSON.stringify({ paymentId, subscriptionId, orderId })
       });
       const parsed = await safeParseJsonResponse<{
         success: boolean;
@@ -2980,10 +3094,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...getAuthHeaders()
         }
       });
-      const parsed = await safeParseJsonResponse(res);
-      if (parsed.ok) {
+      const parsed = await safeParseJsonResponse<{ success?: boolean }>(res);
+      // A 202 "cancellation pending" reply (Cashfree accepted but not yet confirmed) is NOT a success.
+      if (parsed.ok && parsed.data?.success !== false && parsed.status !== 202) {
         await refreshUserData();
         return true;
+      }
+      if (parsed.ok) {
+        await refreshUserData();
       }
     } catch (err) {
       console.error('Subscription cancellation error:', err);
@@ -3929,6 +4047,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         introOfferState,
         pendingIntroPayment,
         isPaying,
+        paymentProvider,
+        cashfreeMode,
         initiateCheckout,
         verifyPayment,
         reconcilePayment,

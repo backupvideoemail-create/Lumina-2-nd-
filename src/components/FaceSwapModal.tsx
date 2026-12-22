@@ -1088,7 +1088,10 @@ export const FaceSwapModal: React.FC = () => {
             )}
           </div>
         </section>
+        </div>
 
+        {/* Right Column on Desktop: Options, Sticky Cost Summary & Diagnostics */}
+        <div className="space-y-4 lg:col-span-5 lg:sticky lg:top-20 min-w-0">
         {/* STEP 3: Advanced Settings (Custom Instructions & Required Consent inside collapsible drawer) */}
         <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2.5`}>
           <button
@@ -1188,10 +1191,7 @@ export const FaceSwapModal: React.FC = () => {
             </div>
           )}
         </section>
-        </div>
 
-        {/* Right Column on Desktop: Sticky Cost Summary & Diagnostics */}
-        <div className="space-y-4 lg:col-span-5 lg:sticky lg:top-20 min-w-0">
         {/* STEP 5: Authoritative Real-Time Cost Calculation Card */}
         <section className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
           {isVerifiedAdminUser && (
@@ -1380,8 +1380,9 @@ export const FaceSwapModal: React.FC = () => {
       </main>
 
       {/* Sticky Bottom Generate Button (Static subtle gold border when disabled) */}
-      <footer className="sticky bottom-0 inset-x-0 z-40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
-        <div className="max-w-md lg:max-w-2xl mx-auto space-y-2">
+      <footer className="sticky bottom-0 inset-x-0 z-40 p-4 lg:px-6 lg:py-3 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-[#171B24]/95 backdrop-blur-xl border-t border-[#282C37]">
+        <div className="max-w-md lg:max-w-6xl mx-auto space-y-2 lg:space-y-0 lg:flex lg:items-center lg:justify-between lg:gap-6">
+          <div className="space-y-2 lg:flex-1 lg:min-w-0">
           {isCreateOwn && (
             <div
               ref={consentSectionRef}
@@ -1411,6 +1412,8 @@ export const FaceSwapModal: React.FC = () => {
               <span className="leading-snug">{ctaNotice}</span>
             </div>
           )}
+          </div>
+          <div className="space-y-1.5 lg:w-[390px] lg:shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -1474,6 +1477,7 @@ export const FaceSwapModal: React.FC = () => {
                   : `${calculatedCredits} credits`}
               </span>
             )}
+          </div>
           </div>
         </div>
       </footer>

@@ -8,8 +8,22 @@ import type {
 import { cashfreeAdapter } from './cashfreeAdapter.ts';
 import { razorpayAdapter } from './razorpayAdapter.ts';
 
+export type PaymentProviderName = 'cashfree' | 'razorpay';
+
 export class PaymentRouter {
   private defaultProvider: 'cashfree' | 'razorpay' = 'razorpay';
+
+  /**
+   * Server-side, feature-gated provider selector for NEW checkouts.
+   * Cashfree is active only when PAYMENT_PROVIDER=cashfree AND Cashfree credentials are configured on the server;
+   * otherwise Razorpay stays active. The client can never choose the provider.
+   * Stored records are ALWAYS handled by their own provider (never by this selector).
+   */
+  getActiveProviderName(env: Record<string, string | undefined> = process.env): PaymentProviderName {
+    const requested = (env.PAYMENT_PROVIDER || '').trim().toLowerCase();
+    if (requested === 'cashfree' && cashfreeAdapter.isConfigured()) return 'cashfree';
+    return 'razorpay';
+  }
 
   getAdapter(providerName?: string) {
     if (providerName === 'cashfree') {
@@ -28,15 +42,34 @@ export class PaymentRouter {
     expectedCredits: number,
     provider?: string
   ): Promise<PaymentVerificationResult> {
-    const adapter = this.getAdapter(provider);
-    return await adapter.verifyPayment(params, expectedCredits);
+    if (provider === 'cashfree') {
+      return await cashfreeAdapter.verifyPayment(params, expectedCredits);
+    }
+    return await razorpayAdapter.verifyPayment(params);
   }
 
-  async cancelSubscription(params: CancelSubscriptionParams): Promise<{ success: boolean; message: string }> {
-    // Modular provider mandate cancellation
+  /**
+   * Real provider-side cancellation, dispatched by the provider STORED on the subscription record.
+   * Never reports success unless the provider confirmed it (no false-success path, no cross-provider routing).
+   */
+  async cancelSubscription(params: CancelSubscriptionParams): Promise<{ success: boolean; message: string; pending?: boolean }> {
+    const provider = params.provider;
+    const id = params.subscriptionId || params.mandateId || '';
+    if (provider === 'cashfree') {
+      return await cashfreeAdapter.cancelSubscription({ subscriptionId: id });
+    }
+    if (provider === 'razorpay') {
+      const ok = await razorpayAdapter.cancelSubscription(id);
+      return {
+        success: ok,
+        message: ok
+          ? 'Razorpay subscription cancellation requested.'
+          : 'Razorpay subscription cancellation could not be confirmed.'
+      };
+    }
     return {
-      success: true,
-      message: 'Subscription recurring mandate cancelled successfully.'
+      success: false,
+      message: 'Unknown or missing payment provider; subscription was not cancelled.'
     };
   }
 }

@@ -590,7 +590,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
   };
 
   return (
-    <AvatarScreenShell>
+    <AvatarScreenShell size="wide">
       <AvatarPageHeader onBack={onBack} backLabel="Back to AI Avatar Studio">
         Speak My Script
       </AvatarPageHeader>
@@ -618,6 +618,9 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
         </div>
       )}
 
+      <div className="space-y-3 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
+      {/* Left Column: Avatar Selector, Script Input & Voice Selection */}
+      <div className="space-y-3 lg:col-span-6 min-w-0">
       {/* Avatar Profile Selector */}
       {avatars.length === 0 ? (
         <button type="button" onClick={onCreateNewAvatar} className={`${FRAME} mb-3 block w-full cursor-pointer text-left ${FOCUS}`}>
@@ -669,7 +672,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       )}
 
       {/* Hero preview */}
-      <div className="relative aspect-[227/110] overflow-hidden rounded-2xl bg-[#1a1326] ring-1 ring-fuchsia-400/50">
+      <div className="relative aspect-[227/110] lg:max-h-[210px] w-full overflow-hidden rounded-2xl bg-[#1a1326] ring-1 ring-fuchsia-400/50">
         {!imgError && (
           <img
             src={speakScriptPreviewImg}
@@ -970,9 +973,12 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           </div>
         </div>
       )}
+      </div>
 
+      {/* Right Column: Speaking Speed, Visual Direction, Consent, Quote & Generate */}
+      <div className="space-y-3 lg:col-span-6 lg:sticky lg:top-6 min-w-0 lg:rounded-3xl lg:border lg:border-white/10 lg:bg-[#0e0a1a]/80 lg:p-5 lg:shadow-xl">
       {/* Speaking Speed */}
-      <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#110d1c] p-3">
+      <div className="mt-3 lg:mt-0 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#110d1c] p-3">
         <span className="text-xs font-bold text-stone-300">Speaking Speed</span>
         <div className="flex gap-1.5">
           {SPEED_OPTIONS.map((opt) => (
@@ -1252,6 +1258,8 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
         <HelpCircle className="h-4 w-4" aria-hidden="true" />
         How It Works
       </button>
+      </div>
+      </div>
 
       <TutorialPlayerModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} placement="ai_avatar_speak_script" />
     </AvatarScreenShell>

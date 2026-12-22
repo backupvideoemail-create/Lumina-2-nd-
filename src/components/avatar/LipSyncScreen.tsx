@@ -493,7 +493,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
   };
 
   return (
-    <AvatarScreenShell>
+    <AvatarScreenShell size="wide">
       <AvatarPageHeader onBack={onBack} backLabel="Back to AI Avatar Studio">
         Sing / Lip-Sync
         <br />
@@ -523,6 +523,9 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         </div>
       )}
 
+      <div className="space-y-3 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
+      {/* Left Column: Avatar Selection, Audio Upload / Recording & Rights */}
+      <div className="space-y-3 lg:col-span-6 min-w-0">
       {/* My Avatar */}
       {avatars.length === 0 ? (
         <button type="button" onClick={onCreateNewAvatar} className={`${FRAME} mb-3 block w-full cursor-pointer text-left ${FOCUS}`}>
@@ -585,7 +588,7 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
       />
       <div className={FRAME}>
         <div className={`${INNER} px-3 pb-3 pt-2 text-center`}>
-          <span className="relative mx-auto block aspect-[246/111] w-[88%] overflow-hidden rounded-xl">
+          <span className="relative mx-auto block aspect-[246/111] w-[88%] max-w-[360px] overflow-hidden rounded-xl">
             <img src={MODE_A_ART_URL} alt="" className="absolute inset-0 h-full w-full object-cover" />
           </span>
           <p className="mt-1 text-xl font-extrabold text-white">Add Your Audio</p>
@@ -670,13 +673,16 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
           I own this audio or have permission to use it.
         </span>
       </PermissionRow>
+      </div>
 
+      {/* Right Column: Visual Direction, Credits Quote & Action Controls */}
+      <div className="space-y-3 lg:col-span-6 lg:sticky lg:top-6 min-w-0 lg:rounded-3xl lg:border lg:border-white/10 lg:bg-[#0e0a1a]/80 lg:p-5 lg:shadow-xl">
       {/* Visual direction (optional) */}
       <button
         type="button"
         aria-expanded={directionOpen}
         onClick={() => setDirectionOpen((o) => !o)}
-        className={`${FRAME} mt-3 block w-full cursor-pointer text-left ${FOCUS}`}
+        className={`${FRAME} mt-3 lg:mt-0 block w-full cursor-pointer text-left ${FOCUS}`}
       >
         <span className={`${INNER} flex min-h-[52px] items-center gap-3 px-3`}>
           <SlidersHorizontal className="h-5 w-5 text-white" aria-hidden="true" />
@@ -882,6 +888,8 @@ export const LipSyncScreen: React.FC<LipSyncScreenProps> = ({
         <HelpCircle className="h-4 w-4" aria-hidden="true" />
         How It Works
       </button>
+      </div>
+      </div>
 
       <TutorialPlayerModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} placement="ai_avatar_lipsync" />
     </AvatarScreenShell>

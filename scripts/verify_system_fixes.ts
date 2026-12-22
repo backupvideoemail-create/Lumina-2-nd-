@@ -1703,7 +1703,8 @@ async function runSystemVerification() {
   };
   const expectedHashes = {
     'src/services/payments/razorpayAdapter.ts': '0238358be2a81bc09a2a9a743479f6a7d2073cb7d78001deb5921f4cbbd21255',
-    'src/services/payments/cashfreeAdapter.ts': '094a26d44565c0ebeda6a41af8ac20943af96572ff3b96c87b1087d7a925f9c2',
+    // Updated for the Cashfree migration (placeholder adapter replaced by the real implementation); razorpayAdapter.ts hash is unchanged.
+    'src/services/payments/cashfreeAdapter.ts': '4947ef6166559ce2039bb40804fffde6554b71f986eef168afccf661ee1a7798',
     'src/services/billing/googlePlayService.ts': '9a5fa62428df7eac9810718a93467fbef935a225c971d4c7e36bba7773595060',
     'src/services/config/pricingAndConfig.ts': 'bd94bd5c70ba201006c400086a7e4ab223cc38ac9cf6421f4a5a486d04643d83'
   };

@@ -157,6 +157,10 @@ export interface CreateOrderParams {
   isMandate?: boolean;
   mandateFrequency?: string;
   mandateSchedule?: MandateScheduleDetails;
+  /** Optional provider order ID chosen by the server (Cashfree requires the merchant to supply order_id). */
+  orderId?: string;
+  /** Optional customer identity (required by Cashfree; unused by Razorpay). */
+  customer?: { id: string; name?: string; email?: string; phone: string };
 }
 
 export interface OrderResult {
@@ -168,6 +172,10 @@ export interface OrderResult {
   isMandate: boolean;
   mandateDetails?: MandateScheduleDetails | null;
   checkoutUrl: string | null;
+  /** Cashfree: payment_session_id returned by the real Create Order API (same value as paymentToken). */
+  paymentSessionId?: string;
+  /** Cashfree: cf_order_id returned by Cashfree. */
+  providerOrderId?: string;
 }
 
 export interface VerifyPaymentParams {
@@ -196,4 +204,6 @@ export interface CancelSubscriptionParams {
   userId: string;
   subscriptionId?: string;
   mandateId?: string;
+  /** Provider STORED on the subscription record ('cashfree' | 'razorpay'); selects the cancel route. */
+  provider?: string;
 }
