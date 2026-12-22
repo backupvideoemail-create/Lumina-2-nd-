@@ -22579,8 +22579,23 @@ async function startServer() {
     const distPath = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
-      app.get('*', (_req, res) => {
-        res.sendFile(path.join(distPath, 'index.html'));
+      // SEO: only real app routes answer 200 with the SPA shell. Unknown paths still render the
+      // Home UI but return 404 + noindex (no soft 404). Exact extensionless -> .html redirects only.
+      const spaShellRoutes = new Set([
+        '/', '/privacy', '/privacy-policy', '/terms', '/terms-of-service',
+        '/refund', '/refund-policy', '/delete-account'
+      ]);
+      app.get('*', (req, res) => {
+        const indexPath = path.join(distPath, 'index.html');
+        const normalized = req.path.toLowerCase().replace(/\/+$/, '') || '/';
+        if (spaShellRoutes.has(normalized)) {
+          return res.sendFile(indexPath);
+        }
+        const slug = req.path.replace(/\/+$/, '');
+        if (/^\/(legal\/)?[a-z0-9-]+$/.test(slug) && fs.existsSync(path.join(distPath, `${slug}.html`))) {
+          return res.redirect(301, `${slug}.html`);
+        }
+        res.status(404).set('X-Robots-Tag', 'noindex').sendFile(indexPath);
       });
     }
   }
