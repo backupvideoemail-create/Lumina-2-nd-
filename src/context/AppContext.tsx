@@ -339,9 +339,9 @@ interface AppContextType {
   pendingIntroPayment: PendingIntroPaymentSummary | null;
   isPaying: boolean;
   /** Server-selected gateway for NEW checkouts (read-only; the server decides, never the client). */
-  paymentProvider: 'razorpay' | 'cashfree';
+  paymentProvider: 'cashfree' | 'unavailable';
   cashfreeMode: 'sandbox' | 'production';
-  initiateCheckout: (type: 'plan' | 'topup', itemId: string, provider?: 'cashfree' | 'razorpay', phone?: string) => Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'razorpay' | 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }>;
+  initiateCheckout: (type: 'plan' | 'topup', itemId: string, provider?: 'cashfree', phone?: string) => Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }>;
   verifyPayment: (orderId: string, type: 'plan' | 'topup', itemId: string, provider?: string, paymentId?: string, signature?: string, subscriptionId?: string) => Promise<{ success: boolean; error?: string }>;
   reconcilePayment: (paymentId?: string, subscriptionId?: string, orderId?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   cancelSubscription: () => Promise<boolean>;
@@ -993,7 +993,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [plans, setPlans] = useState<PricingPlan[]>(INITIAL_PLANS);
   const [topUps, setTopUps] = useState<TopUpOption[]>(INITIAL_TOP_UPS);
   const [isPaying, setIsPaying] = useState(false);
-  const [paymentProvider, setPaymentProvider] = useState<'razorpay' | 'cashfree'>('razorpay');
+  const [paymentProvider, setPaymentProvider] = useState<'cashfree' | 'unavailable'>('unavailable');
   const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('sandbox');
 
   // High-Intent Action & Auth Modal
@@ -1221,9 +1221,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!cancelled && parsed.ok && parsed.data) {
           if (parsed.data.plans) setPlans(parsed.data.plans);
           if (parsed.data.topUps) setTopUps(parsed.data.topUps);
-          if (parsed.data.provider === 'cashfree' || parsed.data.provider === 'razorpay') {
-            setPaymentProvider(parsed.data.provider);
-          }
+          setPaymentProvider(parsed.data.provider === 'cashfree' ? 'cashfree' : 'unavailable');
           if (parsed.data.cashfreeMode === 'production' || parsed.data.cashfreeMode === 'sandbox') {
             setCashfreeMode(parsed.data.cashfreeMode);
           }
@@ -2896,13 +2894,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [user?.id, activeSubscription?.provider, activeSubscription?.subscriptionId, activeSubscription?.mandateId, activeSubscription?.nextChargeAt, activeSubscription?.status, activeSubscription?.cancelledAt]);
 
-  // Initiate Razorpay Checkout Order / Subscription
+  // Initiate Cashfree Checkout Order / Subscription (server selects provider; Razorpay is disabled for new payments)
   const initiateCheckout = async (
     type: 'plan' | 'topup',
     itemId: string,
-    provider: 'razorpay' | 'cashfree' = 'razorpay',
+    provider: 'cashfree' = 'cashfree',
     phone?: string
-  ): Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'razorpay' | 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }> => {
+  ): Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }> => {
     if (!user) {
       setPendingAction({ type: 'buy_plan', planId: itemId });
       setAuthModalOpen(true);
@@ -2944,7 +2942,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
-      if (parsed.ok && parsed.data && (parsed.data.orderId || parsed.data.subscriptionId)) {
+      if (parsed.ok && parsed.data && parsed.data.provider === 'cashfree' && (parsed.data.orderId || parsed.data.subscriptionId)) {
         return {
           success: true,
           orderId: parsed.data.orderId,
@@ -2952,7 +2950,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           customerId: parsed.data.customerId,
           shortUrl: parsed.data.shortUrl,
           isAutoPay: Boolean(parsed.data.isAutoPay || parsed.data.subscriptionId),
-          provider: parsed.data.provider === 'cashfree' ? 'cashfree' : 'razorpay',
+          provider: 'cashfree',
           paymentSessionId: parsed.data.paymentSessionId,
           subscriptionSessionId: parsed.data.subscriptionSessionId,
           cashfreeMode: parsed.data.cashfreeMode === 'production' ? 'production' : parsed.data.cashfreeMode === 'sandbox' ? 'sandbox' : undefined

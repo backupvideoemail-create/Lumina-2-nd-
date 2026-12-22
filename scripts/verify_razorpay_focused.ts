@@ -544,12 +544,10 @@ async function runFocusedRazorpayTests() {
       'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.';
     const disclosureCount = plansModalSource.split(approvedDisclosure).length - 1;
     assert(disclosureCount === 1, `PlansModal preserves exact single approved disclosure sentence verbatim once (count=${disclosureCount})`);
-    const sheetDisclosureCount =
-      plansModalSource.split('₹1 for 24 hours, then ₹499 every 7 days until cancellation').length - 1;
     assert(
-      sheetDisclosureCount === 1 &&
-        plansModalSource.includes("description:\n          currentPlan.id === 'plan_intro_daily'\n            ? '₹1 for 24 hours, then ₹499 every 7 days until cancellation'"),
-      'Razorpay sheet description includes explicit ₹1/24h then ₹499/7d text without adding extra customer-facing UI banners'
+      !plansModalSource.includes('proceedWithRazorpayCheckout') &&
+        !plansModalSource.includes('new (window as any).Razorpay'),
+      'Razorpay checkout sheet removed from PlansModal (permanently shut down for new payments; legacy reconciliation preserved)'
     );
 
     const introPlan = CENTRAL_SUBSCRIPTION_PLANS.find((p) => p.id === 'plan_intro_daily');

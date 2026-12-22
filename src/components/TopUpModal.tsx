@@ -97,11 +97,16 @@ export const TopUpModal: React.FC = () => {
     setErrorMessage('');
     setSuccessMessage('');
 
+    if (paymentProvider !== 'cashfree') {
+      setErrorMessage('Online payments are temporarily unavailable. Please try again later.');
+      return;
+    }
+
     // Cashfree needs a mobile number on the order. Use the profile number, or the one typed below (saved server-side).
     const profileDigits = (user?.phone || '').replace(/[^0-9]/g, '');
     const typedDigits = phoneInput.replace(/[^0-9]/g, '');
     const phoneForOrder = profileDigits.length >= 10 ? profileDigits.slice(-10) : typedDigits.length >= 10 ? typedDigits.slice(-10) : '';
-    if (paymentProvider === 'cashfree' && !phoneForOrder) {
+    if (!phoneForOrder) {
       setErrorMessage('Please enter a valid 10-digit mobile number to continue.');
       return;
     }
@@ -164,85 +169,10 @@ export const TopUpModal: React.FC = () => {
         return;
       }
 
-      // Fetch live config
-      const configRes = await fetch('/api/payments/config');
-      const configData = await configRes.json();
-
-      if (!configData?.keyId) {
-        setIsProcessing(false);
-        setErrorMessage('Razorpay configuration is missing on server.');
-        return;
-      }
-
-      if (!(window as any).Razorpay) {
-        setIsProcessing(false);
-        setErrorMessage('Razorpay Checkout SDK is loading. Please retry.');
-        return;
-      }
-
-      const logoUrl = `${window.location.origin}/logo.png`;
-
-      const options = {
-        key: configData.keyId,
-        order_id: orderData.orderId,
-        amount: Math.round(selectedPack.price * 100),
-        currency: 'INR',
-        name: 'AI Prime Studio · Top-Up',
-        description: `${selectedPack.name || 'Top-Up'} · ${selectedPack.credits} Instant Credits`,
-        image: logoUrl,
-        handler: async (response: any) => {
-          const verifyRes = await verifyPayment(
-            response.razorpay_order_id || orderData.orderId,
-            'topup',
-            selectedPack.id,
-            'razorpay',
-            response.razorpay_payment_id,
-            response.razorpay_signature
-          );
-
-          setIsProcessing(false);
-          if (verifyRes.success) {
-            setSuccessMessage(`Success! ${selectedPack.credits} credits have been added to your wallet.`);
-            await refreshUserData();
-            setTimeout(() => {
-              setTopUpModalOpen(false);
-            }, 1800);
-          } else {
-            setErrorMessage(verifyRes.error || 'Payment verification failed. If money was deducted, credits will sync shortly.');
-          }
-        },
-        prefill: {
-          name: user?.name || 'AI Prime Creator',
-          contact: (() => {
-            const raw = (user?.phone || '').trim();
-            const digits = raw.replace(/[^0-9]/g, '');
-            if (digits.length >= 10) return `+91${digits.slice(-10)}`;
-            return raw.startsWith('+91') ? raw : '';
-          })(),
-          email: user?.email || 'ai.prime.studio.pro@gmail.com',
-          method: 'upi'
-        },
-        notes: {
-          itemId: selectedPack.id,
-          type: 'topup',
-          credits: selectedPack.credits
-        },
-        theme: {
-          color: '#d4af37'
-        },
-        modal: {
-          ondismiss: () => {
-            setIsProcessing(false);
-          }
-        }
-      };
-
-      const rzp = new (window as any).Razorpay(options);
-      rzp.on('payment.failed', (failResponse: any) => {
-        setIsProcessing(false);
-        setErrorMessage(failResponse.error?.description || 'Payment was declined or cancelled.');
-      });
-      rzp.open();
+      // Fail closed: Razorpay is permanently disabled for new payments; only a server-issued Cashfree session may open.
+      setIsProcessing(false);
+      setErrorMessage('Online payments are temporarily unavailable. Please try again later.');
+      return;
     } catch (err: any) {
       setIsProcessing(false);
       setErrorMessage(err.message || 'Error launching payment checkout.');
@@ -394,7 +324,7 @@ export const TopUpModal: React.FC = () => {
                 className="w-full py-3.5 px-4 gold-button rounded-xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {isProcessing ? (
-                  <span>{paymentProvider === 'cashfree' ? 'Connecting to our payment partner...' : 'Connecting to Razorpay...'}</span>
+                  <span>Connecting to our payment partner...</span>
                 ) : (
                   <>
                     <span>Pay ₹{selectedPack.price} · Add {selectedPack.credits} Credits</span>
