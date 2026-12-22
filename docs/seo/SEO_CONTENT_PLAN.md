@@ -10,7 +10,7 @@ Business priority: Face Swap Video -> Create Own -> AI Avatar Studio -> verified
 5. /ai-video-templates.html (collection)
 6. /ai-photo-templates.html, /festival-ai-photos.html, /how-to-make-cinematic-ai-photo.html (secondary)
 7. /faq.html and 4 legal pages
-Not published (drafts): Object Swap, Motion Transfer, New Year 2027, article 05.
+Landing pages for Object Swap, Motion Transfer and New Year 2027 are published in the sitemap and describe live features (Owner confirmation 2026-12-22; only Cinematic Avatar Reels is Coming Soon). Article 05 is not written.
 
 Internal links: Face Swap -> Create Own -> Video Templates. AI Avatar -> Create My Avatar -> Lip-Sync -> Speak My Script -> Custom Look. Video Templates -> New Year page when it exists.
 

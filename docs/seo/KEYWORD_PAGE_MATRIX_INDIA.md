@@ -18,7 +18,7 @@
 | 5 | Video Templates (supported) | ai video templates | ai video templates for reels, trending video templates | Browse and pick a scene | /ai-video-templates.html and /new-year-2027-ai-video-templates.html | "AI Video Templates for Instagram Reels" | Keep. New Year page only while scenes are published (Trends: "new year ai video" peaks around 28 Dec to 3 Jan, then drops). | Generic "video templates free" is dominated by CapCut and Canva style queries (Trends related). Hypothesis: win on face-swap specific templates, not the generic head term. | Trends 2026-12-21; KEYWORD_RESEARCH_INDIA.md |
 | 6 | Photo Templates (secondary) | ai photo templates | cinematic ai photo, festival ai photos | Low-specific demand | /ai-photo-templates.html | "AI Photo Templates for Cinematic Portraits" | Keep as secondary. No new page. | "ai photo templates" is near zero in Trends while "ai photo editor" is large. HYPOTHESIS: a how-to article (06) may capture the bigger generic intent. | Trends 2026-12-21 |
 
-Object Swap and Motion Transfer: Trends interest is near zero (earlier batch), so they stay as supporting pages only.
+Object Swap and Motion Transfer are live product features with their own landing pages (Owner confirmation 2026-12-22). Trends interest for these terms is near zero (earlier batch), so no additional pages or keyword variants are planned; the existing pages stay as they are.
 
 ## Do not build
 No separate pages for "free face swap", "online face swap", "AI Hindi avatar" or similar keyword variants. They would be thin near-duplicates and the app is not free. Handle intent in existing FAQs and meta descriptions.

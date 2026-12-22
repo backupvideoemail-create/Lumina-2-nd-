@@ -1,5 +1,7 @@
 # Feature Readiness Matrix (verified 2026-12-20)
 
+> **Owner correction 2026-12-22:** Face Swap scenes, Motion Transfer and the other currently enabled customer-facing features are LIVE product features. Older readiness labels in this file do not mean the features are hidden or unavailable. Only Cinematic Avatar Reels remains Coming Soon. Do not invent model, quality, duration, resolution or performance claims.
+
 Method: source read on `main` 9a73a4a, plus read-only calls to the public endpoints `/api/features/ai-avatar`, `/api/faceswap/scenes`, `/api/faceswap/config`, `/api/templates`. No paid generation was run, no flag was changed, no credits were spent.
 
 Labels: LIVE-TESTED, RUNTIME-READY, FEATURE-GATED, CODE-ONLY, NOT-TESTED, COMING-SOON, BLOCKED.
