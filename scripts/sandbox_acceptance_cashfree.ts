@@ -72,8 +72,8 @@ async function runServiceLevelSandbox(
   const { ProductionDatabase } = await import('../src/services/db/database.ts');
   const dbPath = path.join(os.tmpdir(), `cashfree_sandbox_acceptance_${stamp}.json`);
   const db = new ProductionDatabase(dbPath);
-  const deps = { db, adapter } as any;
   const cfg = adapter.getConfig();
+  const deps = { db, adapter, subscriptionsEnabled: cfg.environment === 'sandbox' } as any;
   const sign = (raw: string, ts: string) => crypto.createHmac('sha256', webhookSecret).update(ts + raw).digest('base64');
   const webhook = (type: string, data: any, idem: string) => {
     const raw = JSON.stringify({ type, event_time: new Date().toISOString(), data });

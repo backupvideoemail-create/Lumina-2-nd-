@@ -60,7 +60,8 @@ import {
   reconcileCashfreeForUser,
   processCashfreeWebhook,
   cancelCashfreeSubscriptionForUser,
-  sweepDueCashfreeSubscriptions
+  sweepDueCashfreeSubscriptions,
+  isCashfreeSubscriptionsEnabled
 } from './src/services/payments/cashfreePaymentService.ts';
 import {
   processRazorpayWebhookEvent,
@@ -14413,6 +14414,7 @@ app.get('/api/payments/config', (_req, res) => {
   res.json({
     provider: activeProvider,
     newPaymentsAvailable: isCashfree,
+    subscriptionsAvailable: isCashfree && isCashfreeSubscriptionsEnabled(),
     cashfreeMode: cfPublic?.mode,
     currency: 'INR',
     isLive: Boolean(cfPublic && cfPublic.mode === 'production' && cfPublic.configured),

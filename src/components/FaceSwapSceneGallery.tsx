@@ -10,6 +10,7 @@ import {
   getNetworkPlaybackProfile,
   mediaPlaybackCoordinator,
   reportHtmlVideoError,
+  resolveAdaptiveVideoSources,
   selectMediaRendition,
   subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
@@ -18,6 +19,8 @@ export const FaceSwapSceneGallery: React.FC = () => {
   const [visibleScenes, setVisibleScenes] = useState<Record<string, boolean>>({});
   const [readyVideos, setReadyVideos] = useState<Record<string, boolean>>({});
   const [failedVideos, setFailedVideos] = useState<Record<string, boolean>>({});
+  const [fallbackOriginalVideos, setFallbackOriginalVideos] = useState<Record<string, boolean>>({});
+  const [failedDerivedPosters, setFailedDerivedPosters] = useState<Record<string, boolean>>({});
   const [scenePosters, setScenePosters] = useState<Record<string, string>>({});
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
@@ -273,8 +276,17 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   scene.coverSource === 'original'
                     ? scene.sourceVideoPreview
                     : (scene.preview480Url || scene.resultVideoPreview || scene.sourceVideoPreview);
+                const derivedAdaptive = resolveAdaptiveVideoSources({ sourceUrl: rawPreviewMedia });
+                const derived480Url =
+                  derivedAdaptive.isPublicStreamingEligible && !fallbackOriginalVideos[instanceKey]
+                    ? derivedAdaptive.stream480Url
+                    : '';
+                const derivedPosterUrl =
+                  derivedAdaptive.isPublicStreamingEligible && !failedDerivedPosters[instanceKey]
+                    ? derivedAdaptive.posterWebpUrl
+                    : '';
                 const rendition = selectMediaRendition({
-                  previewUrl: scene.preview480Url || rawPreviewMedia,
+                  previewUrl: scene.preview480Url || derived480Url || rawPreviewMedia,
                   hdUrl: scene.playbackMasterUrl || (scene as any).hdVideoUrl || rawPreviewMedia,
                   network: networkProfile
                 });
@@ -286,7 +298,7 @@ export const FaceSwapSceneGallery: React.FC = () => {
                   (!isVideoMedia(scene.resultVideoPreview) && scene.resultVideoPreview
                     ? scene.resultVideoPreview
                     : (!isVideoMedia(scene.sourceVideoPreview) && scene.sourceVideoPreview ? scene.sourceVideoPreview : undefined));
-                const videoPoster = explicitPoster || scenePosters[scene.id];
+                const videoPoster = explicitPoster || scenePosters[scene.id] || derivedPosterUrl || undefined;
                 const isCardVisible = Boolean(visibleScenes[instanceKey] || visibleScenes[scene.id]);
                 const isVideoReady = Boolean(readyVideos[instanceKey]);
                 const hasFailed = Boolean(failedVideos[instanceKey]);
@@ -331,6 +343,12 @@ export const FaceSwapSceneGallery: React.FC = () => {
                               src={videoPoster}
                               alt={scene.title}
                               loading="lazy"
+                              decoding="async"
+                              onError={() => {
+                                if (videoPoster === derivedPosterUrl && !failedDerivedPosters[instanceKey]) {
+                                  setFailedDerivedPosters((prev) => ({ ...prev, [instanceKey]: true }));
+                                }
+                              }}
                               className="absolute inset-0 z-[1] w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 pointer-events-none"
                             />
                           )}
@@ -375,6 +393,10 @@ export const FaceSwapSceneGallery: React.FC = () => {
                               }}
                               onError={(e) => {
                                 if (e.currentTarget.error?.code === 1) return;
+                                if (derived480Url && previewMedia === derived480Url) {
+                                  setFallbackOriginalVideos((prev) => ({ ...prev, [instanceKey]: true }));
+                                  return;
+                                }
                                 setFailedVideos((prev) => ({ ...prev, [instanceKey]: true }));
                                 setReadyVideos((prev) => ({ ...prev, [instanceKey]: false }));
                                 reportHtmlVideoError({

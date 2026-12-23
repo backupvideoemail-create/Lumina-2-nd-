@@ -20,6 +20,7 @@ import {
   getNetworkPlaybackProfile,
   mediaPlaybackCoordinator,
   reportHtmlVideoError,
+  resolveAdaptiveVideoSources,
   selectMediaRendition,
   subscribeNetworkProfileChange
 } from '../services/media/mediaPlaybackManager';
@@ -255,8 +256,21 @@ export const FaceSwapFeaturedCard: React.FC = () => {
   const [networkProfile, setNetworkProfile] = useState(() => getNetworkPlaybackProfile());
   useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
 
+  const derivedAdaptive = useMemo(
+    () => resolveAdaptiveVideoSources({ sourceUrl: rawCurrentMediaUrl }),
+    [rawCurrentMediaUrl]
+  );
+  const derived480Url =
+    derivedAdaptive.isPublicStreamingEligible && !failedMediaUrls.includes(derivedAdaptive.stream480Url)
+      ? derivedAdaptive.stream480Url
+      : '';
+  const derivedPosterUrl =
+    derivedAdaptive.isPublicStreamingEligible && !failedMediaUrls.includes(derivedAdaptive.posterWebpUrl)
+      ? derivedAdaptive.posterWebpUrl
+      : '';
+
   const rendition = selectMediaRendition({
-    previewUrl: activeScene.preview480Url || activeLinkedTemplate?.preview480Url || rawCurrentMediaUrl,
+    previewUrl: activeScene.preview480Url || activeLinkedTemplate?.preview480Url || derived480Url || rawCurrentMediaUrl,
     hdUrl:
       activeScene.playbackMasterUrl ||
       (activeScene as any)?.hdVideoUrl ||
@@ -280,6 +294,7 @@ export const FaceSwapFeaturedCard: React.FC = () => {
     (!isVideoMedia(activeScene.sourceVideoPreview) && activeScene.sourceVideoPreview
       ? activeScene.sourceVideoPreview
       : undefined) ||
+    derivedPosterUrl ||
     capturedPoster ||
     undefined;
 
@@ -602,7 +617,12 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                   <img
                     src={posterImage}
                     alt={activeScene.title}
-                    loading="lazy"
+                    decoding="async"
+                    onError={() => {
+                      if (posterImage && posterImage === derivedPosterUrl && !failedMediaUrls.includes(posterImage)) {
+                        setFailedMediaUrls((prev) => [...prev, posterImage]);
+                      }
+                    }}
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none z-[1]"
                   />
                 ) : (
@@ -646,6 +666,10 @@ export const FaceSwapFeaturedCard: React.FC = () => {
                   onError={(e) => {
                     if (e.currentTarget.error?.code === 1) return;
                     setIsFrameReady(false);
+                    if (derived480Url && currentMediaUrl === derived480Url) {
+                      setFailedMediaUrls((prev) => (prev.includes(derived480Url) ? prev : [...prev, derived480Url]));
+                      return;
+                    }
                     const hasFallbackRemaining = demoCandidates.some(
                       (u) => u !== currentMediaUrl && !failedMediaUrls.includes(u)
                     );

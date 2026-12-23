@@ -8,6 +8,7 @@ export const isVideoMedia = (url?: string): boolean => {
   const clean = url.trim().toLowerCase();
   if (clean.startsWith('data:video/')) return true;
   if (clean.startsWith('data:image/')) return false;
+  if (clean.includes('/api/media/stream/poster/')) return false;
   if (/\.(jpg|jpeg|png|webp|gif|svg|avif)(\?.*)?$/i.test(clean) || clean.includes('images.unsplash.com')) {
     return false;
   }

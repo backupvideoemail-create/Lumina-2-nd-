@@ -134,7 +134,32 @@ const FeedbackModal = lazy(() =>
 );
 
 const AppContent: React.FC = () => {
-  const { activeTab, templateManagerOpen, setTemplateManagerOpen, diagnosticsModalOpen, setDiagnosticsModalOpen, adminDashboardOpen, setAdminDashboardOpen, selectedTemplate, setLegalModal, faceSwapHelpOpen, setFaceSwapHelpOpen, faceSwapHelpPlacement, faceSwapModalOpen } = useApp();
+  const {
+    activeTab,
+    templateManagerOpen,
+    setTemplateManagerOpen,
+    diagnosticsModalOpen,
+    setDiagnosticsModalOpen,
+    adminDashboardOpen,
+    setAdminDashboardOpen,
+    selectedTemplate,
+    setLegalModal,
+    legalModal,
+    faceSwapHelpOpen,
+    setFaceSwapHelpOpen,
+    faceSwapHelpPlacement,
+    faceSwapModalOpen,
+    drawerOpen,
+    insufficientCreditsModal,
+    activeGeneration,
+    plansModalOpen,
+    topUpModalOpen,
+    transactionsModalOpen,
+    supportModalOpen,
+    feedbackModalOpen,
+    reportModalGenId,
+    authModalOpen
+  } = useApp();
   const [screenshotWarning, setScreenshotWarning] = useState(false);
   const [isWindowBlurred, setIsWindowBlurred] = useState(false);
   const [returnToAdminDashboard, setReturnToAdminDashboard] = useState(false);
@@ -231,7 +256,7 @@ const AppContent: React.FC = () => {
       <main className="flex-1 w-full">
         <LazyViewErrorBoundary>
           <Suspense fallback={null}>
-            <AnimatePresence mode="wait">
+            <AnimatePresence initial={false} mode="wait">
               {activeTab === 'home' && (
                 <motion.div
                   key="home"
@@ -303,19 +328,19 @@ const AppContent: React.FC = () => {
       {/* Lazy-Loaded Side Drawer, Overlay Modals & Admin Tools */}
       <LazyViewErrorBoundary>
         <Suspense fallback={null}>
-          <Drawer />
-          <TemplateDetailModal />
-          <InsufficientCreditsModal />
-          <GenerationViewerModal />
-          <PlansModal />
-          <TopUpModal />
-          <TransactionLedgerModal />
-          <SupportModal />
-          <FeedbackModal />
-          <LegalModal />
-          <ReportModal />
-          <AuthModal />
-          <FaceSwapModal />
+          {drawerOpen && <Drawer />}
+          {selectedTemplate && <TemplateDetailModal />}
+          {insufficientCreditsModal?.open && <InsufficientCreditsModal />}
+          {activeGeneration && <GenerationViewerModal />}
+          {plansModalOpen && <PlansModal />}
+          {topUpModalOpen && <TopUpModal />}
+          {transactionsModalOpen && <TransactionLedgerModal />}
+          {supportModalOpen && <SupportModal />}
+          {feedbackModalOpen && <FeedbackModal />}
+          {legalModal && <LegalModal />}
+          {reportModalGenId && <ReportModal />}
+          {authModalOpen && <AuthModal />}
+          {faceSwapModalOpen && <FaceSwapModal />}
           {faceSwapHelpOpen && !faceSwapModalOpen && (
             <FaceSwapHelpModal
               isOpen={faceSwapHelpOpen && !faceSwapModalOpen}

@@ -94,10 +94,14 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
 
   // Cards play a small, fast 480p preview rendition of public catalog videos (full original is
   // only the fallback if that rendition is unavailable). Explicit preview480Url always wins.
-  const derivedPreview480 = React.useMemo(() => {
+  const derivedAdaptive = React.useMemo(() => {
     const resolved = resolveAdaptiveVideoSources({ sourceUrl: rawVideoCandidate });
-    return resolved.isPublicStreamingEligible ? resolved.stream480Url : '';
+    return {
+      stream480Url: resolved.isPublicStreamingEligible ? resolved.stream480Url : '',
+      posterWebpUrl: resolved.isPublicStreamingEligible ? resolved.posterWebpUrl : ''
+    };
   }, [rawVideoCandidate]);
+  const derivedPreview480 = derivedAdaptive.stream480Url;
   const lightVideoCandidate =
     derivedPreview480 && !previewFellBackToOriginal ? derivedPreview480 : rawVideoCandidate;
 
@@ -135,14 +139,15 @@ export const TemplateCard: React.FC<TemplateCardProps> = memo(({
       template.sampleAfter,
       nonFaceCoverImage,
       !isCoverVideo && template.cover && template.cover !== template.sampleFaceThumbnail ? template.cover : undefined,
-      !isPreviewVideo && template.preview && template.preview !== template.sampleFaceThumbnail ? template.preview : undefined
+      !isPreviewVideo && template.preview && template.preview !== template.sampleFaceThumbnail ? template.preview : undefined,
+      derivedAdaptive.posterWebpUrl || undefined
     ].filter((url): url is string => Boolean(url && typeof url === 'string' && !isVideoMedia(url)));
 
     if (list.length === 0 && !hasPlayableVideo && template.sampleFaceThumbnail && !isVideoMedia(template.sampleFaceThumbnail)) {
       list.push(template.sampleFaceThumbnail);
     }
     return list;
-  }, [template, matchingScene, isCoverVideo, isPreviewVideo, hasPlayableVideo]);
+  }, [template, matchingScene, isCoverVideo, isPreviewVideo, hasPlayableVideo, derivedAdaptive.posterWebpUrl]);
 
   const [posterIndex, setPosterIndex] = React.useState(0);
   const [allPostersFailed, setAllPostersFailed] = React.useState(false);

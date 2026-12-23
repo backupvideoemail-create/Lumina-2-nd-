@@ -39,6 +39,16 @@ export interface CashfreeServiceDeps {
   db: ProductionDatabase;
   adapter: CashfreeAdapter;
   now?: () => number;
+  /** Optional override (used by isolated tests/sandbox). Defaults to CASHFREE_SUBSCRIPTIONS_ENABLED === 'true'. */
+  subscriptionsEnabled?: boolean;
+}
+
+/**
+ * Merchant-level Cashfree Subscriptions + UPI AutoPay activation gate (Ticket 94258621).
+ * Strictly OFF by default so recurring subscriptions fail closed (HTTP 503) even when one-time Cashfree top-ups are enabled.
+ */
+export function isCashfreeSubscriptionsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return (env.CASHFREE_SUBSCRIPTIONS_ENABLED || '').trim().toLowerCase() === 'true';
 }
 
 export interface ServiceResult {
@@ -330,6 +340,18 @@ export async function createCashfreeCheckout(
       return {
         httpStatus: 400,
         body: { error: 'A valid email address is required to set up AutoPay.', code: 'EMAIL_REQUIRED' }
+      };
+    }
+
+    const subsEnabled = deps.subscriptionsEnabled ?? isCashfreeSubscriptionsEnabled();
+    if (!subsEnabled) {
+      return {
+        httpStatus: 503,
+        body: {
+          error: 'Subscription plans are temporarily unavailable while recurring payments are being activated. Please try again later.',
+          code: 'SUBSCRIPTIONS_TEMPORARILY_UNAVAILABLE',
+          retryable: true
+        }
       };
     }
 

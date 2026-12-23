@@ -53,6 +53,7 @@ import {
   mediaPlaybackCoordinator,
   reportHtmlVideoError,
   reportMediaPlaybackIssue,
+  resolveAdaptiveVideoSources,
   selectMediaRendition
 } from '../services/media/mediaPlaybackManager';
 import avatarBannerClapperImg from '../assets/images/home_avatar_banner_clapper.webp';
@@ -205,11 +206,21 @@ const resolveBannerMedia = (banner: HomeBannerItem, templatesList: Template[]) =
     ? (effectiveVideoUrl || banner.image || '')
     : effectiveImage;
 
+  const adaptive = isVideoBanner
+    ? resolveAdaptiveVideoSources({ sourceUrl: primaryMediaUrl })
+    : null;
+  const derivedPosterUrl =
+    adaptive?.isPublicStreamingEligible ? adaptive.posterWebpUrl : '';
+  const derivedStream480Url =
+    adaptive?.isPublicStreamingEligible ? adaptive.stream480Url : '';
+
   return {
     linkedTpl,
     effectiveVideoUrl,
     effectiveImage,
     rawPoster,
+    derivedPosterUrl,
+    derivedStream480Url,
     isVideoBanner,
     primaryMediaUrl
   };
@@ -529,6 +540,8 @@ export const HomeView: React.FC = () => {
 
   const [bannerHdUrls, setBannerHdUrls] = useState<Record<string, string>>({});
   const [heroRetryUrls, setHeroRetryUrls] = useState<Record<string, string>>({});
+  const [hero480FallbackIds, setHero480FallbackIds] = useState<Record<string, boolean>>({});
+  const [heroPosterFailedIds, setHeroPosterFailedIds] = useState<Record<string, boolean>>({});
   const heroRetryCountRef = useRef<Record<string, number>>({});
   const [heroPosters, setHeroPosters] = useState<Record<string, string>>(() => {
     try {
@@ -860,7 +873,7 @@ export const HomeView: React.FC = () => {
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
           >
-          <AnimatePresence mode="wait">
+          <AnimatePresence initial={false} mode="wait">
             <motion.div
               key={activeBanner.id}
               initial={{ opacity: 0.75, x: swipeDirection * 24 }}
@@ -881,6 +894,8 @@ export const HomeView: React.FC = () => {
                 const {
                   effectiveImage,
                   rawPoster,
+                  derivedPosterUrl,
+                  derivedStream480Url,
                   isVideoBanner,
                   primaryMediaUrl
                 } = resolveBannerMedia(activeBanner, templates);
@@ -891,10 +906,15 @@ export const HomeView: React.FC = () => {
                 } : {};
 
                 const networkProfile = getNetworkPlaybackProfile();
-                const instantPoster = heroPosters[activeBanner.id] || rawPoster || '';
+                const usableDerivedPoster =
+                  derivedPosterUrl && !heroPosterFailedIds[activeBanner.id] ? derivedPosterUrl : '';
+                const instantPoster = heroPosters[activeBanner.id] || rawPoster || usableDerivedPoster || '';
+                const use480Preview = Boolean(
+                  derivedStream480Url && !hero480FallbackIds[activeBanner.id]
+                );
                 const rendition = selectMediaRendition({
-                  previewUrl: primaryMediaUrl,
-                  hdUrl: bannerHdUrls[activeBanner.id] || null,
+                  previewUrl: use480Preview ? derivedStream480Url : primaryMediaUrl,
+                  hdUrl: bannerHdUrls[activeBanner.id] || (use480Preview ? primaryMediaUrl : null),
                   network: networkProfile,
                   preferHd: Boolean(bannerHdUrls[activeBanner.id])
                 });
@@ -911,7 +931,14 @@ export const HomeView: React.FC = () => {
                       <img
                         src={instantPoster}
                         alt={activeBanner.title}
+                        fetchPriority="high"
+                        decoding="async"
                         style={cropStyle}
+                        onError={() => {
+                          if (instantPoster === derivedPosterUrl && !heroPosterFailedIds[activeBanner.id]) {
+                            setHeroPosterFailedIds((prev) => ({ ...prev, [activeBanner.id]: true }));
+                          }
+                        }}
                         className="absolute inset-0 z-[2] w-full h-full object-cover object-center"
                       />
                     ) : !isReady ? (
@@ -952,6 +979,11 @@ export const HomeView: React.FC = () => {
                           });
                           return;
                         }
+                        // Fallback cleanly to original video URL if derived 480p rendition is unavailable
+                        if (use480Preview && heroVideoSrc === derivedStream480Url) {
+                          setHero480FallbackIds((prev) => ({ ...prev, [activeBanner.id]: true }));
+                          return;
+                        }
                         // Retry once on transient network error before reporting MEDIA_PLAYBACK_FAILURE
                         const attempts = heroRetryCountRef.current[activeBanner.id] || 0;
                         if (errCode === 2 && attempts < 1 && primaryMediaUrl && !primaryMediaUrl.startsWith('data:')) {
@@ -986,6 +1018,8 @@ export const HomeView: React.FC = () => {
                     <img
                       src={heroImageSrc}
                       alt={activeBanner.title}
+                      fetchPriority="high"
+                      decoding="async"
                       style={cropStyle}
                       onLoad={() => {
                         setReadyHeroIds((prev) => ({ ...prev, [activeBanner.id]: true }));

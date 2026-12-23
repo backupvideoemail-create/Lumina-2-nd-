@@ -183,8 +183,9 @@ async function run() {
     fetchImpl: gw.fetchImpl as any,
     env: { ...baseEnv, CASHFREE_DOUBLE_BONANZA_ENABLED: 'true' }
   });
-  const deps = { db, adapter } as any;
-  const depsIntro = { db, adapter: adapterIntro } as any;
+  const deps = { db, adapter, subscriptionsEnabled: true } as any;
+  const depsDefaultLocked = { db, adapter } as any;
+  const depsIntro = { db, adapter: adapterIntro, subscriptionsEnabled: true } as any;
 
   let userSeq = 0;
   async function mkUser(label: string, opts: { phone?: boolean; email?: boolean } = {}) {
@@ -785,6 +786,28 @@ async function run() {
     );
     const capBlock = serverSrc.slice(serverSrc.indexOf("app.get('/api/payments/razorpay/capabilities'"), serverSrc.indexOf("app.post('/api/payments/checkout/order'"));
     assert(capBlock.includes('res.status(410)'), 'K17: /api/payments/razorpay/capabilities returns 410 Gone (disabled)');
+    assert(configBlock.includes('subscriptionsAvailable'), 'K18: /api/payments/config exposes subscriptionsAvailable gate flag');
+    assert(
+      svc.isCashfreeSubscriptionsEnabled({}) === false &&
+        svc.isCashfreeSubscriptionsEnabled({ CASHFREE_SUBSCRIPTIONS_ENABLED: 'false' }) === false &&
+        svc.isCashfreeSubscriptionsEnabled({ CASHFREE_SUBSCRIPTIONS_ENABLED: 'true' }) === true,
+      'K19: isCashfreeSubscriptionsEnabled is strictly false unless explicitly set to true'
+    );
+    const uSubLock = await mkUser('sub_locked');
+    const callsBeforeLock = gw.calls.length;
+    const wkLock = await svc.createCashfreeCheckout(depsDefaultLocked, { user: uSubLock, type: 'plan', targetId: 'plan_weekly_pass' });
+    const moLock = await svc.createCashfreeCheckout(depsDefaultLocked, { user: uSubLock, type: 'plan', targetId: 'plan_monthly_pass' });
+    assert(
+      wkLock.httpStatus === 503 &&
+        wkLock.body.code === 'SUBSCRIPTIONS_TEMPORARILY_UNAVAILABLE' &&
+        moLock.httpStatus === 503 &&
+        moLock.body.code === 'SUBSCRIPTIONS_TEMPORARILY_UNAVAILABLE' &&
+        gw.calls.length === callsBeforeLock,
+      'K20: Weekly & monthly recurring subscriptions fail closed (503) when CASHFREE_SUBSCRIPTIONS_ENABLED is unset/false with ZERO Cashfree calls'
+    );
+    await giveEntitlement(uSubLock.id);
+    const topLock = await svc.createCashfreeCheckout(depsDefaultLocked, { user: uSubLock, type: 'topup', targetId: 'topup_49' });
+    assert(topLock.httpStatus === 200 && topLock.body.provider === 'cashfree', 'K21: One-time top-up checkout remains allowed even when recurring subscriptions are gated OFF');
 
     // =========================================================================================
     console.log('\n--- L. Server-side Cashfree renewal sweep ---');
