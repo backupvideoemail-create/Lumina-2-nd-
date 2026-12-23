@@ -779,17 +779,6 @@ export const HomeView: React.FC = () => {
           <Logo size="sm" />
         </div>
 
-        {/* Tablet/Desktop centered header tagline between logo and right controls */}
-        <div className="hidden md:flex flex-1 min-w-0 items-center justify-center px-2">
-          <p className="flex items-center gap-2.5 min-w-0 text-center text-[12px] lg:text-[13px] font-medium tracking-[0.03em] leading-tight">
-            <span className="hidden lg:inline-block h-px w-6 shrink-0 bg-gradient-to-r from-transparent to-[#d4af37]/60" aria-hidden="true" />
-            <span className="truncate bg-gradient-to-r from-stone-200 via-[#f5e3a8] to-stone-200 bg-clip-text text-transparent">
-              AI Face Swap Videos, AI Avatars &amp; AI Video Templates
-            </span>
-            <span className="hidden lg:inline-block h-px w-6 shrink-0 bg-gradient-to-l from-transparent to-[#d4af37]/60" aria-hidden="true" />
-          </p>
-        </div>
-
         <div className="flex items-center gap-1.5 shrink-0">
         <NotificationBell />
         {/* Pro / Credits Entry Button */}
@@ -808,11 +797,6 @@ export const HomeView: React.FC = () => {
         </div>
         </div>
       </header>
-
-      {/* SEO: single visible page heading on mobile (text only; does not affect hero video playback) */}
-      <h1 className="md:hidden px-4 pt-2 text-center text-[13px] font-semibold leading-snug text-stone-300">
-        AI Face Swap Videos, AI Avatars &amp; AI Video Templates
-      </h1>
 
       {/* Responsive top showcase: exact vertical stack on mobile/tablet; balanced 2-column showcase on desktop */}
       <div className="flex flex-col lg:grid lg:grid-cols-12 lg:gap-x-6 lg:gap-y-3 lg:items-start lg:max-w-7xl lg:mx-auto lg:px-8 lg:pt-2">
