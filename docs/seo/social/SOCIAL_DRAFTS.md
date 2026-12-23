@@ -1,7 +1,8 @@
 # Medium / LinkedIn / Reddit drafts — STATUS: DRAFT / UNPUBLISHED
 Finalized 2026-12-21 for Owner review. HARD LOCK: nothing is published, scheduled, connected to an account or promoted until the Owner gives one explicit Publish Command. Posts must be re-checked against the live app before publishing.
 
-**Verified claims used (from the app screens in the Owner recording of 2026-12-21 and docs/seo/FEATURE_READINESS_MATRIX.md):** Create Own face swap: upload MP4 or MOV, max 25 MB, clip length 4 s to 15 s+ (longer clips are split into parts and joined), 4-5 face photos recommended, likeness consent checkbox, trim and resolution in Advanced Settings (480p/720p), credit cost shown before generating. Ready scenes with "Create Own" and "Use This" on each. AI Avatar Studio: Create My Avatar from a photo, Sing / Lip-Sync with My Audio (MP3, WAV, M4A, up to 20 MB, audio rights confirmation), Speak My Script (English or Hindi, 20 preset voices, speed 0.85x / 1.0x / 1.15x, or your own voice sample), Custom Look template picker. Cinematic Avatar Reels is shown as Coming Soon: do not promote it. The app uses credits; the screen states that credits are refunded in full if a generation fails. Do NOT claim: free, instant, best, realistic quality, user counts, rankings, specific model names, output quality, duration or resolution guarantees, or any result. Face swap scenes and Motion Transfer (dance and character-swap scenes) are live features and may be described as the app shows them; only Cinematic Avatar Reels is Coming Soon.
+**Verified claims used (from the app screens in the Owner recording of 2026-12-21 and docs/seo/FEATURE_READINESS_MATRIX.md):** Create Own face swap: upload MP4 or MOV, max 25 MB, minimum selection 4 s, default selected trim 7 s, parts of 4-15 s each (a longer selection uses Auto Multi-Part where the route is compatible, e.g. a 34 s selection = 15 + 15 + 4 s), at least 1 clear face photo with 4-5 recommended, likeness consent checkbox, trim and resolution in Advanced Settings (480p/720p), credit cost shown before generating. Ready scenes with "Create Own" and "Use This" on each. AI Avatar Studio: Create My Avatar from a photo, Sing / Lip-Sync with My Audio (MP3, WAV, M4A, up to 20 MB, audio rights confirmation), Speak My Script (English or Hindi, 20 preset voices, speed 0.85x / 1.0x / 1.15x, or your own voice sample), Custom Look template picker. Cinematic Avatar Reels is shown as Coming Soon: do not promote it. The app uses credits; reserved credits are restored to the wallet automatically on a confirmed failure (same wording as the Refund and Credit Policy page). Duration rule (Owner-confirmed 2026-12-23, Template System v4.0): per-part duration is not total source-video duration; do not promise unlimited duration, guaranteed seamless joining or any output quality. Source-checked 2026-12-23 against main 38f4549: MP4/MOV and 25 MB (FaceSwapModal), audio file picker accepts MP3/WAV/M4A and other audio, 20 MB (LipSyncScreen, CreateAvatarScreen), 20 preset voices (12 male + 8 female, avatarVoiceCatalog), speeds 0.85x / 1.0x / 1.15x and script up to 500 characters, English and Hindi (SpeakScriptScreen).
+Do NOT claim: free, instant, best, realistic quality, user counts, rankings, specific model names, output quality, duration or resolution guarantees, or any result. Face swap scenes and Motion Transfer (dance and character-swap scenes) are live features and may be described as the app shows them; only Cinematic Avatar Reels is Coming Soon.
 Disclose that the author built the app. Canonical site: https://ai-prime-studio.ai.studio/
 
 ## Media kit (derived HD stills, privacy-cropped: status bar, account, admin and credit-balance elements removed; raw recording is NOT in the repo)
@@ -10,7 +11,7 @@ Files in `docs/seo/social/media/` (1152 px wide, 2x Lanczos upscale of the 576x1
 |---|---|---|---|
 | 01-home-feed.jpg | Home with trending look and category chips | LinkedIn lead (crop 4:5 centre) | AI Prime Studio home screen with a trending cinematic look and template categories |
 | 02-templates-viral-trending.jpg | Scene cards with Create Own and Use This | Medium step 1, Reddit | Viral and trending scene cards, each with Create Own and Use This buttons |
-| 03-create-own-upload-video.jpg | Upload source video step, MP4/MOV, 25 MB, 4 s to 15 s+ | Medium step 2, LinkedIn, Reddit (essential) | Create Own screen asking to upload an MP4 or MOV video up to 25 MB |
+| 03-create-own-upload-video.jpg | Upload source video step, MP4/MOV, 25 MB (the on-screen duration text predates the confirmed duration rule above, so do not quote it) | Medium step 2, LinkedIn, Reddit (essential) | Create Own screen asking to upload an MP4 or MOV video up to 25 MB |
 | 04-template-preview-carnival-night-hero.jpg | Template preview screen | Medium, LinkedIn carousel | Preview of the Carnival Night Hero template with a face sample panel |
 | 05-ai-avatar-studio-hub.jpg | Avatar Studio: Create My Avatar, Sing / Lip-Sync, Speak My Script | Medium 2 lead, LinkedIn 2 | AI Avatar Studio hub with Create My Avatar, Lip-Sync and Speak My Script |
 | 06-custom-look-template-picker.jpg | Custom Look template choices | Medium 2 optional | Choose a Look Template list with outfit style filters |
@@ -27,19 +28,19 @@ Medium: Story settings > Advanced > Customize canonical link, set to https://ai-
 I build AI Prime Studio, so this is a first-hand walkthrough, not a review. Most face swap tools start from a ready scene. Sometimes you already have the clip: a reel you shot, a dance, a short skit. Create Own is for that case.
 
 **What you need**
-- A video in MP4 or MOV, up to 25 MB. The app supports clips from 4 seconds to 15 seconds and beyond; longer clips are split into parts and joined.
-- Four to five clear face photos of the same person (front, slightly left, slightly right).
+- A video in MP4 or MOV, up to 25 MB. You choose the part to convert: at least 4 seconds, 7 seconds by default. Longer selections are split into parts of up to 15 seconds where the route allows it (for example 15 + 15 + 4 seconds for a 34 second selection).
+- Clear face photos of the same person: at least one, and the app recommends four to five (front, slightly left, slightly right).
 - Permission to use the video and every face in it. The app asks you to confirm this before generating.
 
 **Steps**
 1. Open the Studio and choose Face Swap, or tap Create Own on any scene. [IMAGE 02]
 2. Switch to Upload Video and pick your clip. The screen shows the limits before you upload. [IMAGE 03]
 3. Add your face photos.
-4. In Advanced Settings choose the part of the clip, and the resolution. A shorter default selection keeps the credit cost lower.
+4. In Advanced Settings choose the part of the clip, and the resolution. The default selection is 7 seconds, and the credit cost for your selection is shown before you generate.
 5. Tick the consent box, check the credit cost shown on the button, and generate.
 6. Your result appears in Creations.
 
-**Tips:** pick a clip where the face is large and clear. If the first result is not right, try a different part of the clip or sharper photos. The app uses credits and states that a failed generation is refunded.
+**Tips:** pick a clip where the face is large and clear. If the first result is not right, try a different part of the clip or sharper photos. The app uses credits, shows the cost first, and restores reserved credits automatically if a generation fails.
 
 **Prefer a ready scene?** Browse the [face swap video scenes](https://ai-prime-studio.ai.studio/face-swap-video.html) and tap Use This. [IMAGE 04]
 
@@ -59,7 +60,7 @@ Only use faces you have permission to use, and do not make misleading content ab
 Tips: one clear, well lit face, one person in the photo, and short scripts first. Cinematic Avatar Reels is not available yet: do not mention it as a feature.
 Links: [AI Avatar Studio](https://ai-prime-studio.ai.studio/ai-avatar-studio.html) · [Lip sync and Speak My Script](https://ai-prime-studio.ai.studio/ai-avatar-lip-sync.html#speak-my-script)
 **Tags:** AI Avatar, Lip Sync, Text to Speech, Hindi, Content Creation
-Owner re-check before publishing: the voice count and Hindi/English script support.
+Voice count (20), Hindi/English script support and speeds were checked against the source on 2026-12-23; re-check the live app screen once more before publishing.
 
 ## LinkedIn
 Three options. Use one; do not post all three the same week.
@@ -82,7 +83,7 @@ Do not claim numbers, users, ratings or results. Attach a real screen recording 
 Suggested communities to check (not to spam): r/SideProject, r/AppIdeas, r/IndiaTech (rules permitting), r/indiehackers. Post to one at a time, wait for feedback, and never post the same text twice.
 **Title:** I built an app to face swap your own video clip. What would you change?
 **Body:**
-I'm the developer. You can upload an MP4 or MOV (up to 25 MB), add 4-5 face photos, choose the part of the clip and the resolution, confirm you have permission for every face, and generate. It uses credits (shown before you generate), so it is not free, and a failed generation is refunded.
+I'm the developer. You can upload an MP4 or MOV (up to 25 MB), add 4-5 face photos, choose the part of the clip and the resolution, confirm you have permission for every face, and generate. It uses credits (shown before you generate), so it is not free, and reserved credits are restored automatically if a generation fails.
 I would like feedback on the upload and trimming steps, and on what is confusing. [IMAGE 03]
 I'll answer questions in the comments. I am not posting the link in the post; ask and I will share it.
 **Second post idea (r/SideProject):** "Added AI avatars that speak a Hindi or English script. What would make the voice picker better?" with image 08. Same disclosure and no link in the post.
