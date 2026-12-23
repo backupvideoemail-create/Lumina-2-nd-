@@ -1423,7 +1423,7 @@ export const DEFAULT_FACESWAP_CATEGORIES: string[] = [
   'Viral & Trending',
   'Dance & Viral',
   'Action & Supercar',
-  'Celebrity & Luxury',
+  'Red Carpet & Luxury',
   'Sci-Fi & Cyberpunk',
   'Royal & Festive',
   'Travel & Lifestyle',

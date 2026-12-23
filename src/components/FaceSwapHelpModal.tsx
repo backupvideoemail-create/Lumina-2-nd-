@@ -66,12 +66,12 @@ const PLACEMENT_GUIDE_COPY: Record<TutorialPlacementId, PlacementGuideCopy> = {
     subtitleHi: 'बेहतर वीडियो रिजल्ट के लिए 3 आसान कदम',
     stepsHi: [
       'स्टेप 1: अपना MP4/MOV वीडियो (अधिकतम 25MB) अपलोड करें या Preset Scene चुनें। डिफ़ॉल्ट 7 सेकंड का क्लिप सस्ता और तेज़ होता है।',
-      'स्टेप 2: एक ही व्यक्ति की 4–5 अलग एंगल (Front, Left, Right, 3/4) की साफ फोटो अपलोड करें।',
+      'स्टेप 2: केवल अपनी या स्पष्ट अनुमति प्राप्त एक ही व्यक्ति की 4–5 अलग एंगल (Front, Left, Right, 3/4) की साफ फोटो अपलोड करें। Unauthorized Impersonation प्रतिबंधित है।',
       'स्टेप 3: Consent चेकबॉक्स पर टिक करें और "Generate Face Video" दबाएं।'
     ],
     stepsEn: [
       'Step 1: Upload your own MP4/MOV clip (max 25MB) or pick a Preset Scene. The 7-second default selection keeps credits low.',
-      'Step 2: Upload 4–5 clear photos of the SAME person across Front, Left, Right, and 3/4 angles.',
+      'Step 2: Upload 4–5 clear photos of yourself or a person who gave clear permission (Front, Left, Right, 3/4). Unauthorized impersonation is prohibited.',
       'Step 3: Confirm likeness consent and tap "Generate Face Video".'
     ]
   },
@@ -180,12 +180,12 @@ const PLACEMENT_GUIDE_COPY: Record<TutorialPlacementId, PlacementGuideCopy> = {
     subtitleHi: 'हिंदी या English स्क्रिप्ट, प्रीसेट आवाज़ या अपनी आवाज़ के साथ बोलने वाला वीडियो',
     stepsHi: [
       'अवतार चुनें और Spoken Script में वह टेक्स्ट लिखें जो आप बुलवाना चाहते हैं (हिंदी डिफ़ॉल्ट या English)।',
-      'AI Preset Voice (Gemini प्रीसेट आवाज़ें) या My Voice चुनें। My Voice में हर बार टेक्स्ट + आपका ऑडियो सैंपल भेजा जाता है — कोई स्थायी प्रदाता Voice ID नहीं बनता।',
+      'AI Preset Voice (Gemini प्रीसेट आवाज़ें) या My Voice चुनें। My Voice के लिए केवल अपनी या स्पष्ट अनुमति प्राप्त आवाज़ का सैंपल अपलोड करें — Unauthorized Voice Impersonation प्रतिबंधित है। कोई स्थायी प्रदाता Voice ID नहीं बनता।',
       'Visual Direction केवल कैमरे/हाव-भाव के लिए है — यह कभी भी बोलने वाले TTS ऑडियो में शामिल नहीं होता।'
     ],
     stepsEn: [
       'Choose your Avatar and enter your Spoken Script in Hindi or English.',
-      'Select an AI Preset Voice or your own My Voice reference (attached with text on every request — no persistent provider Voice ID).',
+      'Select an AI Preset Voice or your own My Voice sample (only use your own voice or one with clear permission; unauthorized voice impersonation is prohibited). No persistent provider Voice ID is created.',
       'Optional Visual Direction guides facial mood and framing only and is never spoken into TTS audio.'
     ]
   }

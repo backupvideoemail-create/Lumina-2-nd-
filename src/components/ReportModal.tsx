@@ -91,6 +91,7 @@ export const ReportModal: React.FC = () => {
               className="w-full p-2.5 bg-stone-900 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-[#d4af37]"
             >
               <option value="Inappropriate or offensive visual">Inappropriate or offensive visual</option>
+              <option value="Unauthorized impersonation or likeness misuse">Unauthorized impersonation or likeness misuse</option>
               <option value="Defective rendering or distortion">Defective rendering or distortion</option>
               <option value="Copyright or intellectual property concern">Copyright or IP concern</option>
               <option value="Other quality issue">Other quality issue</option>

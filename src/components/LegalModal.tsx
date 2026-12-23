@@ -73,13 +73,16 @@ export const LegalModal: React.FC = () => {
           {legalModal === 'privacy' && (
             <>
               <p>
-                <strong>1. Customer Media Privacy:</strong> Photos and videos uploaded to AI Prime Studio are processed strictly for generating your requested template output. Your personal media files are never sold, published publicly, or used to train foundation models without your explicit prior consent.
+                <strong>1. Customer Media Usage:</strong> Photos, videos, and audio uploaded to AI Prime Studio (including face photos, source clips, avatar portraits, and optional voice samples) are processed solely to generate the output or avatar feature you request. Your personal media files are never sold or published publicly by AI Prime Studio.
               </p>
               <p>
-                <strong>2. Data Encryption & Retention:</strong> All uploads and server communications are transmitted over 256-bit TLS/SSL encryption. Media records and profile history can be deleted at any time from your Creations gallery or via our <span className="text-[#d4af37]">/delete-account</span> deletion workflow. Payment and billing ledger identifiers may be retained only as required for tax, fraud-prevention, and statutory compliance.
+                <strong>2. Third-Party AI Processing &amp; Storage:</strong> Depending on the feature or template you select, your requested inputs may be sent to configured third-party AI processing providers (such as Google Gemini, WaveSpeed AI, and configured video generation providers) solely to produce your requested output. Account records, credit ledger data, consent records, and metadata are stored in Firebase Firestore; media files are stored in Cloudflare R2 when configured on the server (or local server storage otherwise).
               </p>
               <p>
-                <strong>3. Server Security & Contact:</strong> Authentication credentials and payment references are protected using industry-standard server architecture and zero-exposure environment secrets. Contact: <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span>.
+                <strong>3. Retention, Deletion &amp; Security:</strong> Network traffic uses encrypted HTTPS/TLS connections. Saved creations and avatar profiles remain in your account until you delete them. You can delete individual creations from your Creations gallery or permanently delete your account and linked media via <span className="text-[#d4af37]">/delete-account</span>. Minimum pseudonymized payment, report, and consent-audit records may be retained only as required for tax, fraud-prevention, or legal compliance.
+              </p>
+              <p>
+                <strong>4. Consent &amp; Contact:</strong> Only upload media you own or have clear permission to use. Unauthorized impersonation or misleading use of another person&apos;s identity or voice is prohibited. Contact: <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span>.
               </p>
             </>
           )}
@@ -87,13 +90,13 @@ export const LegalModal: React.FC = () => {
           {legalModal === 'terms' && (
             <>
               <p>
-                <strong>1. Acceptable Use:</strong> You agree not to upload copyrighted images without authorization, sexually explicit material, hate speech, or defamatory depictions of real persons.
+                <strong>1. Acceptable Use &amp; Consent:</strong> Only upload your own photos, videos, and audio, or media for which you have clear permission from the person shown or heard. Unauthorized impersonation, misleading use of another person&apos;s identity or voice, copyrighted material without authorization, sexually explicit material, hate speech, and defamatory depictions of real persons are prohibited.
               </p>
               <p>
-                <strong>2. Pro Pass & Autopay Mandates:</strong> Subscribing to the Double Bonanza plan authorizes an initial introductory payment of ₹1 for 24-hour trial access, followed by recurring weekly subscription renewal charges of ₹499 for 400 credits commencing after the trial period until cancelled. Subscriptions may be cancelled at any time in 1-click via the User Profile screen or by contacting customer support at ai.prime.studio.pro@gmail.com.
+                <strong>2. Subscriptions &amp; Autopay Mandates:</strong> Subscribing to the Double Bonanza plan authorizes an initial introductory payment of ₹1 for 24-hour trial access (40 credits valid for 24 hours), followed by recurring weekly subscription renewal charges of ₹499 for 400 credits (valid for 7 days) commencing after the trial period until cancelled. Creator Weekly (₹199 / 7 days, 230 credits) and Creator Monthly (₹998 / 30 days, 1,200 credits) renew at the cadence shown before payment. Unused subscription credits do not roll over. One-time top-up credits do not expire. Subscriptions may be cancelled via the User Profile screen or by contacting ai.prime.studio.pro@gmail.com.
               </p>
               <p>
-                <strong>3. AI Disclosure:</strong> Media synthesized by our neural models is labelled as AI-generated in compliance with transparency standards.
+                <strong>3. AI Disclosure:</strong> Finished AI Avatar videos display an AI-generated label in the app. You are responsible for disclosing that outputs are AI-generated when sharing them publicly or with others.
               </p>
             </>
           )}
@@ -101,16 +104,16 @@ export const LegalModal: React.FC = () => {
           {legalModal === 'refund' && (
             <>
               <p>
-                <strong>1. Automatic Generation Failure Refund:</strong> If a generation fails, times out, or encounters a server error, 100% of the reserved credits are automatically restored to your wallet ledger immediately.
+                <strong>1. Automatic Generation Failure Refund:</strong> If a generation fails, times out, or encounters a server error, the credits reserved for it are automatically restored to your wallet ledger.
               </p>
               <p>
-                <strong>2. Subscription Cancellation:</strong> Cancelling your recurring plan stops all future recurring charges immediately. You retain full access to any unspent credits in your account.
+                <strong>2. Subscription Cancellation:</strong> Cancelling your recurring plan stops future recurring charges once confirmed. You retain access to any unexpired credits in your account until the end of their validity period.
               </p>
               <p>
-                <strong>3. Support Disputes:</strong> If you experience any billing discrepancies or accidental double-charges, contact our customer support desk at <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span> for prompt resolution within 24 hours.
+                <strong>3. Support &amp; Billing Disputes:</strong> If you experience any billing discrepancies, pending payments, or accidental double-charges, contact <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span> with your account email/phone and payment reference so our support team can review and resolve it. Completed credit generations are not automatically reversed for subjective style preferences.
               </p>
               <p>
-                <strong>4. Account Deletion & AutoPay:</strong> Deleting your user profile deletes personal data, creations, and login access, but does not cancel active Google Play, bank, or UPI AutoPay mandates. Existing recurring subscriptions must be separately cancelled in Google Play Subscriptions or your UPI application/bank.
+                <strong>4. Account Deletion &amp; AutoPay:</strong> Deleting your user profile deletes personal data, creations, and login access, but does not cancel active Google Play, bank, or UPI AutoPay mandates. Existing recurring subscriptions must be separately cancelled in Google Play Subscriptions or your UPI application/bank.
               </p>
             </>
           )}
@@ -122,7 +125,7 @@ export const LegalModal: React.FC = () => {
                 <div className="text-xs text-red-200">
                   <p className="font-bold">AI Prime Studio Account &amp; Data Deletion</p>
                   <p className="mt-1 text-red-300/80">
-                    Account deletion permanently deletes your user profile, login identity, wallet metadata, and uploaded/generated media files. Minimum payment transaction IDs required for statutory tax/fraud compliance may be retained without profile PII. However, <strong>active UPI AutoPay subscriptions will continue billing</strong> and active Google Play subscriptions must be cancelled separately via Google Play or your UPI/bank app.
+                    Account deletion removes your user profile, login identity, avatar profiles, generations, likes, and attempts removal of uploaded/generated media files. Minimum pseudonymized payment, report, and consent-audit records required for statutory tax/fraud compliance may be retained without profile PII. However, <strong>active UPI AutoPay subscriptions will continue billing</strong> and active Google Play subscriptions must be cancelled separately via Google Play or your UPI/bank app.
                   </p>
                 </div>
               </div>
@@ -163,7 +166,7 @@ export const LegalModal: React.FC = () => {
                   <p className="font-semibold text-white">How to delete your account:</p>
                   <ol className="list-decimal list-inside space-y-1.5 text-stone-300">
                     <li>Sign in to the account you want to delete and confirm permanent deletion here immediately.</li>
-                    <li>Or email <a href="mailto:ai.prime.studio.pro@gmail.com?subject=Account%20Deletion%20Request" className="text-[#d4af37] underline">ai.prime.studio.pro@gmail.com</a> from your registered email address with the subject <strong>Account Deletion Request</strong> (processed within 7 days).</li>
+                    <li>Or email <a href="mailto:ai.prime.studio.pro@gmail.com?subject=Account%20Deletion%20Request" className="text-[#d4af37] underline">ai.prime.studio.pro@gmail.com</a> from your registered email address with the subject <strong>Account Deletion Request</strong>.</li>
                   </ol>
                   <button
                     type="button"

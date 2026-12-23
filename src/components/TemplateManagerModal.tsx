@@ -194,7 +194,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     'Viral & Trending',
     'Dance & Viral',
     'Action & Supercar',
-    'Celebrity & Luxury',
+    'Red Carpet & Luxury',
     'Sci-Fi & Cyberpunk',
     'Royal & Festive',
     'Travel & Lifestyle',

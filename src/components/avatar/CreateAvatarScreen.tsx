@@ -1791,7 +1791,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
               setFormError(null);
             }}
           >
-            I have permission to use this photo.
+            This photo is mine or I have clear permission to use it. Unauthorized impersonation is prohibited.
           </PermissionRow>
         )}
         {needsVoiceConsent && (
@@ -1802,7 +1802,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
               setFormError(null);
             }}
           >
-            This voice is mine, or I have the speaker&apos;s permission to use it.
+            This voice sample is mine or I have the speaker&apos;s clear permission. Unauthorized voice impersonation is prohibited.
           </PermissionRow>
         )}
         {needsReadyLookConsent && (

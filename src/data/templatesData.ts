@@ -990,10 +990,9 @@ export const INITIAL_PLANS = [
     renewalPrice: SUBSCRIPTION_CONFIG.renewalPrice, // ₹499 recurring renewal
     features: [
       '40 credits immediately unlocked (24 hours)',
-      '400 credits on verified recurring renewal',
-      'All AI Photo & Video templates',
-      '1080p & 4K Ultra HD exports',
-      'Cancel easily anytime in 1-click'
+      '400 credits on verified recurring renewal (7 days)',
+      'Access to AI Photo & Video templates',
+      'Cancel anytime from your Profile screen'
     ],
     isIntro: true,
     isPopular: true,
@@ -1009,11 +1008,10 @@ export const INITIAL_PLANS = [
     renewalInterval: 'weekly' as const,
     renewalPrice: 199,
     features: [
-      '230 high-speed credits (7 days)',
-      'Priority GPU queue access',
-      'Commercial usage license',
-      'Early access to new weekly reels',
-      'Priority email support channel'
+      '230 credits valid for 7 days',
+      'Access to AI Photo & Video templates',
+      'Automatic credit restoration on failed generations',
+      'Email support'
     ],
     isIntro: false,
     isPopular: false,
@@ -1029,11 +1027,10 @@ export const INITIAL_PLANS = [
     renewalInterval: 'monthly' as const,
     renewalPrice: 998,
     features: [
-      '1,200 high-speed credits (30 days)',
-      'Dedicated enterprise AI rendering',
-      'Custom watermark branding',
-      'All 4K photo & 60fps video models',
-      '1-on-1 prompt engineering help'
+      '1,200 credits valid for 30 days',
+      'Access to AI Photo & Video templates',
+      'Automatic credit restoration on failed generations',
+      'Email support'
     ],
     isIntro: false,
     isPopular: true,
