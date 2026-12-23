@@ -21,7 +21,7 @@ export const LikenessPermissionDialog: React.FC<Props> = ({ open, saving, error,
           <span>One-time permission</span>
         </h3>
         <p className="text-xs text-stone-300 leading-relaxed">
-          Face-swap videos use the face photos you upload. Please confirm once that you own, or have permission to use, every face photo you upload. We won't ask again for templates.
+          Face-swap videos use the face photos you upload. Please confirm once that you only upload your own photos or media for which you have clear permission. Unauthorized impersonation or misleading use of another person&apos;s identity is prohibited.
         </p>
         <label className="flex items-start gap-3 cursor-pointer">
           <input
@@ -31,7 +31,7 @@ export const LikenessPermissionDialog: React.FC<Props> = ({ open, saving, error,
             className="mt-0.5 w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
           />
           <span className="text-[11px] text-stone-200 leading-relaxed">
-            I own or have permission to use all face photos I upload.
+            I only upload my own photos or photos with clear permission, and will not impersonate or mislead about another person&apos;s identity.
           </span>
         </label>
         {error && <p className="text-[11px] text-rose-300">{error}</p>}

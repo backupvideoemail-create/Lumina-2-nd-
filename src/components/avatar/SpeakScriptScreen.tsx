@@ -1048,7 +1048,7 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
       >
         <span>
           <strong className="block text-[13px] text-white">Script & Voice Rights Confirmation (Required)</strong>
-          I confirm this script, likeness, and selected voice are permitted for AI Avatar generation.
+          I confirm this script, likeness, and selected voice are mine or used with clear permission. Unauthorized impersonation or misleading use is prohibited.
         </span>
       </PermissionRow>
 

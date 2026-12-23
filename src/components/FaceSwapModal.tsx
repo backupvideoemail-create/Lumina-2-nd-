@@ -1401,7 +1401,7 @@ export const FaceSwapModal: React.FC = () => {
                   className="w-4 h-4 rounded accent-[#d4af37] shrink-0 cursor-pointer"
                 />
                 <span className="text-[11px] text-stone-200 leading-snug">
-                  I have permission to use these photos and video.
+                  I own or have clear permission to use these photos and video. Unauthorized impersonation is prohibited.
                 </span>
               </label>
             </div>

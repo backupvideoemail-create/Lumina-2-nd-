@@ -15,23 +15,23 @@ import { SUPPORT_CONFIG } from '../config/subscriptionConfig.ts';
 const FAQS = [
   {
     q: 'How does AI Prime Studio work?',
-    a: 'Choose any cinematic template, upload your portrait, selfie, or video clip, and our neural engines analyze lighting, face geometry, and styling to synthesize an ultra-high-definition output with professional grading.'
+    a: 'Choose a photo or video template, upload your own portrait, selfie, or clip (or media you have clear permission to use), check the credit cost shown, and generate your output. Unauthorized impersonation is prohibited.'
   },
   {
     q: 'What is the Double Bonanza Autopay Plan?',
-    a: 'Our Double Bonanza plan gives you instant trial access for an introductory payment of ₹1. The recurring weekly subscription renewal of ₹499 for 400 credits begins after the trial period until cancelled. You can cancel with 1-click anytime in your Profile with zero cancellation fees.'
+    a: 'Our Double Bonanza plan gives you instant trial access for an introductory payment of ₹1 (40 credits valid for 24 hours). The recurring weekly subscription renewal of ₹499 for 400 credits (valid for 7 days) begins after the trial period until cancelled. You can cancel anytime from your Profile screen.'
   },
   {
     q: 'What happens if a generation fails or times out?',
-    a: 'Our server credit ledger automatically detects failed or timed-out rendering processes and immediately refunds 100% of the reserved credits back into your available balance.'
+    a: 'Our server credit ledger automatically detects confirmed failed or timed-out generations and restores the reserved credits back into your available balance.'
   },
   {
-    q: 'How do I download or share my creations without watermarks?',
-    a: 'All generations completed under active credits come completely watermark-free and can be downloaded in native 1080p or 4K resolution.'
+    q: 'What output resolutions and AI labels apply?',
+    a: 'Available resolutions depend on the selected template and model (typically 480p or 720p for video workflows, and up to 1080p where supported). Finished AI Avatar videos display an AI-generated label in the app.'
   },
   {
     q: 'How do I cancel my active recurring mandate or subscription?',
-    a: `Simply open the Profile tab, locate your Active Subscription card, and tap "Cancel Subscription" (or email us directly at ${SUPPORT_CONFIG.email}). It will instantly cancel all future recurring renewals while allowing you to keep any unused credits.`
+    a: `Open the Profile tab, locate your Active Subscription card, and tap "Cancel Subscription" (or email us at ${SUPPORT_CONFIG.email}). Cancellation stops future recurring renewals while keeping your unexpired credits until their validity ends.`
   }
 ];
 
@@ -93,7 +93,7 @@ export const SupportModal: React.FC = () => {
                 {SUPPORT_CONFIG.email}
               </span>
               <span className="text-[11px] text-stone-400">
-                Guaranteed response within 24 hours for billing, credits, or account inquiries.
+                We aim to respond within 24 hours for billing, credits, or account inquiries.
               </span>
             </div>
 

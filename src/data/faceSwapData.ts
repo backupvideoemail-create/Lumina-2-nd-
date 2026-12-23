@@ -43,7 +43,7 @@ export const SEED_FACE_SWAP_SCENES: FaceSwapScene[] = [
     creditCost: 45,
     durationSeconds: 10,
     aspectRatio: '9:16',
-    category: 'Celebrity & Luxury',
+    category: 'Red Carpet & Luxury',
     tags: ['Face Swap', 'Red Carpet', 'Cannes', 'Glamour', 'Viral']
   },
   {

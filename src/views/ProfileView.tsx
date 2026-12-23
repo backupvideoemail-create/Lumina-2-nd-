@@ -497,7 +497,7 @@ export const ProfileView: React.FC = () => {
             >
               <div className="flex items-center gap-3">
                 <RotateCcw className="w-4 h-4 text-stone-400" />
-                <span>Refund Policy & Guarantees</span>
+                <span>Refund &amp; Credit Policy</span>
               </div>
               <ChevronRight className="w-4 h-4 text-stone-500" />
             </button>
