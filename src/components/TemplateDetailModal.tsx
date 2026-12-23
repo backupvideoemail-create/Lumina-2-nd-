@@ -1030,7 +1030,25 @@ export const TemplateDetailModal: React.FC = () => {
     openFaceSwapModal('upload', null);
   };
 
-  const requiresLikenessConsent = Boolean(tpl.isFaceSwap || isHiggsfieldMotionTemplate);
+  const normalizedTplOp = String(tpl.operation || tpl.recipe?.operation || '').trim().toUpperCase();
+  const normalizedTplWf = String(tpl.workflow || tpl.recipe?.workflow || '').trim().toUpperCase();
+  const normalizedTplModel = String(tpl.model || '').trim().toLowerCase();
+  const normalizedTplRecipeModel = String(tpl.recipe?.model || '').trim().toLowerCase();
+  const normalizedTplProvider = String(tpl.provider || tpl.recipe?.provider || '').trim().toLowerCase();
+  const isPhotoFaceSwapTemplate = Boolean(
+    tpl.type === 'photo' &&
+    (
+      tpl.isFaceSwap === true ||
+      normalizedTplOp === 'PHOTO_FACE_SWAP' ||
+      normalizedTplWf === 'PHOTO_FACE_SWAP' ||
+      normalizedTplModel === 'wavespeed-ai/image-face-swap' ||
+      normalizedTplModel === 'wavespeed-ai/image-head-swap' ||
+      normalizedTplRecipeModel === 'wavespeed-ai/image-face-swap' ||
+      normalizedTplRecipeModel === 'wavespeed-ai/image-head-swap' ||
+      normalizedTplProvider === 'wavespeed'
+    )
+  );
+  const requiresLikenessConsent = Boolean(tpl.isFaceSwap || isHiggsfieldMotionTemplate || isPhotoFaceSwapTemplate);
   // Templates never show a per-generation checkbox; permission is the one-time server-recorded acknowledgement.
 
   const handleGenerateClick = async (confirmOverride?: { confirmedCreditCost?: number; reuseIdempotencyKey?: string; skipPermissionCheck?: boolean }) => {

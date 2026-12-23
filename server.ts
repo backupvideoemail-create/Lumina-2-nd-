@@ -16567,13 +16567,47 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     (templateConfiguredProvider === 'higgsfield' || templateConfiguredAdapter === 'faceSwapAdapter' || template.isFaceSwap)
   );
 
+  const normalizedTemplateOperation = String(template.operation || template.recipe?.operation || '').trim().toUpperCase();
+  const normalizedTemplateWorkflow = String(template.workflow || template.recipe?.workflow || '').trim().toUpperCase();
+  const normalizedTemplateRecipeModel = String(template.recipe?.model || '').trim().toLowerCase();
+  const normalizedEffectiveModel = String(effectiveModel || '').trim().toLowerCase();
+
+  const isPhotoFaceSwapRequest = Boolean(
+    template.type === 'photo' &&
+    (
+      template.isFaceSwap === true ||
+      normalizedTemplateOperation === 'PHOTO_FACE_SWAP' ||
+      normalizedTemplateWorkflow === 'PHOTO_FACE_SWAP' ||
+      normalizedEffectiveModel === 'wavespeed-ai/image-face-swap' ||
+      normalizedEffectiveModel === 'wavespeed-ai/image-head-swap' ||
+      normalizedTemplateRecipeModel === 'wavespeed-ai/image-face-swap' ||
+      normalizedTemplateRecipeModel === 'wavespeed-ai/image-head-swap' ||
+      templateConfiguredProvider === 'wavespeed'
+    )
+  );
+
+  const requiresLikenessConsent = isHiggsfieldVideoRequest || isPhotoFaceSwapRequest;
+
+  const hasExplicitConsentParam = likenessConsentAccepted !== undefined && likenessConsentAccepted !== null;
   let likenessBasis: 'per_request' | 'stored_permission' | null = likenessConsentAccepted === true ? 'per_request' : null;
-  if (isHiggsfieldVideoRequest && !likenessBasis && (await getStoredLikenessPermission(user.id))) {
+  if (requiresLikenessConsent && hasExplicitConsentParam && likenessConsentAccepted !== true) {
+    // Reject explicit false or malformed non-boolean values even when a stored permission exists.
+    return res.status(400).json({
+      error: isPhotoFaceSwapRequest
+        ? 'Please confirm that you have permission and consent to use the face(s) in this photo before generating.'
+        : 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
+      code: 'LIKENESS_CONSENT_REQUIRED',
+      stage: 'validation'
+    });
+  }
+  if (requiresLikenessConsent && !likenessBasis && !hasExplicitConsentParam && (await getStoredLikenessPermission(user.id))) {
     likenessBasis = 'stored_permission';
   }
-  if (isHiggsfieldVideoRequest && !likenessBasis) {
+  if (requiresLikenessConsent && !likenessBasis) {
     return res.status(400).json({
-      error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
+      error: isPhotoFaceSwapRequest
+        ? 'Please confirm that you have permission and consent to use the face(s) in this photo before generating.'
+        : 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
       code: 'LIKENESS_CONSENT_REQUIRED',
       stage: 'validation'
     });
@@ -17316,14 +17350,16 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     sourceVideoDurationSeconds: activeMultiPartQuote ? activeMultiPartQuote.sourceVideoDurationSeconds : measuredSourceVideoDuration,
     startSeconds: activeMultiPartQuote ? activeMultiPartQuote.startSeconds : undefined,
     endSeconds: activeMultiPartQuote ? activeMultiPartQuote.endSeconds : undefined,
-    ...(isHiggsfieldVideoRequest ? {
+    ...(requiresLikenessConsent ? {
       likenessConsent: {
         accepted: Boolean(likenessBasis),
         acceptedAt: new Date().toISOString(),
-        version: 'v1',
+        version: LIKENESS_PERMISSION_VERSION,
         userId: user.id,
         source: likenessBasis || 'per_request'
-      },
+      }
+    } : {}),
+    ...(isHiggsfieldVideoRequest ? {
       submissionState: 'DISPATCHING' as const
     } : {}),
     wardrobeSource: typeof wardrobeSource === 'string' ? wardrobeSource : undefined,
