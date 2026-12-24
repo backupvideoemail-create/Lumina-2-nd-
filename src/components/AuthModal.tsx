@@ -338,11 +338,11 @@ export const AuthModal: React.FC = () => {
 
         {/* Header */}
         <div className="text-center flex flex-col items-center mb-5 relative z-10">
-          <Logo size="lg" showText={false} />
-          <h3 className="text-2xl font-black font-display text-white tracking-tight leading-tight mt-2">
+          <Logo size="hero" showText={false} />
+          <h3 className="text-[26px] font-bold font-brand gold-gradient-text tracking-wide leading-tight mt-3 drop-shadow-[0_2px_12px_rgba(212,175,55,0.35)]">
             AI Prime Studio
           </h3>
-          <p className="text-xs text-amber-200 mt-1 flex items-center gap-1 font-semibold text-center max-w-xs">
+          <p className="text-[13px] leading-snug text-amber-200 mt-1.5 flex items-center gap-1.5 font-medium text-center max-w-xs">
             <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703] shrink-0" />
             <span>{actionHint}</span>
           </p>

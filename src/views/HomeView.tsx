@@ -1095,7 +1095,7 @@ export const HomeView: React.FC = () => {
           <button
             type="button"
             onClick={() => openFaceSwapModal('upload', null)}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-[#1b150d]/90 hover:bg-[#241b10] border border-[#d4af37]/45 hover:border-[#f5d77f]/75 text-[#f5d77f] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer shadow-sm"
+            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-[#1b150d]/90 hover:bg-[#241b10] border border-[#d4af37]/45 hover:border-[#f5d77f]/75 text-[#f5d77f] text-[9.5px] sm:text-xs font-black tracking-tight max-[374px]:tracking-tighter flex items-center justify-center gap-1 max-[374px]:gap-0.5 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer shadow-sm"
           >
             <Wand2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#f5d77f]" />
             <span>CREATE OWN</span>
