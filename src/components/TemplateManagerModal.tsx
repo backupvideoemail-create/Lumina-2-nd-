@@ -646,7 +646,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 
   // Execution Recipe (Separated from display preview MP4/Photo)
   const [tplRoutingMode, setTplRoutingMode] = useState<'auto' | 'manual'>('auto');
-  const [tplOperation, setTplOperation] = useState<string>('PHOTO_GENERATION');
+  const tplRoutingModeRef = useRef<'auto' | 'manual'>('auto');
+  tplRoutingModeRef.current = tplRoutingMode;
+  const [tplOperation, setTplOperation] = useState<string>('PHOTO_FACE_SWAP');
   const [showManualOverride, setShowManualOverride] = useState<boolean>(false);
   const [autoRecPreview, setAutoRecPreview] = useState<{
     recommendedModelId: string;
@@ -661,10 +663,44 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     quoteStatus?: string;
   } | null>(null);
   const [isLoadingAutoRec, setIsLoadingAutoRec] = useState<boolean>(false);
-  const [recipePreset, setRecipePreset] = useState<'gemini_photo' | 'higgsfield_motion' | 'higgsfield_object_swap' | 'smart_canvas' | 'custom'>('gemini_photo');
-  const [recipeProvider, setRecipeProvider] = useState<string>('gemini');
-  const [recipeModel, setRecipeModel] = useState<string>('gemini-2.5-flash-image');
-  const [recipeWorkflow, setRecipeWorkflow] = useState<string>('PHOTO_GENERATION');
+  const [smartAnalysisStatus, setSmartAnalysisStatus] = useState<'idle' | 'analyzing' | 'analyzed' | 'fallback_local' | 'error'>('idle');
+  const [smartAnalysisError, setSmartAnalysisError] = useState<string | null>(null);
+  const [smartAnalysis, setSmartAnalysis] = useState<{
+    source: 'gemini_vision' | 'local_metadata';
+    analyzerModel?: string;
+    mediaType: 'photo' | 'video';
+    width?: number;
+    height?: number;
+    aspectRatio: '9:16' | '4:5' | '1:1' | '16:9';
+    durationSeconds?: number;
+    personCount?: number;
+    isCouple?: boolean;
+    suggestedOperation?: string;
+    suggestedCategory?: string;
+    title?: string;
+    description?: string;
+    tags?: string[];
+    reasoning?: string;
+    singleTarget?: { targetIndex: number; targetGender: 'male' | 'female' | 'all' };
+    coupleTarget?: {
+      personA: { targetIndex: number; targetGender: 'male' | 'female' | 'all' };
+      personB: { targetIndex: number; targetGender: 'male' | 'female' | 'all' };
+      targetFaceCount: number;
+    };
+  } | null>(null);
+  const smartAnalysisSeqRef = useRef<number>(0);
+  const lastAnalyzedPayloadRef = useRef<{
+    imageDataUrl: string;
+    mediaType: 'photo' | 'video';
+    fileName?: string;
+    width?: number;
+    height?: number;
+    durationSeconds?: number;
+  } | null>(null);
+  const [recipePreset, setRecipePreset] = useState<'gemini_photo' | 'higgsfield_motion' | 'higgsfield_object_swap' | 'smart_canvas' | 'custom'>('custom');
+  const [recipeProvider, setRecipeProvider] = useState<string>('wavespeed');
+  const [recipeModel, setRecipeModel] = useState<string>('wavespeed-ai/image-face-swap');
+  const [recipeWorkflow, setRecipeWorkflow] = useState<string>('PHOTO_FACE_SWAP');
   const [recipePrompt, setRecipePrompt] = useState<string>('Hyper-realistic commercial studio portrait, 8k resolution, photorealistic skin textures, dramatic softbox lighting, perfect face identity mapping, authentic color grading.');
   const [recipeDrivingVideoUrl, setRecipeDrivingVideoUrl] = useState<string>('');
   const [recipeDrivingVideoPreview, setRecipeDrivingVideoPreview] = useState<string>('');
@@ -1169,7 +1205,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const fetchTemplateOperationRecommendation = async (
     operation: string,
     templateType: 'photo' | 'video',
-    applyAutoFields: boolean = true
+    applyAutoFields: boolean = true,
+    durationSeconds?: number
   ) => {
     setIsLoadingAutoRec(true);
     try {
@@ -1177,6 +1214,9 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         operation,
         templateType
       });
+      if (templateType === 'video' && durationSeconds && durationSeconds > 0) {
+        qs.set('durationSeconds', String(Math.max(4, Math.min(15, Math.round(durationSeconds)))));
+      }
       const res = await fetch(`/api/admin/templates/recommend-operation?${qs.toString()}`, {
         headers: getAdminHeaders()
       });
@@ -1215,7 +1255,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           const nextType = rec.templateType === 'video' ? 'video' : 'photo';
           setTplDetectedType(nextType);
           setTplResolutionLabel(rec.defaultResolution || (nextType === 'video' ? '480p' : '1080p'));
-          setTplDurationSeconds(nextType === 'video' ? (rec.defaultDurationSeconds || 7) : undefined);
+          setTplDurationSeconds(
+            nextType === 'video'
+              ? Math.max(4, Math.min(15, Math.round(durationSeconds || rec.defaultDurationSeconds || 7)))
+              : undefined
+          );
           if (preview.indicativeUsd !== null) {
             setTplCostUsd(preview.indicativeUsd);
           }
@@ -1233,6 +1277,370 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     } finally {
       setIsLoadingAutoRec(false);
     }
+  };
+
+  const pickNearestTemplateAspectRatio = (width?: number, height?: number): '9:16' | '4:5' | '1:1' | '16:9' => {
+    if (!width || !height || width <= 0 || height <= 0) return '9:16';
+    const ratio = width / height;
+    const targets: Array<{ label: '9:16' | '4:5' | '1:1' | '16:9'; val: number }> = [
+      { label: '9:16', val: 9 / 16 },
+      { label: '4:5', val: 4 / 5 },
+      { label: '1:1', val: 1 },
+      { label: '16:9', val: 16 / 9 }
+    ];
+    let best = targets[0];
+    let minDiff = Math.abs(ratio - best.val);
+    for (const t of targets.slice(1)) {
+      const diff = Math.abs(ratio - t.val);
+      if (diff < minDiff) {
+        best = t;
+        minDiff = diff;
+      }
+    }
+    return best.label;
+  };
+
+  const inspectImageForAutoRecommend = (
+    dataUrl: string
+  ): Promise<{ width?: number; height?: number; aspectRatio: '9:16' | '4:5' | '1:1' | '16:9'; analysisDataUrl: string }> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const w = img.naturalWidth || 0;
+        const h = img.naturalHeight || 0;
+        const aspectRatio = pickNearestTemplateAspectRatio(w, h);
+        try {
+          const maxDim = 768;
+          const scale = w > maxDim || h > maxDim ? Math.min(maxDim / w, maxDim / h) : 1;
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, tw, th);
+            resolve({ width: w, height: h, aspectRatio, analysisDataUrl: canvas.toDataURL('image/jpeg', 0.82) });
+            return;
+          }
+        } catch {
+          // Canvas export failed (e.g. CORS tainted); fall back to original dataUrl if base64
+        }
+        resolve({ width: w || undefined, height: h || undefined, aspectRatio, analysisDataUrl: dataUrl });
+      };
+      img.onerror = () => resolve({ aspectRatio: '9:16', analysisDataUrl: dataUrl });
+      img.src = dataUrl;
+    });
+
+  const inspectVideoFileForAutoRecommend = (
+    file: File
+  ): Promise<{ width?: number; height?: number; durationSeconds?: number; aspectRatio: '9:16' | '4:5' | '1:1' | '16:9'; frameDataUrl?: string }> =>
+    new Promise((resolve) => {
+      const objectUrl = URL.createObjectURL(file);
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      let settled = false;
+      const done = (result: { width?: number; height?: number; durationSeconds?: number; aspectRatio: '9:16' | '4:5' | '1:1' | '16:9'; frameDataUrl?: string }) => {
+        if (settled) return;
+        settled = true;
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch {}
+        URL.revokeObjectURL(objectUrl);
+        resolve(result);
+      };
+      const timer = window.setTimeout(() => done({ aspectRatio: '9:16' }), 4500);
+      video.onloadedmetadata = () => {
+        const w = video.videoWidth || 0;
+        const h = video.videoHeight || 0;
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 10) / 10 : undefined;
+        const targetTime = dur ? Math.min(1.0, Math.max(0.1, dur * 0.25)) : 0;
+        try {
+          video.currentTime = targetTime;
+        } catch {
+          window.clearTimeout(timer);
+          done({ width: w || undefined, height: h || undefined, durationSeconds: dur, aspectRatio: pickNearestTemplateAspectRatio(w, h) });
+        }
+      };
+      video.onseeked = () => {
+        window.clearTimeout(timer);
+        const w = video.videoWidth || 0;
+        const h = video.videoHeight || 0;
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 10) / 10 : undefined;
+        const aspectRatio = pickNearestTemplateAspectRatio(w, h);
+        let frameDataUrl: string | undefined;
+        if (w > 0 && h > 0) {
+          try {
+            const maxDim = 768;
+            const scale = w > maxDim || h > maxDim ? Math.min(maxDim / w, maxDim / h) : 1;
+            const tw = Math.max(1, Math.round(w * scale));
+            const th = Math.max(1, Math.round(h * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = tw;
+            canvas.height = th;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, tw, th);
+              frameDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            }
+          } catch {}
+        }
+        done({ width: w || undefined, height: h || undefined, durationSeconds: dur, aspectRatio, frameDataUrl });
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        done({ aspectRatio: '9:16' });
+      };
+      video.src = objectUrl;
+    });
+
+  const applySmartAnalysisMetadata = (
+    analysis: {
+      title?: string;
+      description?: string;
+      tags?: string[];
+      suggestedCategory?: string;
+      isCouple?: boolean;
+      recommendedAspectRatio?: '9:16' | '4:5' | '1:1' | '16:9';
+      singleTarget?: { targetIndex: number; targetGender: 'male' | 'female' | 'all' };
+      coupleTarget?: {
+        personA: { targetIndex: number; targetGender: 'male' | 'female' | 'all' };
+        personB: { targetIndex: number; targetGender: 'male' | 'female' | 'all' };
+        targetFaceCount: number;
+      };
+    },
+    forceOverwriteText: boolean = false
+  ) => {
+    if (analysis.recommendedAspectRatio) {
+      setTplAspectRatio(analysis.recommendedAspectRatio);
+    }
+    if (analysis.suggestedCategory) {
+      setTplCategory(analysis.suggestedCategory);
+      if (analysis.isCouple && analysis.suggestedCategory === 'Couple') {
+        setTplRequiredInputs((prev) =>
+          prev.length >= 2
+            ? prev
+            : [
+                { id: 'partner_1', slotId: 'partner_1', label: 'आपकी Photo', type: 'image', isRequired: true, description: 'Person A clear face photo' },
+                { id: 'partner_2', slotId: 'partner_2', label: 'Partner की Photo', type: 'image', isRequired: true, description: 'Person B clear face photo' }
+              ]
+        );
+      }
+    }
+    if (analysis.isCouple && analysis.coupleTarget) {
+      setTplCouplePersonAIndex(analysis.coupleTarget.personA.targetIndex);
+      setTplCouplePersonAGender(analysis.coupleTarget.personA.targetGender);
+      setTplCouplePersonBIndex(analysis.coupleTarget.personB.targetIndex);
+      setTplCouplePersonBGender(analysis.coupleTarget.personB.targetGender);
+      setTplCoupleFaceCount(Math.max(2, analysis.coupleTarget.targetFaceCount || 2));
+    } else if (analysis.singleTarget) {
+      setTplSingleTargetIndex(analysis.singleTarget.targetIndex);
+      setTplSingleTargetGender(analysis.singleTarget.targetGender);
+    }
+    if (analysis.title) {
+      setTplTitle((prev) => (forceOverwriteText || !prev.trim() ? analysis.title! : prev));
+    }
+    if (analysis.description) {
+      setTplDescription((prev) => (forceOverwriteText || !prev.trim() ? analysis.description! : prev));
+    }
+    if (analysis.tags && analysis.tags.length > 0) {
+      const joined = analysis.tags.join(', ');
+      setTplTagsInput((prev) =>
+        forceOverwriteText || !prev.trim() || prev.trim() === 'Viral, AI, Instagram Reels' ? joined : prev
+      );
+    }
+  };
+
+  const runSmartMediaAutoRecommend = async (opts: {
+    mediaType: 'photo' | 'video';
+    analysisDataUrl?: string;
+    fileName?: string;
+    width?: number;
+    height?: number;
+    durationSeconds?: number;
+    forceOverwriteText?: boolean;
+  }) => {
+    const seq = ++smartAnalysisSeqRef.current;
+    const aspectRatio = pickNearestTemplateAspectRatio(opts.width, opts.height);
+    const clampedDur =
+      opts.mediaType === 'video' && opts.durationSeconds && opts.durationSeconds > 0
+        ? Math.max(4, Math.min(15, Math.round(opts.durationSeconds)))
+        : opts.mediaType === 'video'
+        ? 7
+        : undefined;
+
+    // Step 1: Deterministic local metadata & WaveSpeed/Higgsfield AUTO default (always instant & honest)
+    const defaultOp = opts.mediaType === 'photo' ? 'PHOTO_FACE_SWAP' : 'MOTION_TRANSFER';
+    if (tplRoutingModeRef.current === 'auto') {
+      setTplDetectedType(opts.mediaType);
+      setTplAspectRatio(aspectRatio);
+      if (opts.mediaType === 'video' && clampedDur) {
+        setTplDurationSeconds(clampedDur);
+      } else {
+        setTplDurationSeconds(undefined);
+      }
+      setTplOperation(defaultOp);
+      setRecipePreset(opts.mediaType === 'video' ? 'higgsfield_motion' : 'custom');
+      fetchTemplateOperationRecommendation(defaultOp, opts.mediaType, true, clampedDur);
+    }
+
+    setSmartAnalysis({
+      source: 'local_metadata',
+      mediaType: opts.mediaType,
+      width: opts.width,
+      height: opts.height,
+      aspectRatio,
+      durationSeconds: clampedDur,
+      suggestedOperation: defaultOp
+    });
+    setSmartAnalysisError(null);
+
+    const payloadUrl = opts.analysisDataUrl || '';
+    if (!payloadUrl.startsWith('data:image/')) {
+      setSmartAnalysisStatus('fallback_local');
+      setSmartAnalysisError(
+        opts.mediaType === 'video'
+          ? 'Video metadata detected locally. Frame preview capture unavailable for AI visual scan.'
+          : 'Image dimensions detected locally. AI visual scan requires a local jpeg/png/webp image.'
+      );
+      return;
+    }
+
+    lastAnalyzedPayloadRef.current = {
+      imageDataUrl: payloadUrl,
+      mediaType: opts.mediaType,
+      fileName: opts.fileName,
+      width: opts.width,
+      height: opts.height,
+      durationSeconds: clampedDur
+    };
+
+    // Step 2: Smart server-side Gemini Vision analysis
+    setSmartAnalysisStatus('analyzing');
+    try {
+      const res = await fetch('/api/admin/templates/analyze-media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAdminHeaders() },
+        body: JSON.stringify({
+          imageDataUrl: payloadUrl,
+          mediaType: opts.mediaType,
+          fileName: opts.fileName,
+          width: opts.width,
+          height: opts.height,
+          durationSeconds: clampedDur
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (seq !== smartAnalysisSeqRef.current) return;
+
+      if (!res.ok || !data?.success || !data?.analysis) {
+        setSmartAnalysisStatus('error');
+        setSmartAnalysisError(data?.error || 'Smart AI media analysis unavailable. Local defaults remain active.');
+        return;
+      }
+
+      const ai = data.analysis;
+      setSmartAnalysis({
+        source: 'gemini_vision',
+        analyzerModel: data.analyzerModel || 'gemini-helium',
+        mediaType: opts.mediaType,
+        width: opts.width,
+        height: opts.height,
+        aspectRatio: ai.recommendedAspectRatio || aspectRatio,
+        durationSeconds: ai.recommendedDurationSeconds || clampedDur,
+        personCount: ai.personCount,
+        isCouple: ai.isCouple,
+        suggestedOperation: ai.suggestedOperation,
+        suggestedCategory: ai.suggestedCategory,
+        title: ai.title,
+        description: ai.description,
+        tags: ai.tags,
+        reasoning: ai.reasoning,
+        singleTarget: ai.singleTarget,
+        coupleTarget: ai.coupleTarget
+      });
+      setSmartAnalysisStatus('analyzed');
+      setSmartAnalysisError(null);
+
+      // Apply only if still in AUTO mode so manual overrides are never overwritten
+      if (tplRoutingModeRef.current === 'auto') {
+        const rec = data.recommendation;
+        const iq = data.indicativeQuote;
+        setTplOperation(ai.suggestedOperation);
+        if (rec) {
+          setAutoRecPreview({
+            recommendedModelId: rec.recommendedModelId,
+            modelLabel: rec.modelLabel || rec.recommendedModelId,
+            provider: rec.provider,
+            adapterId: rec.adapterId,
+            engine: rec.engine as TemplateEngine,
+            workflow: rec.workflow,
+            reason: ai.reasoning || rec.reason,
+            indicativeCredits: iq && typeof iq.credits === 'number' ? iq.credits : null,
+            indicativeUsd: iq && typeof iq.estimatedProviderCostUsd === 'number' ? iq.estimatedProviderCostUsd : null,
+            quoteStatus: iq?.status
+          });
+          setTplEngine(rec.engine as TemplateEngine);
+          setRecipeProvider(rec.provider);
+          setRecipeModel(rec.recommendedModelId);
+          setRecipeWorkflow(rec.workflow);
+          setTplResolutionLabel(rec.defaultResolution || (opts.mediaType === 'video' ? '480p' : '1080p'));
+          if (opts.mediaType === 'video') {
+            setTplDurationSeconds(ai.recommendedDurationSeconds || rec.defaultDurationSeconds || clampedDur || 7);
+          } else {
+            setTplDurationSeconds(undefined);
+          }
+          if (iq && typeof iq.estimatedProviderCostUsd === 'number') {
+            setTplCostUsd(iq.estimatedProviderCostUsd);
+          }
+          if (rec.engine === 'SMART_TEMPLATE') setRecipePreset('smart_canvas');
+          else if (rec.recommendedModelId === 'hf_mult_replace_object_flash') setRecipePreset('higgsfield_object_swap');
+          else if (rec.provider === 'higgsfield') setRecipePreset('higgsfield_motion');
+          else if (rec.provider === 'gemini') setRecipePreset('gemini_photo');
+          else setRecipePreset('custom');
+        }
+        applySmartAnalysisMetadata(ai, Boolean(opts.forceOverwriteText));
+      }
+    } catch {
+      if (seq !== smartAnalysisSeqRef.current) return;
+      setSmartAnalysisStatus('error');
+      setSmartAnalysisError('Network error during smart media analysis. Local metadata & defaults remain active.');
+    }
+  };
+
+  const reanalyzeCurrentTemplateMedia = async () => {
+    if (lastAnalyzedPayloadRef.current) {
+      const p = lastAnalyzedPayloadRef.current;
+      await runSmartMediaAutoRecommend({
+        mediaType: p.mediaType,
+        analysisDataUrl: p.imageDataUrl,
+        fileName: p.fileName,
+        width: p.width,
+        height: p.height,
+        durationSeconds: p.durationSeconds,
+        forceOverwriteText: false
+      });
+      return;
+    }
+    const candidateImage = tplSampleResultPreview || tplCoverPreview || (!tplMediaPreview.startsWith('data:video/') && !tplMediaPreview.endsWith('.mp4') ? tplMediaPreview : '');
+    if (!candidateImage) {
+      showNotification('Upload an AFTER photo or video sample first to analyze.', 'error');
+      return;
+    }
+    const info = await inspectImageForAutoRecommend(candidateImage);
+    await runSmartMediaAutoRecommend({
+      mediaType: tplDetectedType,
+      analysisDataUrl: info.analysisDataUrl.startsWith('data:image/') ? info.analysisDataUrl : undefined,
+      width: info.width,
+      height: info.height,
+      durationSeconds: tplDurationSeconds,
+      forceOverwriteText: false
+    });
   };
 
   const fetchSceneOperationRecommendation = async (
@@ -1538,7 +1946,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const isVideo = file.type.startsWith('video');
-    const detected = isVideo ? 'video' : 'photo';
+    const detected: 'photo' | 'video' = isVideo ? 'video' : 'photo';
     setTplDetectedType(detected);
     if (!editingTemplate) {
       if (!recipePrompt || recipePrompt === DEFAULT_PHOTO_RECIPE_PROMPT || recipePrompt === DEFAULT_VIDEO_RECIPE_PROMPT) {
@@ -1546,8 +1954,29 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       }
     }
     const reader = new FileReader();
-    reader.onload = () => {
-      setTplMediaPreview(reader.result as string);
+    reader.onload = async () => {
+      const dataUrl = reader.result as string;
+      setTplMediaPreview(dataUrl);
+      if (isVideo) {
+        const meta = await inspectVideoFileForAutoRecommend(file);
+        void runSmartMediaAutoRecommend({
+          mediaType: 'video',
+          analysisDataUrl: meta.frameDataUrl,
+          fileName: file.name,
+          width: meta.width,
+          height: meta.height,
+          durationSeconds: meta.durationSeconds
+        });
+      } else {
+        const meta = await inspectImageForAutoRecommend(dataUrl);
+        void runSmartMediaAutoRecommend({
+          mediaType: 'photo',
+          analysisDataUrl: meta.analysisDataUrl,
+          fileName: file.name,
+          width: meta.width,
+          height: meta.height
+        });
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -1595,16 +2024,64 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   const handleSampleResultFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const isVideo = file.type.startsWith('video');
+    const detected: 'photo' | 'video' = isVideo ? 'video' : 'photo';
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const dataUrl = reader.result as string;
       setTplSampleResultPreview(dataUrl);
       // Auto-reuse AFTER sample as Cover Photo so Admin doesn't have to upload it twice!
-      if (!showCustomCoverOverride) {
+      if (!showCustomCoverOverride && !isVideo) {
         setTplCoverPreview(dataUrl);
       }
-      if (tplDetectedType === 'photo') {
+      if (!editingTemplate || tplDetectedType === detected) {
+        setTplDetectedType(detected);
         setTplMediaPreview(dataUrl);
+      }
+      if (!editingTemplate && tplRoutingModeRef.current === 'auto') {
+        if (isVideo) {
+          const meta = await inspectVideoFileForAutoRecommend(file);
+          void runSmartMediaAutoRecommend({
+            mediaType: 'video',
+            analysisDataUrl: meta.frameDataUrl,
+            fileName: file.name,
+            width: meta.width,
+            height: meta.height,
+            durationSeconds: meta.durationSeconds
+          });
+        } else {
+          const meta = await inspectImageForAutoRecommend(dataUrl);
+          void runSmartMediaAutoRecommend({
+            mediaType: 'photo',
+            analysisDataUrl: meta.analysisDataUrl,
+            fileName: file.name,
+            width: meta.width,
+            height: meta.height
+          });
+        }
+      } else if (isVideo) {
+        const meta = await inspectVideoFileForAutoRecommend(file);
+        lastAnalyzedPayloadRef.current = meta.frameDataUrl
+          ? {
+              imageDataUrl: meta.frameDataUrl,
+              mediaType: 'video',
+              fileName: file.name,
+              width: meta.width,
+              height: meta.height,
+              durationSeconds: meta.durationSeconds
+            }
+          : null;
+      } else {
+        const meta = await inspectImageForAutoRecommend(dataUrl);
+        lastAnalyzedPayloadRef.current = meta.analysisDataUrl.startsWith('data:image/')
+          ? {
+              imageDataUrl: meta.analysisDataUrl,
+              mediaType: 'photo',
+              fileName: file.name,
+              width: meta.width,
+              height: meta.height
+            }
+          : null;
       }
     };
     reader.readAsDataURL(file);
@@ -1614,9 +2091,20 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       setRecipeDrivingVideoPreview(reader.result as string);
       setRecipeDrivingVideoUrl(''); // clear raw url since uploading fresh file
+      const meta = await inspectVideoFileForAutoRecommend(file);
+      if (tplRoutingModeRef.current === 'auto') {
+        void runSmartMediaAutoRecommend({
+          mediaType: 'video',
+          analysisDataUrl: meta.frameDataUrl,
+          fileName: file.name,
+          width: meta.width,
+          height: meta.height,
+          durationSeconds: meta.durationSeconds
+        });
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -1867,12 +2355,20 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
         ? 'SMART_CANVAS'
         : restoredModel === 'hf_mult_replace_object_flash'
         ? 'OBJECT_SWAP'
+        : restoredProvider === 'wavespeed' ||
+          restoredModel === 'wavespeed-ai/image-face-swap' ||
+          restoredWorkflow.toUpperCase() === 'PHOTO_FACE_SWAP'
+        ? 'PHOTO_FACE_SWAP'
         : tpl.type === 'video'
         ? 'MOTION_TRANSFER'
         : 'PHOTO_GENERATION');
     const isAutoSaved = tpl.routingMode === 'auto';
     setTplOperation(inferredOp);
     setTplRoutingMode(isAutoSaved ? 'auto' : 'manual');
+    setSmartAnalysis(null);
+    setSmartAnalysisError(null);
+    setSmartAnalysisStatus('idle');
+    lastAnalyzedPayloadRef.current = null;
     setShowManualOverride(!isAutoSaved);
     fetchTemplateOperationRecommendation(inferredOp, tpl.type, false);
 
@@ -5117,7 +5613,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         setBulkSummary(null);
                       }}
                       className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-[#d4af37] text-stone-950 text-xs font-black flex items-center gap-1.5 shadow-md hover:brightness-110 active:scale-95 transition-all cursor-pointer"
-                      title="Bulk add multiple photo templates into a category with a shared prompt"
+                      title="Bulk add multiple photo templates using WaveSpeed Image Face Swap (no prompt required)"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>Bulk Add Photo Templates</span>
@@ -5142,10 +5638,19 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         setTplAvatarLookPose('standing');
                         setTplAvatarLookSingleVerified(false);
                         setTplRoutingMode('auto');
-                        setTplOperation('PHOTO_GENERATION');
+                        setTplDetectedType('photo');
+                        setTplOperation('PHOTO_FACE_SWAP');
+                        setRecipePreset('custom');
+                        setRecipeProvider('wavespeed');
+                        setRecipeModel('wavespeed-ai/image-face-swap');
+                        setRecipeWorkflow('PHOTO_FACE_SWAP');
                         setShowManualOverride(false);
+                        setSmartAnalysis(null);
+                        setSmartAnalysisError(null);
+                        setSmartAnalysisStatus('idle');
+                        lastAnalyzedPayloadRef.current = null;
                         setRecipePrompt(DEFAULT_PHOTO_RECIPE_PROMPT);
-                        fetchTemplateOperationRecommendation('PHOTO_GENERATION', 'photo', true);
+                        fetchTemplateOperationRecommendation('PHOTO_FACE_SWAP', 'photo', true);
                         setSubTab('add');
                       }}
                       className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center gap-1.5 border border-white/15 active:scale-95 transition-all cursor-pointer"
@@ -5759,35 +6264,40 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     )}
                   </div>
 
-                  {/* Front Message (Shared AI Prompt) */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between flex-wrap gap-1">
-                      <label className="text-[11px] font-bold text-stone-300 flex items-center gap-1.5">
-                        <Wand2 className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Category Front Message (इस कैटेगरी का साझा AI प्रॉम्ट)</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={handleSaveCategoryPrompt}
-                        className="text-[10px] font-bold text-amber-400 hover:text-amber-300 underline cursor-pointer"
-                        title="Persist this prompt centrally for this category"
-                      >
-                        Save as Central Category Prompt
-                      </button>
-                    </div>
-                    <textarea
-                      value={bulkMasterPrompt}
-                      onChange={(e) => setBulkMasterPrompt(e.target.value)}
-                      rows={3}
-                      placeholder="Enter the category's master style instruction..."
-                      className="w-full p-2.5 rounded-xl bg-black/60 border border-white/15 text-xs text-stone-200 focus:outline-none focus:border-amber-400 font-sans"
-                    />
-                    <p className="text-[10px] text-amber-200/90 leading-snug">
-                      ℹ️ WaveSpeed Face Swap automatically processes the selected Base Template and Customer Face Photo. Natural-language Prompt is not supported by this model.
+                  {/* WaveSpeed Photo Face Swap: no prompt required; legacy category prompt collapsed */}
+                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 space-y-2">
+                    <p className="text-[11px] text-cyan-200 leading-snug">
+                      ℹ️ <strong>Prompt की ज़रूरत नहीं:</strong> Bulk Photo Templates <strong>WaveSpeed Image Face Swap</strong> से चलते हैं — केवल Base Template Photo और Customer Face Photo ही इस्तेमाल होते हैं। कोई Global या Category Prompt WaveSpeed को नहीं भेजा जाता।
                     </p>
-                    <p className="text-[10px] text-stone-400">
-                      ऊपर का Category Front Message केवल compatibility / future workflows के लिए सुरक्षित सेव रहता है — यह WaveSpeed Image Face Swap को नहीं भेजा जाता।
-                    </p>
+                    <details className="group">
+                      <summary className="text-[10px] font-semibold text-stone-400 hover:text-stone-200 cursor-pointer select-none list-none flex items-center gap-1">
+                        <span className="transition-transform group-open:rotate-90">▸</span>
+                        <span>Optional: Legacy / Future Compatibility Category Prompt (WaveSpeed इसे उपयोग नहीं करता)</span>
+                      </summary>
+                      <div className="mt-2 space-y-1.5 pt-2 border-t border-white/10">
+                        <div className="flex items-center justify-between flex-wrap gap-1">
+                          <label className="text-[10.5px] font-bold text-stone-300 flex items-center gap-1.5">
+                            <Wand2 className="w-3 h-3 text-amber-400" />
+                            <span>Category Front Message (Legacy / Compatibility Only)</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={handleSaveCategoryPrompt}
+                            className="text-[10px] font-bold text-amber-400 hover:text-amber-300 underline cursor-pointer"
+                            title="Persist this prompt centrally for future non-WaveSpeed workflows"
+                          >
+                            Save as Central Category Prompt
+                          </button>
+                        </div>
+                        <textarea
+                          value={bulkMasterPrompt}
+                          onChange={(e) => setBulkMasterPrompt(e.target.value)}
+                          rows={2}
+                          placeholder="Optional — only saved for future non-WaveSpeed workflows..."
+                          className="w-full p-2 rounded-xl bg-black/60 border border-white/15 text-xs text-stone-200 focus:outline-none focus:border-amber-400 font-sans"
+                        />
+                      </div>
+                    </details>
                   </div>
 
                   {/* Avatar Gallery Dual-Visibility Toggle (DEFAULT OFF) */}
@@ -6582,7 +7092,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     </div>
                   )}
 
-                  {/* Recommended Model & Credit Preview Banner */}
+                  {/* Recommended Model & Smart Media Auto-Detect Banner */}
                   {(() => {
                     const fallbackPricing = resolveAuthoritativeTemplatePricing({
                       modelId: recipeModel,
@@ -6597,11 +7107,17 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                       tplRoutingMode === 'auto' && autoRecPreview?.indicativeCredits !== null && autoRecPreview?.indicativeCredits !== undefined
                         ? autoRecPreview.indicativeCredits
                         : fallbackPricing.creditCost;
+                    const hasAnalyzableMedia = Boolean(
+                      lastAnalyzedPayloadRef.current ||
+                        tplSampleResultPreview ||
+                        tplCoverPreview ||
+                        (tplMediaPreview && !tplMediaPreview.startsWith('data:video/') && !tplMediaPreview.endsWith('.mp4'))
+                    );
 
                     return (
-                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <span className="text-[11px] font-black text-emerald-300">
                               {tplRoutingMode === 'auto' ? 'Recommended Model:' : 'Manual Model Active:'}
@@ -6609,15 +7125,104 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                             <code className="text-[11px] font-mono text-white bg-black/40 px-2 py-0.5 rounded border border-white/10">
                               {displayModelLabel}
                             </code>
+                            {smartAnalysisStatus === 'analyzing' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1">
+                                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                <span>Analyzing Media...</span>
+                              </span>
+                            ) : smartAnalysisStatus === 'analyzed' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                                Smart AI Analyzed
+                              </span>
+                            ) : tplRoutingMode === 'auto' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-stone-200 text-[10px] font-semibold">
+                                {tplDetectedType === 'photo' ? 'WaveSpeed Photo Default' : 'Video Registry Default'}
+                              </span>
+                            ) : null}
                           </div>
-                          <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-black">
-                            ≈ {displayCredits} Credits (Auto Pricing)
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {hasAnalyzableMedia && (
+                              <button
+                                type="button"
+                                disabled={smartAnalysisStatus === 'analyzing'}
+                                onClick={() => void reanalyzeCurrentTemplateMedia()}
+                                className="px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>{smartAnalysisStatus === 'analyzing' ? 'Scanning...' : 'Re-analyze Media'}</span>
+                              </button>
+                            )}
+                            <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-black">
+                              ≈ {displayCredits} Credits (Auto Pricing)
+                            </span>
+                          </div>
                         </div>
+
+                        {/* Smart Detected Summary Chips */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-stone-200 font-semibold">
+                            Type: {tplDetectedType === 'video' ? 'Video' : 'Photo'}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-stone-200 font-semibold">
+                            Provider: {autoRecPreview?.provider || recipeProvider}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-stone-200 font-semibold">
+                            Ratio: {tplAspectRatio}
+                          </span>
+                          {tplDetectedType === 'video' && tplDurationSeconds && (
+                            <span className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-stone-200 font-semibold">
+                              Duration: {tplDurationSeconds}s
+                            </span>
+                          )}
+                          {smartAnalysis?.source === 'gemini_vision' && (
+                            <>
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-cyan-200 font-semibold">
+                                {smartAnalysis.isCouple
+                                  ? `Couple (${smartAnalysis.personCount || 2} faces)`
+                                  : `Single${smartAnalysis.singleTarget?.targetGender && smartAnalysis.singleTarget.targetGender !== 'all' ? ` · ${smartAnalysis.singleTarget.targetGender}` : ''}`}
+                              </span>
+                              {smartAnalysis.suggestedCategory && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-amber-200 font-semibold">
+                                  Category: {smartAnalysis.suggestedCategory}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+
                         <p className="text-[10.5px] text-stone-300 leading-relaxed">
-                          {autoRecPreview?.reason ||
-                            'Selected automatically from MODEL_REGISTRY for best quality and lowest verified generation cost.'}
+                          {smartAnalysis?.reasoning ||
+                            autoRecPreview?.reason ||
+                            (tplDetectedType === 'photo'
+                              ? 'Photo templates default to WaveSpeed Image Face Swap (no prompt needed). Switch to Manual Override anytime if you want Gemini or another workflow.'
+                              : 'Selected automatically from MODEL_REGISTRY for best quality and lowest verified generation cost.')}
                         </p>
+
+                        {smartAnalysis?.source === 'gemini_vision' && (smartAnalysis.title || smartAnalysis.description || (smartAnalysis.tags && smartAnalysis.tags.length > 0)) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10 text-[10px] text-stone-300">
+                            <span className="truncate">
+                              AI Suggested: <strong className="text-white">{smartAnalysis.title || tplTitle}</strong>
+                              {smartAnalysis.suggestedCategory ? ` · ${smartAnalysis.suggestedCategory}` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                applySmartAnalysisMetadata(smartAnalysis, true);
+                                showNotification('AI media suggestions applied to Title, Description, Tags & Category.');
+                              }}
+                              className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 font-bold cursor-pointer shrink-0"
+                            >
+                              Apply AI Text &amp; Category
+                            </button>
+                          </div>
+                        )}
+
+                        {smartAnalysisError && (
+                          <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px] flex items-start gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                            <span>{smartAnalysisError}</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })()}
@@ -7082,20 +7687,67 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                     </div>
                   )}
 
-                  {/* Master AI Prompt */}
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-stone-300">Master Recipe Prompt</label>
-                      <span className="text-[10px] text-stone-500">Defines the visual aesthetic</span>
-                    </div>
-                    <textarea
-                      value={recipePrompt}
-                      onChange={(e) => setRecipePrompt(e.target.value)}
-                      placeholder="e.g. Cinematic slow-motion portrait with dramatic golden hour lighting, lens flare, 4k ultra-detailed..."
-                      rows={3}
-                      className="w-full mt-1 p-2.5 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none resize-none leading-relaxed"
-                    />
-                  </div>
+                  {/* Master AI Prompt (collapsed as Legacy/Optional for WaveSpeed Photo Face Swap templates) */}
+                  {(() => {
+                    const wfUpper = recipeWorkflow.toUpperCase();
+                    const modelLower = recipeModel.toLowerCase();
+                    const isExplicitWaveSpeedPhoto =
+                      tplDetectedType === 'photo' &&
+                      tplEngine !== 'SMART_TEMPLATE' &&
+                      (tplOperation === 'PHOTO_FACE_SWAP' ||
+                        wfUpper === 'PHOTO_FACE_SWAP' ||
+                        recipeProvider === 'wavespeed' ||
+                        modelLower === 'wavespeed-ai/image-face-swap');
+                    const isAutoWaveSpeedMainPhoto =
+                      tplDetectedType === 'photo' &&
+                      tplEngine !== 'SMART_TEMPLATE' &&
+                      tplOperation === 'PHOTO_GENERATION' &&
+                      recipeProvider === 'gemini' &&
+                      modelLower !== 'academia-v1' &&
+                      modelLower !== 'film-grain-engine' &&
+                      !['NEURAL-PORTRAIT-STUDIO', 'DARK-ACADEMIA-MOOD', 'RETRO-POLAROID-WARM'].includes(wfUpper);
+
+                    if (isExplicitWaveSpeedPhoto || isAutoWaveSpeedMainPhoto) {
+                      return (
+                        <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 space-y-2">
+                          <p className="text-[11px] text-cyan-200 leading-snug">
+                            {isExplicitWaveSpeedPhoto
+                              ? 'ℹ️ Prompt की ज़रूरत नहीं: WaveSpeed Image Face Swap केवल Base Template Photo और Customer Face Photo लेता है — Global या Recipe Prompt नहीं भेजा जाता।'
+                              : 'ℹ️ Prompt की ज़रूरत नहीं: Normal Photo Templates Main Gallery में server द्वारा WaveSpeed Image Face Swap से चलाए जाते हैं — Global या Recipe Prompt नहीं भेजा जाता।'}
+                          </p>
+                          <details className="group">
+                            <summary className="text-[10px] font-semibold text-stone-400 hover:text-stone-200 cursor-pointer select-none list-none flex items-center gap-1">
+                              <span className="transition-transform group-open:rotate-90">▸</span>
+                              <span>Optional: Legacy / Future Compatibility Master Recipe Prompt (WaveSpeed इसे भेजता नहीं है)</span>
+                            </summary>
+                            <textarea
+                              value={recipePrompt}
+                              onChange={(e) => setRecipePrompt(e.target.value)}
+                              placeholder="Optional — only kept for legacy / future non-WaveSpeed workflows..."
+                              rows={2}
+                              className="w-full mt-2 p-2.5 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none resize-none leading-relaxed"
+                            />
+                          </details>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <label className="text-[11px] font-bold text-stone-300">Master Recipe Prompt</label>
+                          <span className="text-[10px] text-stone-500">Defines the visual aesthetic</span>
+                        </div>
+                        <textarea
+                          value={recipePrompt}
+                          onChange={(e) => setRecipePrompt(e.target.value)}
+                          placeholder="e.g. Cinematic slow-motion portrait with dramatic golden hour lighting, lens flare, 4k ultra-detailed..."
+                          rows={3}
+                          className="w-full mt-1 p-2.5 rounded-xl bg-black border border-white/10 text-white text-xs focus:border-[#ff9f00] focus:outline-none resize-none leading-relaxed"
+                        />
+                      </div>
+                    );
+                  })()}
 
                   {/* Driving / Reference Video (Crucial Separation from Preview) */}
                   <div className="p-2.5 rounded-xl bg-black/60 border border-white/10 space-y-2">

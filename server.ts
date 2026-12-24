@@ -7,6 +7,7 @@ import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
 import { Readable } from 'stream';
+import { GoogleGenAI } from '@google/genai';
 import firebaseConfig from './firebase-applet-config.json';
 import { SEED_FACE_SWAP_SCENES } from './src/data/faceSwapData.ts';
 import {
@@ -3118,6 +3119,386 @@ app.get('/api/admin/templates/recommend-operation', requireAdmin, async (req, re
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to compute template operation recommendation' });
+  }
+});
+
+const ALLOWED_SMART_TEMPLATE_CATEGORIES = [
+  'Trending',
+  'Devotional',
+  'Retro 80s',
+  'Royal Swag',
+  'Couple',
+  'Daily Status',
+  'Birthday',
+  'Dance',
+  'Luxury',
+  'Cinematic',
+  'Fashion',
+  'Portrait',
+  'Travel',
+  'Festival',
+  'Creative',
+  'Professional'
+] as const;
+
+const ALLOWED_SMART_OPERATIONS = [
+  'PHOTO_FACE_SWAP',
+  'PHOTO_GENERATION',
+  'PHOTO_EDIT',
+  'MOTION_TRANSFER',
+  'VIDEO_FACE_REPLACEMENT',
+  'OBJECT_SWAP',
+  'SMART_CANVAS'
+] as const;
+
+const ALLOWED_SMART_ASPECT_RATIOS = ['9:16', '4:5', '1:1', '16:9'] as const;
+const ALLOWED_SMART_GENDERS = ['male', 'female', 'all'] as const;
+
+const MAX_ANALYZE_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB decoded ceiling
+
+function clampSmartGender(val: unknown): 'male' | 'female' | 'all' {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return (ALLOWED_SMART_GENDERS as readonly string[]).includes(s) ? (s as 'male' | 'female' | 'all') : 'all';
+}
+
+function nearestAllowedAspectRatio(width?: number, height?: number, fallback: '9:16' | '4:5' | '1:1' | '16:9' = '9:16'): '9:16' | '4:5' | '1:1' | '16:9' {
+  if (!width || !height || width <= 0 || height <= 0) return fallback;
+  const r = width / height;
+  const candidates: Array<{ label: '9:16' | '4:5' | '1:1' | '16:9'; value: number }> = [
+    { label: '9:16', value: 9 / 16 },
+    { label: '4:5', value: 4 / 5 },
+    { label: '1:1', value: 1 },
+    { label: '16:9', value: 16 / 9 }
+  ];
+  let best = candidates[0];
+  let bestDiff = Math.abs(r - best.value);
+  for (const c of candidates.slice(1)) {
+    const diff = Math.abs(r - c.value);
+    if (diff < bestDiff) {
+      best = c;
+      bestDiff = diff;
+    }
+  }
+  return best.label;
+}
+
+function sanitizeSmartTemplateAnalysis(
+  raw: any,
+  mediaType: 'photo' | 'video',
+  measuredWidth?: number,
+  measuredHeight?: number,
+  measuredDurationSeconds?: number
+) {
+  const rawOp = typeof raw?.suggestedOperation === 'string' ? raw.suggestedOperation.trim().toUpperCase() : '';
+  const photoOps = new Set(['PHOTO_FACE_SWAP', 'PHOTO_GENERATION', 'PHOTO_EDIT']);
+  const videoOps = new Set(['MOTION_TRANSFER', 'VIDEO_FACE_REPLACEMENT', 'OBJECT_SWAP', 'SMART_CANVAS']);
+
+  let suggestedOperation: string;
+  if (mediaType === 'photo') {
+    suggestedOperation = photoOps.has(rawOp) ? rawOp : 'PHOTO_FACE_SWAP';
+  } else {
+    suggestedOperation = videoOps.has(rawOp) ? rawOp : 'MOTION_TRANSFER';
+  }
+
+  const personCountRaw = Number(raw?.personCount);
+  const personCount = Number.isFinite(personCountRaw) ? Math.max(0, Math.min(10, Math.round(personCountRaw))) : 1;
+  const isCouple = Boolean(raw?.isCouple === true && personCount >= 2);
+
+  const rawCategory = typeof raw?.suggestedCategory === 'string' ? raw.suggestedCategory.trim() : '';
+  let suggestedCategory: string = (ALLOWED_SMART_TEMPLATE_CATEGORIES as readonly string[]).includes(rawCategory)
+    ? rawCategory
+    : isCouple
+    ? 'Couple'
+    : 'Trending';
+  if (isCouple && rawCategory !== 'Couple') {
+    suggestedCategory = 'Couple';
+  }
+
+  const measuredRatio = nearestAllowedAspectRatio(measuredWidth, measuredHeight, '9:16');
+  const rawRatio = typeof raw?.recommendedAspectRatio === 'string' ? raw.recommendedAspectRatio.trim() : '';
+  const recommendedAspectRatio: '9:16' | '4:5' | '1:1' | '16:9' =
+    measuredWidth && measuredHeight
+      ? measuredRatio
+      : (ALLOWED_SMART_ASPECT_RATIOS as readonly string[]).includes(rawRatio)
+      ? (rawRatio as '9:16' | '4:5' | '1:1' | '16:9')
+      : '9:16';
+
+  const rawDur = Number(measuredDurationSeconds || raw?.recommendedDurationSeconds);
+  const recommendedDurationSeconds =
+    mediaType === 'video'
+      ? Math.max(4, Math.min(15, Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 7))
+      : undefined;
+
+  const title = typeof raw?.title === 'string' ? raw.title.trim().replace(/\s+/g, ' ').slice(0, 60) : '';
+  const description = typeof raw?.description === 'string' ? raw.description.trim().replace(/\s+/g, ' ').slice(0, 180) : '';
+  const tags = Array.isArray(raw?.tags)
+    ? Array.from(
+        new Set(
+          raw.tags
+            .map((t: unknown) => (typeof t === 'string' ? t.trim().slice(0, 28) : ''))
+            .filter(Boolean)
+        )
+      ).slice(0, 6)
+    : [];
+  const reasoning = typeof raw?.reasoning === 'string' ? raw.reasoning.trim().slice(0, 260) : '';
+
+  const singleTargetGender = clampSmartGender(raw?.singleTargetGender);
+  const singleIdxRaw = Number(raw?.singleTargetIndex);
+  const singleTargetIndex = Number.isInteger(singleIdxRaw) && singleIdxRaw >= 0 && singleIdxRaw <= 5 ? singleIdxRaw : 0;
+
+  const pAIdxRaw = Number(raw?.coupleTarget?.personA?.targetIndex);
+  const pBIdxRaw = Number(raw?.coupleTarget?.personB?.targetIndex);
+  const personAIndex = Number.isInteger(pAIdxRaw) && pAIdxRaw >= 0 && pAIdxRaw <= 5 ? pAIdxRaw : 0;
+  const personBIndex = Number.isInteger(pBIdxRaw) && pBIdxRaw >= 0 && pBIdxRaw <= 5 ? pBIdxRaw : 1;
+
+  const coupleTarget = isCouple
+    ? {
+        personA: {
+          targetIndex: personAIndex,
+          targetGender: clampSmartGender(raw?.coupleTarget?.personA?.targetGender || 'male')
+        },
+        personB: {
+          targetIndex: personBIndex === personAIndex ? personAIndex + 1 : personBIndex,
+          targetGender: clampSmartGender(raw?.coupleTarget?.personB?.targetGender || 'female')
+        },
+        targetFaceCount: Math.max(2, Math.min(6, personCount))
+      }
+    : undefined;
+
+  return {
+    suggestedOperation,
+    suggestedCategory,
+    mediaType,
+    personCount,
+    isCouple,
+    singleTarget: {
+      targetIndex: singleTargetIndex,
+      targetGender: singleTargetGender
+    },
+    ...(coupleTarget ? { coupleTarget } : {}),
+    title,
+    description,
+    tags,
+    recommendedAspectRatio,
+    ...(recommendedDurationSeconds ? { recommendedDurationSeconds } : {}),
+    reasoning
+  };
+}
+
+// Admin Smart Media Analysis -> Inspect uploaded photo or sampled video frame using server-side Gemini Vision
+app.post('/api/admin/templates/analyze-media', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const imageDataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    const mediaType: 'photo' | 'video' = body.mediaType === 'video' ? 'video' : 'photo';
+    const fileName = typeof body.fileName === 'string' ? body.fileName.trim().slice(0, 120) : '';
+    const width = Number(body.width) > 0 ? Math.round(Number(body.width)) : undefined;
+    const height = Number(body.height) > 0 ? Math.round(Number(body.height)) : undefined;
+    const durationSeconds = Number(body.durationSeconds) > 0 ? Math.round(Number(body.durationSeconds) * 10) / 10 : undefined;
+
+    const match = imageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_IMAGE_PAYLOAD',
+        error: 'A valid base64 image data URL (jpeg, png, or webp) is required for smart media analysis.'
+      });
+    }
+
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const base64Data = match[2].replace(/\s+/g, '');
+    const approxBytes = Math.floor((base64Data.length * 3) / 4);
+    if (approxBytes === 0 || approxBytes > MAX_ANALYZE_IMAGE_BYTES) {
+      return res.status(400).json({
+        success: false,
+        code: 'IMAGE_TOO_LARGE',
+        error: 'Image payload must be under 8 MB for analysis.'
+      });
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        success: false,
+        code: 'GEMINI_KEY_MISSING',
+        error: 'GEMINI_API_KEY is not configured on the server. Local metadata & WaveSpeed/Higgsfield defaults remain active.'
+      });
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+    });
+
+    const measuredRatio = nearestAllowedAspectRatio(width, height, '9:16');
+    const systemInstruction = [
+      'You are the template configuration expert for AI Prime Studio (an Indian cinematic AI photo & video template app).',
+      'Inspect the uploaded image (which is either a photo template sample or a frame extracted from a video template) and recommend the best configuration strictly aligned with our app rules:',
+      '- For PHOTO templates (mediaType="photo"): DEFAULT to "PHOTO_FACE_SWAP" (WaveSpeed image-face-swap) whenever 1 or more clear human faces/people appear in a photorealistic scene. Only choose "PHOTO_GENERATION" if the image is purely stylized cartoon/illustration/3D art with no photographic face suitable for direct swap, or "PHOTO_EDIT" if it is strictly a retouch/background edit.',
+      '- For VIDEO templates (mediaType="video"): choose "MOTION_TRANSFER" for dance, swagger, walking, pose, action, or viral reel scenes; "VIDEO_FACE_REPLACEMENT" for close-up portrait/talking/dialogue shots focused mainly on one face; "OBJECT_SWAP" when replacing an outfit, vehicle, or held product is the hero feature; "SMART_CANVAS" only for graphic frames/greeting text templates.',
+      '- Count clearly visible primary human subjects (personCount). Set isCouple=true ONLY when there are 2 main paired people (couple, bride & groom, romantic duo, two featured friends).',
+      '- For couples, assign personA (index 0, left-most or male-first) and personB (index 1, right-most or female-second) with accurate targetGender ("male" | "female" | "all").',
+      '- Choose suggestedCategory strictly from the allowed enum. Use "Couple" whenever isCouple=true.',
+      '- Write a catchy, clean English title (2-5 words), a short 1-sentence customer-facing description, and 3-6 concise tags.',
+      '- Write reasoning in 1 concise simple Hindi/Hinglish sentence explaining why this provider/operation and category fit the uploaded media.'
+    ].join('\n');
+
+    const promptText = [
+      `mediaType: ${mediaType}`,
+      width && height ? `measuredDimensions: ${width}x${height} (nearest ratio: ${measuredRatio})` : 'measuredDimensions: unknown',
+      durationSeconds ? `measuredVideoDurationSeconds: ${durationSeconds}` : 'measuredVideoDurationSeconds: n/a',
+      fileName ? `fileNameHint: ${fileName}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      system_instruction: systemInstruction,
+      input: [
+        {
+          type: 'image',
+          mime_type: mimeType,
+          data: base64Data
+        },
+        {
+          type: 'text',
+          text: promptText
+        }
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            suggestedOperation: { type: 'string', enum: [...ALLOWED_SMART_OPERATIONS] },
+            suggestedCategory: { type: 'string', enum: [...ALLOWED_SMART_TEMPLATE_CATEGORIES] },
+            personCount: { type: 'integer' },
+            isCouple: { type: 'boolean' },
+            singleTargetIndex: { type: 'integer' },
+            singleTargetGender: { type: 'string', enum: [...ALLOWED_SMART_GENDERS] },
+            coupleTarget: {
+              type: 'object',
+              properties: {
+                personA: {
+                  type: 'object',
+                  properties: {
+                    targetIndex: { type: 'integer' },
+                    targetGender: { type: 'string', enum: [...ALLOWED_SMART_GENDERS] }
+                  },
+                  required: ['targetIndex', 'targetGender']
+                },
+                personB: {
+                  type: 'object',
+                  properties: {
+                    targetIndex: { type: 'integer' },
+                    targetGender: { type: 'string', enum: [...ALLOWED_SMART_GENDERS] }
+                  },
+                  required: ['targetIndex', 'targetGender']
+                }
+              },
+              required: ['personA', 'personB']
+            },
+            title: { type: 'string' },
+            description: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' } },
+            recommendedAspectRatio: { type: 'string', enum: [...ALLOWED_SMART_ASPECT_RATIOS] },
+            recommendedDurationSeconds: { type: 'integer' },
+            reasoning: { type: 'string' }
+          },
+          required: [
+            'suggestedOperation',
+            'suggestedCategory',
+            'personCount',
+            'isCouple',
+            'singleTargetGender',
+            'title',
+            'description',
+            'tags',
+            'recommendedAspectRatio',
+            'reasoning'
+          ]
+        }
+      }
+    });
+
+    const rawText = (interaction.output_text || '').trim();
+    if (!rawText) {
+      return res.status(502).json({
+        success: false,
+        code: 'EMPTY_ANALYSIS_RESPONSE',
+        error: 'Gemini returned an empty analysis response.'
+      });
+    }
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return res.status(502).json({
+        success: false,
+        code: 'INVALID_ANALYSIS_JSON',
+        error: 'Gemini returned malformed JSON for template analysis.'
+      });
+    }
+
+    const analysis = sanitizeSmartTemplateAnalysis(parsed, mediaType, width, height, durationSeconds);
+
+    const recommendation = recommendModelForOperation({
+      operation: analysis.suggestedOperation,
+      templateType: mediaType,
+      durationSeconds: analysis.recommendedDurationSeconds
+    });
+    const modelEntry = getRegisteredModelEntry(recommendation.recommendedModelId);
+    const effRes = modelEntry?.appDefaultResolution || (mediaType === 'video' ? '480p' : '1080p');
+    const effDur = analysis.recommendedDurationSeconds || modelEntry?.appDefaultDurationSeconds || (mediaType === 'video' ? 7 : 1);
+    const indicativeQuote = calculateCustomerTemplateQuote({
+      modelId: recommendation.recommendedModelId,
+      type: mediaType,
+      resolution: effRes as any,
+      durationSeconds: effDur,
+      sourceVideoDurationSeconds:
+        modelEntry?.billsSourceVideo === true
+          ? Math.min(15, effDur)
+          : modelEntry?.billsSourceVideo === 'source_only'
+          ? Math.min(modelEntry.maxDurationSeconds ?? 30, effDur)
+          : effDur,
+      engine: modelEntry?.engine || recommendation.engine
+    });
+
+    return res.json({
+      success: true,
+      source: 'gemini_vision',
+      analyzerModel: 'gemini-helium',
+      analysis,
+      recommendation,
+      indicativeQuote
+    });
+  } catch (err: any) {
+    const status = Number(err?.status || err?.statusCode || 0);
+    const msg = String(err?.message || 'Failed to analyze template media');
+    if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+      return res.status(429).json({
+        success: false,
+        code: 'GEMINI_QUOTA_EXCEEDED',
+        error: 'Gemini API quota exceeded for smart media analysis. Local defaults remain active.'
+      });
+    }
+    if (status === 400 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+      return res.status(502).json({
+        success: false,
+        code: 'GEMINI_AUTH_ERROR',
+        error: 'Gemini API key rejected. Please check GEMINI_API_KEY in Settings > Secrets.'
+      });
+    }
+    return res.status(502).json({
+      success: false,
+      code: 'GEMINI_ANALYSIS_FAILED',
+      error: 'Smart media analysis failed. Local metadata & WaveSpeed/Higgsfield defaults remain active.'
+    });
   }
 });
 
