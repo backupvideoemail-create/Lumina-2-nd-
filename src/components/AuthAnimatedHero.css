@@ -1,119 +1,139 @@
 /* ==========================================================================
-   AI PRIME STUDIO — CINEMATIC BLACK INTERACTIVE AUTH HERO
-   Obsidian near-black (#07080C) base with 6 broad diagonal flowing ribbons,
-   modal-scoped pointer parallax, touch direction shift, and restrained tap
-   wave pulse. Pure GPU transform/opacity SVG + CSS. Zero JS animation loops.
+   AI PRIME STUDIO — FULLSCREEN CINEMATIC BLACK/GOLD AUTH EXPERIENCE
+   Full-viewport obsidian (#07080C) base with 6 broad diagonal flowing SVG
+   ribbons (Blue / Indigo / Violet / Cyan / subtle Pink), far/mid/near
+   pointer parallax, restrained self-clearing tap pulse, and frosted dark
+   glass login card. Pure GPU transform/opacity SVG + CSS. Zero JS timers.
    ========================================================================== */
 
-.authfx-hero {
+.authfx-viewport {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+
+  overflow-x: hidden;
+  overflow-y: auto;
+  touch-action: pan-y;
+
+  isolation: isolate;
+  background: #07080c;
+
+  display: flex;
+  justify-content: center;
+  align-items: center;
+
+  padding: clamp(12px, 3vw, 28px);
+}
+
+/* Full-viewport animated ribbon stage */
+.authfx-ribbon-stage {
+  --authfx-far-x: 0px;
+  --authfx-far-y: 0px;
+  --authfx-mid-x: 0px;
+  --authfx-mid-y: 0px;
+  --authfx-near-x: 0px;
+  --authfx-near-y: 0px;
+
   --authfx-mode-shift-x: 0%;
   --authfx-mode-shift-y: 0px;
   --authfx-mode-tilt: 0deg;
 
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
 
-  /* Prominent 230-270px responsive cinematic height on mobile */
-  height: clamp(232px, 34dvh, 270px);
-  min-height: 230px;
-
-  margin: -24px -24px 20px;
-  padding: 20px 22px 22px;
-
+  z-index: 0;
   overflow: hidden;
-  border-radius: 31px 31px 18px 18px;
+  pointer-events: none;
 
-  /* Dominant near-black app background (#07080C) — ribbons supply all color */
   background-color: #07080c;
   background-image:
-    radial-gradient(ellipse 70% 55% at 80% 14%, rgba(56, 189, 248, 0.1), transparent 65%),
-    radial-gradient(ellipse 65% 60% at 15% 88%, rgba(79, 70, 229, 0.12), transparent 68%);
-  border-bottom: 1px solid rgba(245, 215, 127, 0.18);
+    radial-gradient(ellipse 60% 48% at 78% 18%, rgba(56, 189, 248, 0.08), transparent 68%),
+    radial-gradient(ellipse 58% 52% at 16% 84%, rgba(79, 70, 229, 0.1), transparent 70%);
 }
 
-/* Mode phase shifts (reusable for future Sign In / Sign Up switching) */
-.authfx-hero[data-mode='return'] {
-  --authfx-mode-shift-x: 3.5%;
-  --authfx-mode-shift-y: -8px;
-  --authfx-mode-tilt: 2.2deg;
-}
-
-.authfx-hero[data-mode='signin'] {
+/* Mode phase shifts (reusable across discover / return / signin / signup) */
+.authfx-ribbon-stage[data-mode='return'] {
   --authfx-mode-shift-x: 2.5%;
-  --authfx-mode-shift-y: -5px;
-  --authfx-mode-tilt: 1.5deg;
+  --authfx-mode-shift-y: -12px;
+  --authfx-mode-tilt: 1.6deg;
 }
 
-.authfx-hero[data-mode='signup'] {
-  --authfx-mode-shift-x: -3%;
-  --authfx-mode-shift-y: 6px;
-  --authfx-mode-tilt: -2deg;
+.authfx-ribbon-stage[data-mode='signin'] {
+  --authfx-mode-shift-x: 1.8%;
+  --authfx-mode-shift-y: -8px;
+  --authfx-mode-tilt: 1.1deg;
 }
 
-/* Full-bleed ribbon backdrop */
-.authfx-hero__stage {
+.authfx-ribbon-stage[data-mode='signup'] {
+  --authfx-mode-shift-x: -2.6%;
+  --authfx-mode-shift-y: 10px;
+  --authfx-mode-tilt: -1.6deg;
+}
+
+.authfx-ribbon-field {
   position: absolute;
-  inset: -12% -10%;
-  z-index: 0;
+  inset: -10% -8%;
+  width: 116%;
+  height: 120%;
   pointer-events: none;
-  overflow: hidden;
-  transition: transform 0.85s cubic-bezier(0.22, 1, 0.36, 1);
   transform: translate3d(var(--authfx-mode-shift-x), var(--authfx-mode-shift-y), 0)
     rotate(var(--authfx-mode-tilt));
+  transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
-/* Soft ambient atmospheric accents on black (kept restrained so black dominates) */
+/* Subtle ambient depth glows over dominant black canvas */
 .authfx-aura {
   position: absolute;
   border-radius: 999px;
   pointer-events: none;
-  filter: blur(42px);
-  opacity: 0.24;
-  transform: translate3d(
-    calc(var(--authfx-px, 0) * var(--dx, 14px)),
-    calc(var(--authfx-py, 0) * var(--dy, 10px)),
-    0
-  );
+  filter: blur(68px);
+  opacity: 0.22;
   transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
 .authfx-aura--cyan {
-  width: 210px;
-  height: 150px;
-  top: 4%;
-  right: 2%;
-  --dx: 22px;
-  --dy: -16px;
-  background: radial-gradient(circle, rgba(34, 211, 238, 0.72), transparent 72%);
+  width: 38vw;
+  height: 30vw;
+  max-width: 540px;
+  max-height: 400px;
+  top: 2%;
+  right: 4%;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.68), transparent 72%);
+  transform: translate3d(var(--authfx-near-x), var(--authfx-near-y), 0);
 }
 
 .authfx-aura--violet {
-  width: 230px;
-  height: 165px;
+  width: 42vw;
+  height: 34vw;
+  max-width: 600px;
+  max-height: 460px;
   bottom: 0%;
   left: -4%;
-  --dx: -18px;
-  --dy: 14px;
-  background: radial-gradient(circle, rgba(124, 58, 237, 0.72), transparent 72%);
+  background: radial-gradient(circle, rgba(124, 58, 237, 0.68), transparent 72%);
+  transform: translate3d(calc(var(--authfx-mid-x) * -0.8), calc(var(--authfx-mid-y) * -0.8), 0);
 }
 
 .authfx-aura--pink {
-  width: 150px;
-  height: 110px;
-  top: 30%;
-  right: 20%;
-  --dx: 16px;
-  --dy: 14px;
-  opacity: 0.16;
-  background: radial-gradient(circle, rgba(236, 72, 153, 0.78), transparent 72%);
+  width: 30vw;
+  height: 22vw;
+  max-width: 420px;
+  max-height: 320px;
+  top: 28%;
+  right: 22%;
+  opacity: 0.14;
+  background: radial-gradient(circle, rgba(236, 72, 153, 0.72), transparent 72%);
+  transform: translate3d(var(--authfx-far-x), var(--authfx-far-y), 0);
 }
 
-/* Full-canvas SVG container */
+/* Full-viewport SVG */
 .authfx-ribbons-svg {
   position: absolute;
   inset: 0;
@@ -124,21 +144,32 @@
   pointer-events: none;
 }
 
-/* Three decoupled GPU transform planes per ribbon layer:
-   1) Parallax (pointer / touch coordinates via CSS custom properties)
-   2) Pulse (restrained tap/click vertical & diagonal wave ripple)
-   3) Flow (continuous organic diagonal & vertical silk ribbon drift) */
+/* 3 decoupled GPU planes per ribbon layer:
+   1) Parallax (exact far / mid / near CSS vars updated via ref)
+   2) Pulse (restrained self-clearing tap wave via animationend)
+   3) Flow (continuous organic diagonal & vertical silk drift) */
 
-.authfx-plane-parallax {
+.authfx-depth-far {
   transform-box: view-box;
   transform-origin: center;
-  transform: translate3d(
-      calc(var(--authfx-px, 0) * var(--dx, 14px)),
-      calc(var(--authfx-py, 0) * var(--dy, 10px)),
-      0
-    )
-    rotate(calc(var(--authfx-px, 0) * var(--rot, 1.4deg)));
+  transform: translate3d(var(--authfx-far-x), var(--authfx-far-y), 0);
+  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.authfx-depth-mid {
+  transform-box: view-box;
+  transform-origin: center;
+  transform: translate3d(var(--authfx-mid-x), var(--authfx-mid-y), 0);
   transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.authfx-depth-near {
+  transform-box: view-box;
+  transform-origin: center;
+  transform: translate3d(var(--authfx-near-x), var(--authfx-near-y), 0);
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
@@ -154,90 +185,73 @@
   will-change: transform, opacity;
 }
 
-/* Per-layer parallax direction & depth intensity */
-.authfx-layer--1 { --dx: -10px; --dy: 8px;  --rot: -0.9deg; --pulse-y: -14px; --pulse-x: 6px;  --pulse-delay: 0ms; }
-.authfx-layer--2 { --dx: 16px;  --dy: -11px; --rot: 1.5deg; --pulse-y: 18px;  --pulse-x: -8px; --pulse-delay: 35ms; }
-.authfx-layer--3 { --dx: -20px; --dy: -14px; --rot: -1.6deg; --pulse-y: -22px; --pulse-x: 10px; --pulse-delay: 65ms; }
-.authfx-layer--4 { --dx: 24px;  --dy: 14px; --rot: 1.9deg;  --pulse-y: 20px;  --pulse-x: -11px; --pulse-delay: 95ms; }
-.authfx-layer--5 { --dx: -15px; --dy: 16px; --rot: -1.2deg; --pulse-y: -16px; --pulse-x: -6px; --pulse-delay: 120ms; }
-.authfx-layer--6 { --dx: 28px;  --dy: -18px; --rot: 2.2deg; --pulse-y: 24px;  --pulse-x: 12px; --pulse-delay: 145ms; }
+/* Staggered pulse offsets */
+.authfx-layer--1 { --pulse-x: 8px;  --pulse-y: -16px; --pulse-delay: 0ms; }
+.authfx-layer--2 { --pulse-x: -10px; --pulse-y: 20px;  --pulse-delay: 35ms; }
+.authfx-layer--3 { --pulse-x: 12px; --pulse-y: -24px; --pulse-delay: 70ms; }
+.authfx-layer--4 { --pulse-x: -12px; --pulse-y: 22px;  --pulse-delay: 100ms; }
+.authfx-layer--5 { --pulse-x: 14px; --pulse-y: -18px; --pulse-delay: 125ms; }
+.authfx-layer--6 { --pulse-x: 10px; --pulse-y: 26px;  --pulse-delay: 150ms; }
 
-/* Continuous organic diagonal + vertical ribbon flowing keyframes */
-.authfx-layer--1 .authfx-plane-flow {
-  animation: authfx-flow-diag-a 16s ease-in-out infinite alternate;
-}
-
-.authfx-layer--2 .authfx-plane-flow {
-  animation: authfx-flow-diag-b 13.5s ease-in-out infinite alternate;
-}
-
-.authfx-layer--3 .authfx-plane-flow {
-  animation: authfx-flow-lift-c 11.5s ease-in-out infinite alternate;
-}
-
-.authfx-layer--4 .authfx-plane-flow {
-  animation: authfx-flow-silk-d 15s ease-in-out infinite alternate;
-}
-
-.authfx-layer--5 .authfx-plane-flow {
-  animation: authfx-flow-sweep-e 12.5s ease-in-out infinite alternate;
-}
-
-.authfx-layer--6 .authfx-plane-flow {
-  animation: authfx-flow-crest-f 10.5s ease-in-out infinite alternate;
-}
+/* Continuous organic diagonal + vertical silk ribbon flows */
+.authfx-layer--1 .authfx-plane-flow { animation: authfx-flow-diag-a 17s ease-in-out infinite alternate; }
+.authfx-layer--2 .authfx-plane-flow { animation: authfx-flow-diag-b 14.5s ease-in-out infinite alternate; }
+.authfx-layer--3 .authfx-plane-flow { animation: authfx-flow-lift-c 12.5s ease-in-out infinite alternate; }
+.authfx-layer--4 .authfx-plane-flow { animation: authfx-flow-silk-d 15.5s ease-in-out infinite alternate; }
+.authfx-layer--5 .authfx-plane-flow { animation: authfx-flow-sweep-e 13s ease-in-out infinite alternate; }
+.authfx-layer--6 .authfx-plane-flow { animation: authfx-flow-crest-f 11s ease-in-out infinite alternate; }
 
 @keyframes authfx-flow-diag-a {
-  0%   { transform: translate3d(-24px, 16px, 0) scale(1.02) rotate(-1.5deg); opacity: 0.72; }
-  50%  { transform: translate3d(12px, -14px, 0) scale(1.06) rotate(1.2deg); opacity: 0.88; }
-  100% { transform: translate3d(30px, -26px, 0) scale(1.03) rotate(2.6deg); opacity: 0.76; }
+  0%   { transform: translate3d(-36px, 24px, 0) scale(1.02) rotate(-1.5deg); opacity: 0.72; }
+  50%  { transform: translate3d(18px, -18px, 0) scale(1.05) rotate(1.1deg); opacity: 0.88; }
+  100% { transform: translate3d(42px, -34px, 0) scale(1.03) rotate(2.4deg); opacity: 0.76; }
 }
 
 @keyframes authfx-flow-diag-b {
-  0%   { transform: translate3d(26px, -18px, 0) scale(1.04) rotate(2deg); opacity: 0.8; }
-  50%  { transform: translate3d(-14px, 12px, 0) scale(1.09) rotate(-1.2deg); opacity: 0.96; }
-  100% { transform: translate3d(-32px, 24px, 0) scale(1.02) rotate(-2.8deg); opacity: 0.78; }
+  0%   { transform: translate3d(38px, -26px, 0) scale(1.04) rotate(1.8deg); opacity: 0.8; }
+  50%  { transform: translate3d(-20px, 16px, 0) scale(1.08) rotate(-1.2deg); opacity: 0.94; }
+  100% { transform: translate3d(-44px, 32px, 0) scale(1.02) rotate(-2.5deg); opacity: 0.78; }
 }
 
 @keyframes authfx-flow-lift-c {
-  0%   { transform: translate3d(-18px, 26px, 0) scale(1.01, 0.96) rotate(-2deg); opacity: 0.7; }
-  50%  { transform: translate3d(16px, -8px, 0) scale(1.07, 1.05) rotate(1deg); opacity: 0.92; }
-  100% { transform: translate3d(28px, -28px, 0) scale(1.04, 1.02) rotate(2.8deg); opacity: 0.74; }
+  0%   { transform: translate3d(-26px, 36px, 0) scale(1.02, 0.97) rotate(-1.8deg); opacity: 0.7; }
+  50%  { transform: translate3d(22px, -12px, 0) scale(1.07, 1.04) rotate(1deg); opacity: 0.92; }
+  100% { transform: translate3d(40px, -36px, 0) scale(1.03, 1.01) rotate(2.6deg); opacity: 0.74; }
 }
 
 @keyframes authfx-flow-silk-d {
-  0%   { transform: translate3d(20px, 18px, 0) scale(1.03) rotate(1.8deg); opacity: 0.68; }
-  50%  { transform: translate3d(-22px, -12px, 0) scale(1.08, 1.04) rotate(-1.6deg); opacity: 0.9; }
-  100% { transform: translate3d(-8px, -26px, 0) scale(1.01) rotate(-3deg); opacity: 0.7; }
+  0%   { transform: translate3d(28px, 26px, 0) scale(1.03) rotate(1.6deg); opacity: 0.68; }
+  50%  { transform: translate3d(-30px, -16px, 0) scale(1.07, 1.04) rotate(-1.5deg); opacity: 0.88; }
+  100% { transform: translate3d(-10px, -34px, 0) scale(1.01) rotate(-2.7deg); opacity: 0.7; }
 }
 
 @keyframes authfx-flow-sweep-e {
-  0%   { transform: translate3d(-30px, -10px, 0) scale(1.04) rotate(-2.4deg); opacity: 0.62; }
-  50%  { transform: translate3d(18px, 14px, 0) scale(1.08) rotate(1.5deg); opacity: 0.85; }
-  100% { transform: translate3d(34px, -14px, 0) scale(1.02) rotate(2.2deg); opacity: 0.66; }
+  0%   { transform: translate3d(-42px, -14px, 0) scale(1.04) rotate(-2deg); opacity: 0.62; }
+  50%  { transform: translate3d(26px, 20px, 0) scale(1.07) rotate(1.4deg); opacity: 0.86; }
+  100% { transform: translate3d(46px, -18px, 0) scale(1.02) rotate(2.1deg); opacity: 0.66; }
 }
 
 @keyframes authfx-flow-crest-f {
-  0%   { transform: translate3d(14px, -22px, 0) scale(1.02) rotate(1.6deg); opacity: 0.58; }
-  50%  { transform: translate3d(-18px, 16px, 0) scale(1.06) rotate(-1.4deg); opacity: 0.86; }
-  100% { transform: translate3d(22px, 22px, 0) scale(1.03) rotate(2deg); opacity: 0.64; }
+  0%   { transform: translate3d(20px, -30px, 0) scale(1.02) rotate(1.4deg); opacity: 0.58; }
+  50%  { transform: translate3d(-24px, 22px, 0) scale(1.06) rotate(-1.3deg); opacity: 0.84; }
+  100% { transform: translate3d(30px, 28px, 0) scale(1.03) rotate(1.8deg); opacity: 0.64; }
 }
 
-/* Restrained tap / click wave response (self-clearing via animationend) */
-.authfx-hero.is-pulsing .authfx-plane-pulse {
-  animation: authfx-tap-ripple 920ms cubic-bezier(0.22, 1, 0.36, 1) var(--pulse-delay, 0ms) 1 both;
+/* Self-clearing restrained tap / click wave pulse */
+.authfx-ribbon-stage.authfx-is-pulsing .authfx-plane-pulse {
+  animation: authfx-tap-pulse 900ms cubic-bezier(0.22, 1, 0.36, 1) var(--pulse-delay, 0ms) 1 both;
 }
 
-@keyframes authfx-tap-ripple {
+@keyframes authfx-tap-pulse {
   0%   { transform: translate3d(0, 0, 0) scale(1); filter: brightness(1); }
   28%  {
-    transform: translate3d(var(--pulse-x, 6px), var(--pulse-y, -16px), 0) scale(1.035);
+    transform: translate3d(var(--pulse-x, 8px), var(--pulse-y, -18px), 0) scale(1.03);
     filter: brightness(1.16);
   }
   65%  {
     transform: translate3d(
-      calc(var(--pulse-x, 6px) * -0.35),
-      calc(var(--pulse-y, -16px) * -0.3),
+      calc(var(--pulse-x, 8px) * -0.35),
+      calc(var(--pulse-y, -18px) * -0.3),
       0
     ) scale(0.992);
     filter: brightness(1.04);
@@ -245,153 +259,153 @@
   100% { transform: translate3d(0, 0, 0) scale(1); filter: brightness(1); }
 }
 
-/* Legibility scrim: keeps dominant near-black (#07080C) at top-left behind logo
-   and blends seamlessly into the #0f0e15 dark glass modal body below */
-.authfx-hero__scrim {
+/* Subtle obsidian edge vignette keeping #07080C dominant around the viewport */
+.authfx-ribbon-vignette {
   position: absolute;
   inset: 0;
-  z-index: 1;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 75% 70% at 14% 20%, rgba(7, 8, 12, 0.72) 0%, rgba(7, 8, 12, 0.22) 55%, transparent 80%),
-    radial-gradient(ellipse 80% 55% at 18% 92%, rgba(7, 8, 12, 0.84) 0%, rgba(7, 8, 12, 0.3) 56%, transparent 84%),
-    linear-gradient(180deg, rgba(7, 8, 12, 0.38) 0%, transparent 32%, transparent 66%, rgba(15, 14, 21, 0.94) 100%);
+    radial-gradient(ellipse 74% 68% at 50% 50%, rgba(7, 8, 12, 0.08) 0%, rgba(7, 8, 12, 0.56) 100%),
+    linear-gradient(180deg, rgba(7, 8, 12, 0.42) 0%, transparent 24%, transparent 76%, rgba(7, 8, 12, 0.6) 100%);
 }
 
-/* Subtle champagne-gold bottom seam */
-.authfx-hero__bottom-glow {
-  position: absolute;
-  left: 10%;
-  right: 10%;
-  bottom: 0;
-  z-index: 2;
-  height: 1px;
-  pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(245, 215, 127, 0.58),
-    rgba(255, 255, 255, 0.28),
-    transparent
-  );
-}
-
-/* Brand header row */
-.authfx-hero__brand {
+/* Centered frosted glass login overlay */
+.authfx-login-overlay {
   position: relative;
-  z-index: 3;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.authfx-login-card {
+  position: relative;
+  width: min(100%, 480px);
+  max-height: 92dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+
+  background: rgba(13, 12, 20, 0.76);
+  border: 1px solid rgba(245, 215, 127, 0.22);
+  border-radius: 30px;
+
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+
+  box-shadow:
+    0 22px 80px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Card branding header (lets full-viewport ribbons shine through & around) */
+.authfx-card-header {
+  position: relative;
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid rgba(245, 215, 127, 0.16);
+}
+
+.authfx-card-header__brand {
   display: flex;
   align-items: center;
   gap: 11px;
   padding-right: 40px;
 }
 
-.authfx-hero__brand-name {
+.authfx-card-header__brand-name {
   color: #f8f6f0;
   font-size: 11px;
   font-weight: 900;
   letter-spacing: 0.18em;
-  text-shadow: 0 2px 12px rgba(7, 8, 12, 0.85);
 }
 
-.authfx-hero__brand-dot {
+.authfx-card-header__brand-dot {
   color: #f5d77f;
   margin-left: 7px;
 }
 
-/* Copy block */
-.authfx-hero__copy {
-  position: relative;
-  z-index: 3;
-  max-width: 340px;
-}
-
-.authfx-hero__eyebrow {
+.authfx-card-header__eyebrow {
   display: flex;
   align-items: center;
   gap: 7px;
+  margin-top: 16px;
   color: #e4dcff;
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.18em;
-  text-shadow: 0 1px 10px rgba(7, 8, 12, 0.9);
 }
 
-.authfx-hero__eyebrow svg {
+.authfx-card-header__eyebrow svg {
   color: #f5d77f;
 }
 
-.authfx-hero__title {
-  margin-top: 7px;
+.authfx-card-header__title {
+  margin-top: 6px;
   color: #ffffff;
-  font-size: clamp(25px, 6.2vw, 31px);
+  font-size: clamp(24px, 5.8vw, 30px);
   line-height: 1.08;
   font-weight: 900;
   letter-spacing: -0.035em;
-  text-shadow: 0 4px 22px rgba(7, 8, 12, 0.85);
 }
 
-.authfx-hero__subtitle {
-  max-width: 318px;
-  margin-top: 8px;
-  color: rgba(242, 240, 250, 0.9);
-  font-size: 11.5px;
+.authfx-card-header__subtitle {
+  margin-top: 6px;
+  color: rgba(235, 233, 245, 0.84);
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.48;
-  text-shadow: 0 2px 14px rgba(7, 8, 12, 0.92);
 }
 
-/* Desktop / tablet proportions */
-@media (min-width: 640px) {
-  .authfx-hero {
-    height: clamp(258px, 34dvh, 286px);
-    min-height: 256px;
-    margin: -28px -28px 22px;
-    padding: 24px 28px 26px;
-  }
-
-  .authfx-hero__title {
-    font-size: 31px;
-  }
+/* Secondary "Continue with Email" button */
+.authfx-email-secondary {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(245, 215, 127, 0.28);
+  color: #f5efe0;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
+  cursor: pointer;
 }
 
-/* Compact 360px phones */
-@media (max-width: 380px) {
-  .authfx-hero {
-    height: clamp(230px, 32dvh, 252px);
-    min-height: 230px;
-    padding: 18px 20px 20px;
-  }
-
-  .authfx-hero__title {
-    font-size: 25px;
-  }
-
-  .authfx-hero__subtitle {
-    font-size: 11px;
-  }
+.authfx-email-secondary:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(245, 215, 127, 0.48);
 }
 
-/* Very short landscape / small-height phones keep Google CTA accessible */
+.authfx-email-secondary:active {
+  transform: scale(0.985);
+}
+
+.authfx-email-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (max-height: 640px) {
-  .authfx-hero {
-    height: 196px;
-    min-height: 188px;
-    padding: 16px 20px 16px;
+  .authfx-viewport {
+    align-items: flex-start;
   }
 }
 
-/* Accessibility: strictly honor reduced-motion preference */
+@media (max-width: 480px) {
+  .authfx-login-card {
+    width: 100%;
+    max-height: 92dvh;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .authfx-hero__stage,
-  .authfx-aura,
-  .authfx-plane-parallax,
-  .authfx-plane-pulse,
-  .authfx-plane-flow,
-  .authfx-hero.is-pulsing .authfx-plane-pulse {
+  .authfx-ribbon-stage,
+  .authfx-ribbon-stage * {
     animation: none !important;
     transition: none !important;
-    transform: none !important;
-    filter: none !important;
   }
 }
