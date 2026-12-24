@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -109,57 +109,6 @@ export const AuthModal: React.FC = () => {
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
 
-  // Scoped fullscreen interactive ribbon gesture refs (zero React re-renders per pointer frame)
-  const gestureHostRef = useRef<HTMLDivElement | null>(null);
-  const ribbonStageRef = useRef<HTMLDivElement | null>(null);
-
-  const setParallaxVars = (nx: number, ny: number) => {
-    const stage = ribbonStageRef.current;
-    if (!stage) return;
-    stage.style.setProperty('--authfx-far-x', `${(nx * 10).toFixed(2)}px`);
-    stage.style.setProperty('--authfx-far-y', `${(ny * 8).toFixed(2)}px`);
-    stage.style.setProperty('--authfx-mid-x', `${(nx * -16).toFixed(2)}px`);
-    stage.style.setProperty('--authfx-mid-y', `${(ny * 12).toFixed(2)}px`);
-    stage.style.setProperty('--authfx-near-x', `${(nx * 24).toFixed(2)}px`);
-    stage.style.setProperty('--authfx-near-y', `${(ny * -16).toFixed(2)}px`);
-  };
-
-  const resetPointerMotion = () => {
-    const stage = ribbonStageRef.current;
-    if (!stage) return;
-    stage.style.setProperty('--authfx-far-x', '0px');
-    stage.style.setProperty('--authfx-far-y', '0px');
-    stage.style.setProperty('--authfx-mid-x', '0px');
-    stage.style.setProperty('--authfx-mid-y', '0px');
-    stage.style.setProperty('--authfx-near-x', '0px');
-    stage.style.setProperty('--authfx-near-y', '0px');
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const host = gestureHostRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
-    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
-    setParallaxVars(nx, ny);
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    handlePointerMove(e);
-    const stage = ribbonStageRef.current;
-    if (!stage) return;
-    stage.classList.remove('authfx-is-pulsing');
-    void stage.offsetWidth;
-    stage.classList.add('authfx-is-pulsing');
-  };
-
-  const handleRibbonAnimationEnd = (e: React.AnimationEvent<HTMLDivElement>) => {
-    if (e.animationName === 'authfx-tap-pulse') {
-      ribbonStageRef.current?.classList.remove('authfx-is-pulsing');
-    }
-  };
-
   useEffect(() => {
     if (!authModalOpen) {
       setStep('ready');
@@ -177,8 +126,6 @@ export const AuthModal: React.FC = () => {
       setLoading(false);
       setRedirecting(false);
       setShowRedirectFallbackButton(false);
-      resetPointerMotion();
-      ribbonStageRef.current?.classList.remove('authfx-is-pulsing');
     }
   }, [authModalOpen]);
 
@@ -533,19 +480,9 @@ export const AuthModal: React.FC = () => {
   return (
     <div
       className="authfx-viewport"
-      ref={gestureHostRef}
-      onPointerMove={handlePointerMove}
-      onPointerDown={handlePointerDown}
-      onPointerUp={resetPointerMotion}
-      onPointerCancel={resetPointerMotion}
-      onPointerLeave={resetPointerMotion}
       data-phone-auth-enabled={String(PHONE_AUTH_ENABLED)}
     >
-      <AuthAnimatedHero
-        mode={heroMode}
-        stageRef={ribbonStageRef}
-        onAnimationEnd={handleRibbonAnimationEnd}
-      />
+      <AuthAnimatedHero mode={heroMode} />
 
       <div className="authfx-login-overlay">
         <motion.div

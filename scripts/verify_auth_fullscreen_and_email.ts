@@ -57,44 +57,63 @@ async function runAuthFullscreenAndEmailTests() {
   assert(heroCss.includes('.authfx-viewport') && heroCss.includes('min-height: 100dvh;'), 'AuthAnimatedHero.css defines full-viewport 100dvh container');
   assert(heroCss.includes('#07080c') && heroCss.includes('touch-action: pan-y;'), 'AuthAnimatedHero.css enforces #07080C black base and touch-action: pan-y');
   assert(heroCss.includes('.authfx-ribbon-stage') && heroCss.includes('.authfx-login-overlay') && heroCss.includes('.authfx-login-card'), 'AuthAnimatedHero.css defines ribbon stage, overlay, and floating card classes');
+  assert(heroCss.includes('pointer-events: none;'), 'AuthAnimatedHero.css keeps .authfx-ribbon-stage non-interactive (pointer-events: none)');
   assert(
-    heroCss.includes('--authfx-far-x') &&
-      heroCss.includes('--authfx-far-y') &&
-      heroCss.includes('--authfx-mid-x') &&
-      heroCss.includes('--authfx-mid-y') &&
-      heroCss.includes('--authfx-near-x') &&
-      heroCss.includes('--authfx-near-y'),
-    'AuthAnimatedHero.css defines exact far/mid/near pointer parallax CSS variables'
+    heroCss.includes('authfx-idle-flow-a 28s ease-in-out infinite alternate') &&
+      heroCss.includes('authfx-idle-flow-b 32s ease-in-out infinite alternate') &&
+      heroCss.includes('@media (max-width: 600px)'),
+    'AuthAnimatedHero.css uses only two slow idle animations and reduces further on mobile (max-width: 600px)'
   );
-  assert(heroCss.includes('authfx-is-pulsing') && heroCss.includes('authfx-tap-pulse'), 'AuthAnimatedHero.css defines self-clearing tap pulse animation');
+  assert(
+    heroCss.includes('backdrop-filter: blur(8px) saturate(120%);') &&
+      heroCss.includes('-webkit-backdrop-filter: blur(8px) saturate(120%);'),
+    'AuthAnimatedHero.css uses lighter login card backdrop-filter (blur(8px) saturate(120%))'
+  );
+  assert(
+    !heroCss.includes('--authfx-far-x') &&
+      !heroCss.includes('--authfx-mid-x') &&
+      !heroCss.includes('--authfx-near-x') &&
+      !heroCss.includes('authfx-is-pulsing') &&
+      !heroCss.includes('authfx-tap-pulse') &&
+      !heroCss.includes('blur(68px)') &&
+      !heroCss.includes('authfx-aura') &&
+      !heroCss.includes('authfx-plane-pulse'),
+    'AuthAnimatedHero.css removed pointer parallax vars, blurred auras, and tap-pulse animations'
+  );
   assert(heroCss.includes('max-height: 92dvh'), 'AuthAnimatedHero.css caps floating card height to 92dvh');
   assert(heroCss.includes('@media (max-height: 640px)') && heroCss.includes('align-items: flex-start'), 'AuthAnimatedHero.css handles short viewports (max-height: 640px)');
   assert(heroCss.includes('@media (prefers-reduced-motion: reduce)'), 'AuthAnimatedHero.css honors prefers-reduced-motion');
 
   const layerCount = (heroTsx.match(/authfx-layer--[1-6]/g) || []).length;
   assert(layerCount >= 6, `AuthAnimatedHero.tsx renders 6 layered SVG ribbon bands (found ${layerCount})`);
+  assert(
+    !heroTsx.includes('feGaussianBlur') &&
+      !heroTsx.includes('authfx-aura') &&
+      !heroTsx.includes('authfx-plane-pulse') &&
+      !heroTsx.includes('authfx-depth-'),
+    'AuthAnimatedHero.tsx removed SVG feGaussianBlur filters, aura divs, and pulse/parallax wrappers'
+  );
   assert(heroTsx.includes('export const AuthCardHeader') && heroTsx.includes('<Logo'), 'AuthAnimatedHero.tsx exports AuthCardHeader reusing existing Logo');
 
   assert(
     modalTsx.includes('className="authfx-viewport"') &&
-      modalTsx.includes('ref={gestureHostRef}') &&
-      modalTsx.includes('onPointerMove={handlePointerMove}') &&
-      modalTsx.includes('onPointerDown={handlePointerDown}') &&
-      modalTsx.includes('onPointerUp={resetPointerMotion}') &&
-      modalTsx.includes('onPointerCancel={resetPointerMotion}') &&
-      modalTsx.includes('onPointerLeave={resetPointerMotion}'),
-    'AuthModal.tsx uses exact fullscreen viewport pointer handler skeleton'
+      !modalTsx.includes('onPointerMove') &&
+      !modalTsx.includes('onPointerDown') &&
+      !modalTsx.includes('onPointerUp') &&
+      !modalTsx.includes('onPointerCancel') &&
+      !modalTsx.includes('onPointerLeave'),
+    'AuthModal.tsx removed all background pointer handlers from .authfx-viewport'
   );
   assert(
-    modalTsx.includes('--authfx-far-x') &&
-      modalTsx.includes('--authfx-mid-x') &&
-      modalTsx.includes('--authfx-near-x'),
-    'AuthModal.tsx updates exact far/mid/near parallax CSS variables via ref'
-  );
-  assert(
-    modalTsx.includes('authfx-is-pulsing') &&
-      modalTsx.includes("e.animationName === 'authfx-tap-pulse'"),
-    'AuthModal.tsx clears tap pulse cleanly via onAnimationEnd'
+    !modalTsx.includes('gestureHostRef') &&
+      !modalTsx.includes('ribbonStageRef') &&
+      !modalTsx.includes('setParallaxVars') &&
+      !modalTsx.includes('resetPointerMotion') &&
+      !modalTsx.includes('handlePointerMove') &&
+      !modalTsx.includes('handlePointerDown') &&
+      !modalTsx.includes('handleRibbonAnimationEnd') &&
+      !modalTsx.includes('authfx-is-pulsing'),
+    'AuthModal.tsx removed all gesture refs, parallax helpers, and tap-pulse class toggles'
   );
   assert(
     !modalTsx.includes('stopPropagation') &&
@@ -102,8 +121,6 @@ async function runAuthFullscreenAndEmailTests() {
       !modalTsx.includes('window.addEventListener'),
     'AuthModal.tsx has zero stopPropagation and zero global document/window listeners'
   );
-  const pointerPreventDefaultCount = (modalTsx.match(/onPointer[\s\S]{0,200}preventDefault/g) || []).length;
-  assert(pointerPreventDefaultCount === 0, 'AuthModal.tsx pointer handlers never call preventDefault');
 
   // 4. Existing Auth & No-Phone/reCAPTCHA Safeguards
   assert(
