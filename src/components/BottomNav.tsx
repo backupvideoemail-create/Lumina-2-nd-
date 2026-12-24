@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { Sparkles, Grid, Clapperboard, User, Layers } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { LogoMark } from './Logo';
 
 export const BottomNav: React.FC = () => {
   const { activeTab, setActiveTab, setStudioSubView, user, authRestoring, triggerHighIntentAction } = useApp();
@@ -112,13 +113,17 @@ export const BottomNav: React.FC = () => {
                 )}
 
                 <div className="relative z-10 flex flex-col items-center gap-0.5">
-                  <Icon
-                    className={`w-[18px] h-[18px] sm:w-5 sm:h-5 transition-transform duration-200 ${
-                      isActive
-                        ? 'text-[#f5d77f] scale-110 drop-shadow-[0_0_10px_rgba(245,215,127,0.7)]'
-                        : 'text-stone-400 hover:text-stone-200'
-                    }`}
-                  />
+                  {item.id === 'home' ? (
+                    <LogoMark size={24} active={isActive} className={isActive ? 'scale-105' : ''} />
+                  ) : (
+                    <Icon
+                      className={`w-[18px] h-[18px] sm:w-5 sm:h-5 transition-transform duration-200 ${
+                        isActive
+                          ? 'text-[#f5d77f] scale-110 drop-shadow-[0_0_10px_rgba(245,215,127,0.7)]'
+                          : 'text-stone-400 hover:text-stone-200'
+                      }`}
+                    />
+                  )}
                   {!scrollingDown && (
                     <motion.span
                       initial={{ opacity: 0, height: 0 }}
