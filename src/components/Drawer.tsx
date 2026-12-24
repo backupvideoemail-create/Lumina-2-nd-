@@ -20,7 +20,7 @@ import {
   MessageSquareHeart,
   Layers
 } from 'lucide-react';
-import { Logo } from './Logo';
+import { Logo, LogoMark } from './Logo';
 import { useApp } from '../context/AppContext';
 
 export const Drawer: React.FC = () => {
@@ -188,7 +188,7 @@ export const Drawer: React.FC = () => {
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <Sparkles className={`w-4 h-4 ${activeTab === 'home' ? 'text-[#d4af37]' : 'text-stone-400'}`} />
+                    <LogoMark size={22} active={activeTab === 'home'} />
                     <span>Home</span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-stone-600" />

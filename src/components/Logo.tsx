@@ -118,3 +118,37 @@ export const Logo: React.FC<LogoProps> = ({
     </div>
   );
 };
+
+/**
+ * Compact official logo mark for navigation icons (bottom nav, drawer).
+ * Same unchanged official image and same 1.25x framing as <Logo/>; no animated ring, no text.
+ * `active` only adds a soft gold glow, the artwork itself is never recoloured or filtered.
+ */
+interface LogoMarkProps {
+  size?: number;
+  active?: boolean;
+  className?: string;
+}
+
+export const LogoMark: React.FC<LogoMarkProps> = ({ size = 24, active = false, className = '' }) => (
+  <span
+    aria-hidden="true"
+    className={`relative inline-block shrink-0 overflow-hidden rounded-[24%] bg-black transition-all duration-200 ${
+      active
+        ? 'ring-1 ring-[#f5d77f]/70 shadow-[0_0_10px_rgba(245,215,127,0.55)]'
+        : 'ring-1 ring-white/15 opacity-90'
+    } ${className}`}
+    style={{ width: size, height: size }}
+  >
+    <img
+      src={`/icons/icon-512.png?v=${LOGO_ASSET_VERSION}`}
+      alt=""
+      width={512}
+      height={512}
+      draggable={false}
+      decoding="async"
+      className="absolute block max-w-none object-contain pointer-events-none"
+      style={LOGO_ART_FRAME}
+    />
+  </span>
+);

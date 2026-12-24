@@ -787,7 +787,7 @@ export const HomeView: React.FC = () => {
           className="hit-44 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] border border-[#ff9f00]/50 shadow-[0_0_15px_rgba(255,159,0,0.25)] hover:border-[#ff9f00] transition-all cursor-pointer"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703]" />
-          <span className="text-xs font-black text-[#ffb703]">
+          <span className="text-[13px] sm:text-sm font-black text-[#ffb703]">
             {wallet && wallet.balance > 0 ? `${wallet.balance} Credits` : 'Get Pro'}
           </span>
           <span className="text-[10px] font-bold text-amber-300/80 pl-1 border-l border-white/10 uppercase">
@@ -828,7 +828,7 @@ export const HomeView: React.FC = () => {
               <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-[#ff9f00]/20 to-orange-600/10 border border-amber-500/30 flex items-center justify-center text-[#ffb703] shadow-[0_0_25px_rgba(255,159,0,0.2)]">
                 <Sparkles className="w-8 h-8" />
               </div>
-              <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+              <h2 className="text-[22px] sm:text-3xl font-bold font-brand gold-gradient-text tracking-wide leading-tight drop-shadow-[0_2px_12px_rgba(212,175,55,0.3)]">
                 Create Viral AI Magic
               </h2>
               <p className="text-xs text-stone-300 max-w-[280px] mx-auto leading-relaxed">
@@ -840,7 +840,7 @@ export const HomeView: React.FC = () => {
               <span className="text-[11px] text-amber-300/80 font-medium">✦ Select a template below to start</span>
               <button
                 onClick={() => setPlansModalOpen(true)}
-                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black text-xs font-black hover:brightness-110 transition shadow-[0_0_15px_rgba(255,159,0,0.4)] cursor-pointer"
+                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black text-[13px] sm:text-sm font-black hover:brightness-110 transition shadow-[0_0_15px_rgba(255,159,0,0.4)] cursor-pointer"
               >
                 Get Pro
               </button>
