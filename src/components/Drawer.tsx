@@ -131,7 +131,7 @@ export const Drawer: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <div>
                       <h4 className="text-sm font-semibold text-white">Guest Creator</h4>
-                      <p className="text-xs text-stone-400">Sign up for 100 free credits</p>
+                      <p className="text-xs text-stone-400">Join AI Prime Studio</p>
                     </div>
                     <button
                       onClick={() => {

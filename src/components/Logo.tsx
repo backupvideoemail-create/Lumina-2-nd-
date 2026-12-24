@@ -133,8 +133,14 @@ export const LogoMark: React.FC<LogoMarkProps> = ({ size = 28, active = false, c
     className={`relative inline-block shrink-0 overflow-hidden ${className}`}
     style={{ width: size, height: size }}
   >
-    {/* `lighten` blend lets the artwork's black canvas take the surface colour (no black square);
-        the gold artwork pixels themselves are untouched. No transform/opacity on ancestors. */}
+    {/* Black-canvas key: alpha follows brightness, RGB is passed through unchanged, so the official gold artwork
+        keeps its pixels while the black canvas becomes transparent (no black square on any surface, no
+        dependence on blend backdrops, which break under the nav's backdrop-filter). */}
+    <svg width="0" height="0" className="absolute" aria-hidden="true" focusable="false">
+      <filter id="ai-prime-logo-key" colorInterpolationFilters="sRGB">
+        <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0.9 1.8 0.3 0 0" />
+      </filter>
+    </svg>
     <img
       src={`/icons/icon-512.png?v=${LOGO_ASSET_VERSION}`}
       alt=""
@@ -143,7 +149,7 @@ export const LogoMark: React.FC<LogoMarkProps> = ({ size = 28, active = false, c
       draggable={false}
       decoding="async"
       className="absolute block max-w-none object-contain pointer-events-none transition-opacity duration-200"
-      style={{ ...LOGO_ART_FRAME, mixBlendMode: 'lighten', opacity: active ? 1 : 0.85 }}
+      style={{ ...LOGO_ART_FRAME, filter: 'url(#ai-prime-logo-key)', opacity: active ? 1 : 0.85 }}
     />
   </span>
 );
