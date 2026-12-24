@@ -30,6 +30,14 @@ import {
   NEON_VIOLET_CARD_SURFACE,
   NEON_VIOLET_PANEL_SURFACE
 } from '../utils/neonSurfaceClasses';
+import { AUTH_POLICY } from '../config/authConfig';
+import {
+  auth,
+  googleProvider,
+  EmailAuthProvider,
+  linkWithCredential,
+  linkWithPopup
+} from '../services/firebase/firebaseClient';
 
 export const ProfileView: React.FC = () => {
   const {
@@ -80,6 +88,81 @@ export const ProfileView: React.FC = () => {
   // In-app confirmation dialog (window.confirm is unreliable inside the Android WebView / Play app).
   const [confirmAction, setConfirmAction] = useState<'cancel_subscription' | 'sign_out' | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
+
+  // Account Security same-UID linking state (strictly gated behind AUTH_POLICY.emailPasswordEnabled)
+  const [linkPassword, setLinkPassword] = useState('');
+  const [linkPasswordConfirm, setLinkPasswordConfirm] = useState('');
+  const [linkingBusy, setLinkingBusy] = useState(false);
+  const [linkMessage, setLinkMessage] = useState('');
+  const [linkError, setLinkError] = useState('');
+  const [, setProviderRefreshTick] = useState(0);
+
+  const firebaseUser = AUTH_POLICY.emailPasswordEnabled && user ? auth.currentUser : null;
+  const linkedProviderIds = firebaseUser?.providerData?.map((p) => p.providerId) || [];
+  const hasGoogleLinked = linkedProviderIds.includes('google.com');
+  const hasPasswordLinked = linkedProviderIds.includes('password');
+
+  const handleAddStudioPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!AUTH_POLICY.emailPasswordEnabled || !auth.currentUser?.email) return;
+    setLinkMessage('');
+    setLinkError('');
+    if (linkPassword.length < 8) {
+      setLinkError('AI Prime Studio password must be at least 8 characters.');
+      return;
+    }
+    if (linkPassword !== linkPasswordConfirm) {
+      setLinkError('Passwords do not match.');
+      return;
+    }
+    setLinkingBusy(true);
+    try {
+      const credential = EmailAuthProvider.credential(auth.currentUser.email, linkPassword);
+      const linked = await linkWithCredential(auth.currentUser, credential);
+      await linked.user.getIdToken(true);
+      setLinkPassword('');
+      setLinkPasswordConfirm('');
+      setLinkMessage('Studio password added to your existing account and wallet.');
+      setProviderRefreshTick((t) => t + 1);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/email-already-in-use' || code === 'auth/credential-already-in-use') {
+        setLinkError('This email already has a separate login credential. Please keep signing in with Google; automatic merging is disabled for safety.');
+      } else if (code === 'auth/requires-recent-login') {
+        setLinkError('Please sign out and sign back in with Google, then add your Studio password.');
+      } else if (code === 'auth/weak-password') {
+        setLinkError('Please choose a stronger password (at least 8 characters).');
+      } else {
+        setLinkError('Could not add a Studio password right now. Please try again later.');
+      }
+    } finally {
+      setLinkingBusy(false);
+    }
+  };
+
+  const handleLinkGoogleAccount = async () => {
+    if (!AUTH_POLICY.emailPasswordEnabled || !auth.currentUser) return;
+    setLinkMessage('');
+    setLinkError('');
+    setLinkingBusy(true);
+    try {
+      const linked = await linkWithPopup(auth.currentUser, googleProvider);
+      await linked.user.getIdToken(true);
+      setLinkMessage('Google account linked to your existing account and wallet.');
+      setProviderRefreshTick((t) => t + 1);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
+        setLinkError('That Google account is already linked to another user. Automatic account merging is disabled to protect your wallet.');
+      } else if (code === 'auth/popup-closed-by-user') {
+        setLinkError('Google linking popup was closed before completing.');
+      } else {
+        setLinkError('Could not link Google account right now. Please try again.');
+      }
+    } finally {
+      setLinkingBusy(false);
+    }
+  };
 
   const handleCancelSubscription = async () => {
     setConfirmAction(null);
@@ -526,6 +609,88 @@ export const ProfileView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* 4b. Account Security (Same-UID linking; strictly gated behind AUTH_POLICY.emailPasswordEnabled) */}
+        {AUTH_POLICY.emailPasswordEnabled && user && firebaseUser && (
+          <div className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-3`}>
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#d4af37]" />
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-300">
+                  Account Security
+                </h4>
+              </div>
+              <span className="text-[10px] font-semibold text-stone-400">
+                Single Wallet &amp; UID
+              </span>
+            </div>
+
+            {linkMessage && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-200 text-xs">
+                {linkMessage}
+              </div>
+            )}
+            {linkError && (
+              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+                {linkError}
+              </div>
+            )}
+
+            {hasGoogleLinked && hasPasswordLinked ? (
+              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-2.5 text-xs text-emerald-200">
+                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Both Google Sign-In and AI Prime Studio Password are linked to this same account.</span>
+              </div>
+            ) : hasGoogleLinked && !hasPasswordLinked ? (
+              <form onSubmit={handleAddStudioPassword} className="space-y-2.5">
+                <p className="text-[11px] text-stone-400 px-1 leading-relaxed">
+                  Add a separate AI Prime Studio password for <strong className="text-stone-200">{firebaseUser.email}</strong> (never use your Google password).
+                </p>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={linkPassword}
+                  onChange={(e) => setLinkPassword(e.target.value)}
+                  placeholder="New Studio password (min 8 chars)"
+                  className="w-full px-3 py-2.5 rounded-xl bg-black/50 border border-white/12 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#d4af37]/60"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={linkPasswordConfirm}
+                  onChange={(e) => setLinkPasswordConfirm(e.target.value)}
+                  placeholder="Confirm Studio password"
+                  className="w-full px-3 py-2.5 rounded-xl bg-black/50 border border-white/12 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#d4af37]/60"
+                />
+                <button
+                  type="submit"
+                  disabled={linkingBusy}
+                  className="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-[#d4af37]/30 text-xs font-bold text-[#f5d77f] cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {linkingBusy ? 'Linking...' : 'Add Studio Password'}
+                </button>
+              </form>
+            ) : hasPasswordLinked && !hasGoogleLinked ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-stone-400 px-1 leading-relaxed">
+                  Link your Google account for faster one-tap sign-in on this same account and credit wallet.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleLinkGoogleAccount}
+                  disabled={linkingBusy}
+                  className="w-full py-2.5 px-3 rounded-xl bg-white text-stone-900 text-xs font-bold cursor-pointer hover:bg-stone-100 disabled:opacity-50 transition-colors"
+                >
+                  {linkingBusy ? 'Linking...' : 'Link Google Account'}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
 
         {/* 5. Legal, Privacy & Account Deletion */}
         <div className={`p-4 rounded-3xl ${NEON_VIOLET_CARD_SURFACE} space-y-2`}>

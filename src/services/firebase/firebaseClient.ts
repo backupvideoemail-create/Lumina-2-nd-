@@ -13,6 +13,14 @@ import {
   browserSessionPersistence,
   signOut,
   onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  EmailAuthProvider,
+  linkWithCredential,
+  linkWithPopup,
+  reload,
   type Auth,
   User as FirebaseUser
 } from 'firebase/auth';
@@ -419,6 +427,14 @@ export {
   indexedDBLocalPersistence,
   browserSessionPersistence,
   signOut,
-  onAuthStateChanged
+  onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  EmailAuthProvider,
+  linkWithCredential,
+  linkWithPopup,
+  reload
 };
 

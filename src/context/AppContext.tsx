@@ -1529,6 +1529,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return null;
       }
 
+      const isPasswordProvider = fbUser.providerData?.some((p) => p.providerId === 'password');
+      if (isPasswordProvider && !fbUser.emailVerified) {
+        setAuthRestoring(false);
+        setUser(null);
+        clearStoredSessionToken();
+        return null;
+      }
+
       sessionRecoveryInFlightRef.current = true;
       sessionRecoveryAttemptedForUidRef.current = fbUser.uid;
       let transientFailure = false;
@@ -1857,6 +1865,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch {}
 
         if (isMounted && redirectResult?.user) {
+          const isPasswordProvider = redirectResult.user.providerData?.some((p) => p.providerId === 'password');
+          if (isPasswordProvider && !redirectResult.user.emailVerified) {
+            clearStoredSessionToken();
+            setAuthRestoring(false);
+            return;
+          }
           if (persistStatus.mode === 'none') {
             clearStoredSessionToken();
             setAuthRestoring(false);

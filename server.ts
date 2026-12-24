@@ -154,7 +154,7 @@ import {
   buildCustomerFinancialAuditReport,
   formatFinancialAuditMarkdown
 } from './src/services/audit/financialAuditService.ts';
-import { PHONE_AUTH_ENABLED, AUTH_POLICY } from './src/config/authConfig.ts';
+import { PHONE_AUTH_ENABLED, EMAIL_PASSWORD_AUTH_ENABLED, AUTH_POLICY } from './src/config/authConfig.ts';
 import {
   validateTemplateReadiness,
   validateFaceSwapSceneReadiness,
@@ -1880,6 +1880,81 @@ app.post('/api/auth/firebase-session', rateLimit(60000, 20), async (req, res) =>
         error: 'Phone OTP authentication is disabled. Please sign in with Google.',
         code: 'PHONE_AUTH_DISABLED',
         authPolicy: AUTH_POLICY,
+        correlationId
+      });
+    }
+
+    const emailPasswordEnabledServer =
+      typeof process !== 'undefined' && process.env?.EMAIL_PASSWORD_AUTH_ENABLED === 'true'
+        ? true
+        : typeof process !== 'undefined' && process.env?.EMAIL_PASSWORD_AUTH_ENABLED === 'false'
+        ? false
+        : EMAIL_PASSWORD_AUTH_ENABLED;
+
+    const verifiedProvider = String(verified.signInProvider || '').trim();
+    if (verifiedProvider === 'password') {
+      if (!emailPasswordEnabledServer) {
+        emitCloudMonitoringEvent(
+          'AUTH_LOGIN_FAILURE',
+          'WARNING',
+          'Rejected Email/Password login because EMAIL_PASSWORD_AUTH_ENABLED=false',
+          {
+            source: 'auth_session',
+            errorStage: 'email_password_policy_guard',
+            errorCode: 'EMAIL_PASSWORD_AUTH_DISABLED',
+            httpStatus: 403,
+            endpoint: '/api/auth/firebase-session',
+            correlationId
+          }
+        );
+        return res.status(403).json({
+          error: 'Email/Password sign-in is currently disabled. Please continue with Google.',
+          code: 'EMAIL_PASSWORD_AUTH_DISABLED',
+          authPolicy: {
+            googleOnly: !PHONE_AUTH_ENABLED && !emailPasswordEnabledServer,
+            phoneAuthEnabled: PHONE_AUTH_ENABLED,
+            emailPasswordEnabled: emailPasswordEnabledServer
+          },
+          correlationId
+        });
+      }
+      if (verified.emailVerified !== true) {
+        emitCloudMonitoringEvent(
+          'AUTH_LOGIN_FAILURE',
+          'WARNING',
+          'Rejected unverified Email/Password login before session issuance',
+          {
+            source: 'auth_session',
+            errorStage: 'email_verification_guard',
+            errorCode: 'EMAIL_NOT_VERIFIED',
+            httpStatus: 403,
+            endpoint: '/api/auth/firebase-session',
+            correlationId
+          }
+        );
+        return res.status(403).json({
+          error: 'Please verify your email address from the link in your inbox before signing in.',
+          code: 'EMAIL_NOT_VERIFIED',
+          correlationId
+        });
+      }
+    } else if (verifiedProvider && verifiedProvider !== 'google.com' && !PHONE_AUTH_ENABLED) {
+      emitCloudMonitoringEvent(
+        'AUTH_LOGIN_FAILURE',
+        'WARNING',
+        `Rejected unsupported sign-in provider: ${verifiedProvider}`,
+        {
+          source: 'auth_session',
+          errorStage: 'provider_allowlist_guard',
+          errorCode: 'AUTH_PROVIDER_NOT_ALLOWED',
+          httpStatus: 403,
+          endpoint: '/api/auth/firebase-session',
+          correlationId
+        }
+      );
+      return res.status(403).json({
+        error: 'This sign-in method is not enabled. Please continue with Google.',
+        code: 'AUTH_PROVIDER_NOT_ALLOWED',
         correlationId
       });
     }

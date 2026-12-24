@@ -1,0 +1,293 @@
+/* ==========================================================================
+   AI PRIME STUDIO — FULLSCREEN CINEMATIC BLACK/GOLD AUTH EXPERIENCE
+   Lightweight GPU-friendly obsidian (#07080C) background with 6 preserved
+   diagonal SVG ribbons, ONLY two slow transform-only idle animations
+   (one on mobile <= 600px), zero touch/pointer reactivity, zero heavy blur
+   auras or tap pulses, and a lighter frosted dark glass login card.
+   ========================================================================== */
+
+.authfx-viewport {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+
+  overflow-x: hidden;
+  overflow-y: auto;
+  touch-action: pan-y;
+
+  isolation: isolate;
+  background: #07080c;
+
+  display: flex;
+  justify-content: center;
+  align-items: center;
+
+  padding: clamp(12px, 3vw, 28px);
+}
+
+/* Full-viewport non-interactive static radial gradient + ribbon stage */
+.authfx-ribbon-stage {
+  --authfx-mode-shift-x: 0%;
+  --authfx-mode-shift-y: 0px;
+
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+
+  background-color: #07080c;
+  background-image:
+    radial-gradient(ellipse 62% 50% at 78% 18%, rgba(56, 189, 248, 0.09), transparent 68%),
+    radial-gradient(ellipse 58% 52% at 16% 84%, rgba(79, 70, 229, 0.11), transparent 70%),
+    radial-gradient(ellipse 42% 34% at 62% 36%, rgba(236, 72, 153, 0.05), transparent 72%);
+}
+
+/* Subtle mode shift triggered strictly by explicit auth UI actions */
+.authfx-ribbon-stage[data-mode='return'] {
+  --authfx-mode-shift-x: 1.5%;
+  --authfx-mode-shift-y: -6px;
+}
+
+.authfx-ribbon-stage[data-mode='signin'] {
+  --authfx-mode-shift-x: 1.2%;
+  --authfx-mode-shift-y: -4px;
+}
+
+.authfx-ribbon-stage[data-mode='signup'] {
+  --authfx-mode-shift-x: -1.6%;
+  --authfx-mode-shift-y: 6px;
+}
+
+.authfx-ribbon-field {
+  position: absolute;
+  inset: -6% -5%;
+  width: 110%;
+  height: 112%;
+  pointer-events: none;
+  transform: translate3d(var(--authfx-mode-shift-x), var(--authfx-mode-shift-y), 0);
+  transition: transform 0.45s ease-out;
+}
+
+/* Full-viewport SVG */
+.authfx-ribbons-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Only two slow transform-only automatic ribbon movements; layers 3-6 stay static */
+.authfx-plane-flow {
+  transform-box: view-box;
+  transform-origin: center;
+}
+
+.authfx-layer--1 .authfx-plane-flow {
+  animation: authfx-idle-flow-a 28s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.authfx-layer--2 .authfx-plane-flow {
+  animation: authfx-idle-flow-b 32s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.authfx-layer--3 .authfx-plane-flow,
+.authfx-layer--4 .authfx-plane-flow,
+.authfx-layer--5 .authfx-plane-flow,
+.authfx-layer--6 .authfx-plane-flow {
+  animation: none;
+}
+
+@keyframes authfx-idle-flow-a {
+  from {
+    transform: translate3d(-10px, 7px, 0);
+  }
+  to {
+    transform: translate3d(10px, -7px, 0);
+  }
+}
+
+@keyframes authfx-idle-flow-b {
+  from {
+    transform: translate3d(9px, -6px, 0);
+  }
+  to {
+    transform: translate3d(-9px, 6px, 0);
+  }
+}
+
+/* Subtle obsidian edge vignette keeping #07080C dominant around the viewport */
+.authfx-ribbon-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 74% 68% at 50% 50%, rgba(7, 8, 12, 0.08) 0%, rgba(7, 8, 12, 0.56) 100%),
+    linear-gradient(180deg, rgba(7, 8, 12, 0.42) 0%, transparent 24%, transparent 76%, rgba(7, 8, 12, 0.6) 100%);
+}
+
+/* Centered frosted glass login overlay */
+.authfx-login-overlay {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.authfx-login-card {
+  position: relative;
+  width: min(100%, 480px);
+  max-height: 92dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+
+  background: rgba(13, 12, 20, 0.78);
+  border: 1px solid rgba(245, 215, 127, 0.22);
+  border-radius: 30px;
+
+  backdrop-filter: blur(8px) saturate(120%);
+  -webkit-backdrop-filter: blur(8px) saturate(120%);
+
+  box-shadow:
+    0 22px 80px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Card branding header (lets full-viewport ribbons show cleanly around) */
+.authfx-card-header {
+  position: relative;
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid rgba(245, 215, 127, 0.16);
+}
+
+.authfx-card-header__brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-right: 40px;
+}
+
+.authfx-card-header__brand-name {
+  color: #f8f6f0;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+}
+
+.authfx-card-header__brand-dot {
+  color: #f5d77f;
+  margin-left: 7px;
+}
+
+.authfx-card-header__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 16px;
+  color: #e4dcff;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+}
+
+.authfx-card-header__eyebrow svg {
+  color: #f5d77f;
+}
+
+.authfx-card-header__title {
+  margin-top: 6px;
+  color: #ffffff;
+  font-size: clamp(24px, 5.8vw, 30px);
+  line-height: 1.08;
+  font-weight: 900;
+  letter-spacing: -0.035em;
+}
+
+.authfx-card-header__subtitle {
+  margin-top: 6px;
+  color: rgba(235, 233, 245, 0.84);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.48;
+}
+
+/* Secondary "Continue with Email" button */
+.authfx-email-secondary {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(245, 215, 127, 0.28);
+  color: #f5efe0;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
+  cursor: pointer;
+}
+
+.authfx-email-secondary:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(245, 215, 127, 0.48);
+}
+
+.authfx-email-secondary:active {
+  transform: scale(0.985);
+}
+
+.authfx-email-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Mobile GPU relief: keep only one gentle slow ribbon animation on narrow viewports */
+@media (max-width: 600px) {
+  .authfx-layer--1 .authfx-plane-flow {
+    animation-duration: 36s;
+  }
+
+  .authfx-layer--2 .authfx-plane-flow {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+@media (max-height: 640px) {
+  .authfx-viewport {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .authfx-login-card {
+    width: 100%;
+    max-height: 92dvh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authfx-ribbon-stage,
+  .authfx-ribbon-stage * {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+  }
+}
