@@ -1,0 +1,397 @@
+/* ==========================================================================
+   AI PRIME STUDIO — CINEMATIC BLACK INTERACTIVE AUTH HERO
+   Obsidian near-black (#07080C) base with 6 broad diagonal flowing ribbons,
+   modal-scoped pointer parallax, touch direction shift, and restrained tap
+   wave pulse. Pure GPU transform/opacity SVG + CSS. Zero JS animation loops.
+   ========================================================================== */
+
+.authfx-hero {
+  --authfx-mode-shift-x: 0%;
+  --authfx-mode-shift-y: 0px;
+  --authfx-mode-tilt: 0deg;
+
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+
+  /* Prominent 230-270px responsive cinematic height on mobile */
+  height: clamp(232px, 34dvh, 270px);
+  min-height: 230px;
+
+  margin: -24px -24px 20px;
+  padding: 20px 22px 22px;
+
+  overflow: hidden;
+  border-radius: 31px 31px 18px 18px;
+
+  /* Dominant near-black app background (#07080C) — ribbons supply all color */
+  background-color: #07080c;
+  background-image:
+    radial-gradient(ellipse 70% 55% at 80% 14%, rgba(56, 189, 248, 0.1), transparent 65%),
+    radial-gradient(ellipse 65% 60% at 15% 88%, rgba(79, 70, 229, 0.12), transparent 68%);
+  border-bottom: 1px solid rgba(245, 215, 127, 0.18);
+}
+
+/* Mode phase shifts (reusable for future Sign In / Sign Up switching) */
+.authfx-hero[data-mode='return'] {
+  --authfx-mode-shift-x: 3.5%;
+  --authfx-mode-shift-y: -8px;
+  --authfx-mode-tilt: 2.2deg;
+}
+
+.authfx-hero[data-mode='signin'] {
+  --authfx-mode-shift-x: 2.5%;
+  --authfx-mode-shift-y: -5px;
+  --authfx-mode-tilt: 1.5deg;
+}
+
+.authfx-hero[data-mode='signup'] {
+  --authfx-mode-shift-x: -3%;
+  --authfx-mode-shift-y: 6px;
+  --authfx-mode-tilt: -2deg;
+}
+
+/* Full-bleed ribbon backdrop */
+.authfx-hero__stage {
+  position: absolute;
+  inset: -12% -10%;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  transition: transform 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translate3d(var(--authfx-mode-shift-x), var(--authfx-mode-shift-y), 0)
+    rotate(var(--authfx-mode-tilt));
+  will-change: transform;
+}
+
+/* Soft ambient atmospheric accents on black (kept restrained so black dominates) */
+.authfx-aura {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: blur(42px);
+  opacity: 0.24;
+  transform: translate3d(
+    calc(var(--authfx-px, 0) * var(--dx, 14px)),
+    calc(var(--authfx-py, 0) * var(--dy, 10px)),
+    0
+  );
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.authfx-aura--cyan {
+  width: 210px;
+  height: 150px;
+  top: 4%;
+  right: 2%;
+  --dx: 22px;
+  --dy: -16px;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.72), transparent 72%);
+}
+
+.authfx-aura--violet {
+  width: 230px;
+  height: 165px;
+  bottom: 0%;
+  left: -4%;
+  --dx: -18px;
+  --dy: 14px;
+  background: radial-gradient(circle, rgba(124, 58, 237, 0.72), transparent 72%);
+}
+
+.authfx-aura--pink {
+  width: 150px;
+  height: 110px;
+  top: 30%;
+  right: 20%;
+  --dx: 16px;
+  --dy: 14px;
+  opacity: 0.16;
+  background: radial-gradient(circle, rgba(236, 72, 153, 0.78), transparent 72%);
+}
+
+/* Full-canvas SVG container */
+.authfx-ribbons-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Three decoupled GPU transform planes per ribbon layer:
+   1) Parallax (pointer / touch coordinates via CSS custom properties)
+   2) Pulse (restrained tap/click vertical & diagonal wave ripple)
+   3) Flow (continuous organic diagonal & vertical silk ribbon drift) */
+
+.authfx-plane-parallax {
+  transform-box: view-box;
+  transform-origin: center;
+  transform: translate3d(
+      calc(var(--authfx-px, 0) * var(--dx, 14px)),
+      calc(var(--authfx-py, 0) * var(--dy, 10px)),
+      0
+    )
+    rotate(calc(var(--authfx-px, 0) * var(--rot, 1.4deg)));
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.authfx-plane-pulse {
+  transform-box: view-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+.authfx-plane-flow {
+  transform-box: view-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+/* Per-layer parallax direction & depth intensity */
+.authfx-layer--1 { --dx: -10px; --dy: 8px;  --rot: -0.9deg; --pulse-y: -14px; --pulse-x: 6px;  --pulse-delay: 0ms; }
+.authfx-layer--2 { --dx: 16px;  --dy: -11px; --rot: 1.5deg; --pulse-y: 18px;  --pulse-x: -8px; --pulse-delay: 35ms; }
+.authfx-layer--3 { --dx: -20px; --dy: -14px; --rot: -1.6deg; --pulse-y: -22px; --pulse-x: 10px; --pulse-delay: 65ms; }
+.authfx-layer--4 { --dx: 24px;  --dy: 14px; --rot: 1.9deg;  --pulse-y: 20px;  --pulse-x: -11px; --pulse-delay: 95ms; }
+.authfx-layer--5 { --dx: -15px; --dy: 16px; --rot: -1.2deg; --pulse-y: -16px; --pulse-x: -6px; --pulse-delay: 120ms; }
+.authfx-layer--6 { --dx: 28px;  --dy: -18px; --rot: 2.2deg; --pulse-y: 24px;  --pulse-x: 12px; --pulse-delay: 145ms; }
+
+/* Continuous organic diagonal + vertical ribbon flowing keyframes */
+.authfx-layer--1 .authfx-plane-flow {
+  animation: authfx-flow-diag-a 16s ease-in-out infinite alternate;
+}
+
+.authfx-layer--2 .authfx-plane-flow {
+  animation: authfx-flow-diag-b 13.5s ease-in-out infinite alternate;
+}
+
+.authfx-layer--3 .authfx-plane-flow {
+  animation: authfx-flow-lift-c 11.5s ease-in-out infinite alternate;
+}
+
+.authfx-layer--4 .authfx-plane-flow {
+  animation: authfx-flow-silk-d 15s ease-in-out infinite alternate;
+}
+
+.authfx-layer--5 .authfx-plane-flow {
+  animation: authfx-flow-sweep-e 12.5s ease-in-out infinite alternate;
+}
+
+.authfx-layer--6 .authfx-plane-flow {
+  animation: authfx-flow-crest-f 10.5s ease-in-out infinite alternate;
+}
+
+@keyframes authfx-flow-diag-a {
+  0%   { transform: translate3d(-24px, 16px, 0) scale(1.02) rotate(-1.5deg); opacity: 0.72; }
+  50%  { transform: translate3d(12px, -14px, 0) scale(1.06) rotate(1.2deg); opacity: 0.88; }
+  100% { transform: translate3d(30px, -26px, 0) scale(1.03) rotate(2.6deg); opacity: 0.76; }
+}
+
+@keyframes authfx-flow-diag-b {
+  0%   { transform: translate3d(26px, -18px, 0) scale(1.04) rotate(2deg); opacity: 0.8; }
+  50%  { transform: translate3d(-14px, 12px, 0) scale(1.09) rotate(-1.2deg); opacity: 0.96; }
+  100% { transform: translate3d(-32px, 24px, 0) scale(1.02) rotate(-2.8deg); opacity: 0.78; }
+}
+
+@keyframes authfx-flow-lift-c {
+  0%   { transform: translate3d(-18px, 26px, 0) scale(1.01, 0.96) rotate(-2deg); opacity: 0.7; }
+  50%  { transform: translate3d(16px, -8px, 0) scale(1.07, 1.05) rotate(1deg); opacity: 0.92; }
+  100% { transform: translate3d(28px, -28px, 0) scale(1.04, 1.02) rotate(2.8deg); opacity: 0.74; }
+}
+
+@keyframes authfx-flow-silk-d {
+  0%   { transform: translate3d(20px, 18px, 0) scale(1.03) rotate(1.8deg); opacity: 0.68; }
+  50%  { transform: translate3d(-22px, -12px, 0) scale(1.08, 1.04) rotate(-1.6deg); opacity: 0.9; }
+  100% { transform: translate3d(-8px, -26px, 0) scale(1.01) rotate(-3deg); opacity: 0.7; }
+}
+
+@keyframes authfx-flow-sweep-e {
+  0%   { transform: translate3d(-30px, -10px, 0) scale(1.04) rotate(-2.4deg); opacity: 0.62; }
+  50%  { transform: translate3d(18px, 14px, 0) scale(1.08) rotate(1.5deg); opacity: 0.85; }
+  100% { transform: translate3d(34px, -14px, 0) scale(1.02) rotate(2.2deg); opacity: 0.66; }
+}
+
+@keyframes authfx-flow-crest-f {
+  0%   { transform: translate3d(14px, -22px, 0) scale(1.02) rotate(1.6deg); opacity: 0.58; }
+  50%  { transform: translate3d(-18px, 16px, 0) scale(1.06) rotate(-1.4deg); opacity: 0.86; }
+  100% { transform: translate3d(22px, 22px, 0) scale(1.03) rotate(2deg); opacity: 0.64; }
+}
+
+/* Restrained tap / click wave response (self-clearing via animationend) */
+.authfx-hero.is-pulsing .authfx-plane-pulse {
+  animation: authfx-tap-ripple 920ms cubic-bezier(0.22, 1, 0.36, 1) var(--pulse-delay, 0ms) 1 both;
+}
+
+@keyframes authfx-tap-ripple {
+  0%   { transform: translate3d(0, 0, 0) scale(1); filter: brightness(1); }
+  28%  {
+    transform: translate3d(var(--pulse-x, 6px), var(--pulse-y, -16px), 0) scale(1.035);
+    filter: brightness(1.16);
+  }
+  65%  {
+    transform: translate3d(
+      calc(var(--pulse-x, 6px) * -0.35),
+      calc(var(--pulse-y, -16px) * -0.3),
+      0
+    ) scale(0.992);
+    filter: brightness(1.04);
+  }
+  100% { transform: translate3d(0, 0, 0) scale(1); filter: brightness(1); }
+}
+
+/* Legibility scrim: keeps dominant near-black (#07080C) at top-left behind logo
+   and blends seamlessly into the #0f0e15 dark glass modal body below */
+.authfx-hero__scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 75% 70% at 14% 20%, rgba(7, 8, 12, 0.72) 0%, rgba(7, 8, 12, 0.22) 55%, transparent 80%),
+    radial-gradient(ellipse 80% 55% at 18% 92%, rgba(7, 8, 12, 0.84) 0%, rgba(7, 8, 12, 0.3) 56%, transparent 84%),
+    linear-gradient(180deg, rgba(7, 8, 12, 0.38) 0%, transparent 32%, transparent 66%, rgba(15, 14, 21, 0.94) 100%);
+}
+
+/* Subtle champagne-gold bottom seam */
+.authfx-hero__bottom-glow {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  bottom: 0;
+  z-index: 2;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(245, 215, 127, 0.58),
+    rgba(255, 255, 255, 0.28),
+    transparent
+  );
+}
+
+/* Brand header row */
+.authfx-hero__brand {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-right: 40px;
+}
+
+.authfx-hero__brand-name {
+  color: #f8f6f0;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  text-shadow: 0 2px 12px rgba(7, 8, 12, 0.85);
+}
+
+.authfx-hero__brand-dot {
+  color: #f5d77f;
+  margin-left: 7px;
+}
+
+/* Copy block */
+.authfx-hero__copy {
+  position: relative;
+  z-index: 3;
+  max-width: 340px;
+}
+
+.authfx-hero__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #e4dcff;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-shadow: 0 1px 10px rgba(7, 8, 12, 0.9);
+}
+
+.authfx-hero__eyebrow svg {
+  color: #f5d77f;
+}
+
+.authfx-hero__title {
+  margin-top: 7px;
+  color: #ffffff;
+  font-size: clamp(25px, 6.2vw, 31px);
+  line-height: 1.08;
+  font-weight: 900;
+  letter-spacing: -0.035em;
+  text-shadow: 0 4px 22px rgba(7, 8, 12, 0.85);
+}
+
+.authfx-hero__subtitle {
+  max-width: 318px;
+  margin-top: 8px;
+  color: rgba(242, 240, 250, 0.9);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.48;
+  text-shadow: 0 2px 14px rgba(7, 8, 12, 0.92);
+}
+
+/* Desktop / tablet proportions */
+@media (min-width: 640px) {
+  .authfx-hero {
+    height: clamp(258px, 34dvh, 286px);
+    min-height: 256px;
+    margin: -28px -28px 22px;
+    padding: 24px 28px 26px;
+  }
+
+  .authfx-hero__title {
+    font-size: 31px;
+  }
+}
+
+/* Compact 360px phones */
+@media (max-width: 380px) {
+  .authfx-hero {
+    height: clamp(230px, 32dvh, 252px);
+    min-height: 230px;
+    padding: 18px 20px 20px;
+  }
+
+  .authfx-hero__title {
+    font-size: 25px;
+  }
+
+  .authfx-hero__subtitle {
+    font-size: 11px;
+  }
+}
+
+/* Very short landscape / small-height phones keep Google CTA accessible */
+@media (max-height: 640px) {
+  .authfx-hero {
+    height: 196px;
+    min-height: 188px;
+    padding: 16px 20px 16px;
+  }
+}
+
+/* Accessibility: strictly honor reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .authfx-hero__stage,
+  .authfx-aura,
+  .authfx-plane-parallax,
+  .authfx-plane-pulse,
+  .authfx-plane-flow,
+  .authfx-hero.is-pulsing .authfx-plane-pulse {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+    filter: none !important;
+  }
+}

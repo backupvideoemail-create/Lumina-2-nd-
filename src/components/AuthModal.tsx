@@ -1,14 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
-  Sparkles,
   CheckCircle2,
   AlertTriangle,
   Copy,
   Check
 } from 'lucide-react';
-import { Logo } from './Logo';
+import { AuthAnimatedHero } from './AuthAnimatedHero';
 import { useApp } from '../context/AppContext';
 import { AUTH_POLICY, PHONE_AUTH_ENABLED } from '../config/authConfig';
 import {
@@ -63,6 +62,42 @@ export const AuthModal: React.FC = () => {
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
 
+  // Modal-scoped interactive ribbon gesture refs (zero React re-renders per pointer frame)
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
+  const heroSurfaceRef = useRef<HTMLElement | null>(null);
+
+  const handleModalPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const card = modalCardRef.current;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
+    card.style.setProperty('--authfx-px', nx.toFixed(3));
+    card.style.setProperty('--authfx-py', ny.toFixed(3));
+  };
+
+  const handleModalPointerLeave = () => {
+    const card = modalCardRef.current;
+    if (!card) return;
+    card.style.setProperty('--authfx-px', '0');
+    card.style.setProperty('--authfx-py', '0');
+  };
+
+  const handleModalPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    handleModalPointerMove(e);
+    const hero = heroSurfaceRef.current;
+    if (!hero) return;
+    // Restart restrained tap/click wave ripple cleanly without blocking child clicks/scrolls
+    hero.classList.remove('is-pulsing');
+    void hero.offsetWidth;
+    hero.classList.add('is-pulsing');
+  };
+
+  const handleHeroPulseEnd = () => {
+    heroSurfaceRef.current?.classList.remove('is-pulsing');
+  };
+
   useEffect(() => {
     if (!authModalOpen) {
       setStep('ready');
@@ -74,6 +109,8 @@ export const AuthModal: React.FC = () => {
       setLoading(false);
       setRedirecting(false);
       setShowRedirectFallbackButton(false);
+      handleModalPointerLeave();
+      heroSurfaceRef.current?.classList.remove('is-pulsing');
     }
   }, [authModalOpen]);
 
@@ -317,36 +354,42 @@ export const AuthModal: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-xl" data-phone-auth-enabled={String(PHONE_AUTH_ENABLED)}>
       <motion.div
+        ref={modalCardRef}
+        onPointerMove={handleModalPointerMove}
+        onPointerLeave={handleModalPointerLeave}
+        onPointerDown={handleModalPointerDown}
+        onPointerCancel={handleModalPointerLeave}
         initial={{ opacity: 0, scale: 0.94, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.94, y: 15 }}
         transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-        className="relative w-full max-w-md bg-[#0f0e15] border border-white/12 rounded-[32px] p-6 sm:p-7 shadow-[0_20px_60px_rgba(0,0,0,0.95)] overflow-hidden"
+        className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto overflow-x-hidden bg-[#0f0e15] border border-white/12 rounded-[32px] p-6 sm:p-7 shadow-[0_20px_60px_rgba(0,0,0,0.95)]"
       >
-        {/* Glow Accents */}
-        <div className="absolute -top-24 -right-24 w-52 h-52 bg-[#ff9f00]/15 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -left-24 w-52 h-52 bg-purple-600/15 rounded-full blur-3xl pointer-events-none" />
+        {/* Subtle bottom glass ambient glow (clipped so it never extends scrollHeight) */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 rounded-[32px] overflow-hidden pointer-events-none"
+        >
+          <div className="absolute -bottom-24 -left-24 w-52 h-52 bg-purple-600/12 rounded-full blur-3xl" />
+        </div>
 
-        {/* Close Button */}
+        {/* Close Button (kept elevated above the animated hero) */}
         <button
           onClick={() => setAuthModalOpen(false)}
-          className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/5 hover:bg-white/15 flex items-center justify-center text-stone-400 hover:text-white transition-colors cursor-pointer"
+          className="absolute top-4 right-4 z-30 w-8 h-8 rounded-full bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 flex items-center justify-center text-stone-200 hover:text-white transition-colors cursor-pointer"
           aria-label="Close Sign-In modal"
         >
           <X className="w-4 h-4" />
         </button>
 
-        {/* Header */}
-        <div className="text-center flex flex-col items-center mb-5 relative z-10">
-          <Logo size="lg" showText={false} />
-          <h3 className="text-2xl font-black font-display text-white tracking-tight leading-tight mt-2">
-            AI Prime Studio
-          </h3>
-          <p className="text-xs text-amber-200 mt-1 flex items-center gap-1 font-semibold text-center max-w-xs">
-            <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703] shrink-0" />
-            <span>{actionHint}</span>
-          </p>
-        </div>
+        {/* Premium black cinematic interactive ribbon hero */}
+        <AuthAnimatedHero
+          title={pendingAction ? 'Welcome Back' : 'Create Something New'}
+          subtitle={actionHint}
+          mode={pendingAction ? 'return' : 'discover'}
+          heroRef={heroSurfaceRef}
+          onPulseEnd={handleHeroPulseEnd}
+        />
 
         {/* Unauthorized Domain Diagnostic Guide */}
         {unauthorizedDomain && (
