@@ -112,9 +112,9 @@ export const BottomNav: React.FC = () => {
                   />
                 )}
 
-                <div className="relative z-10 flex flex-col items-center gap-0.5">
+                <div className="relative flex flex-col items-center gap-0.5">
                   {item.id === 'home' ? (
-                    <LogoMark size={24} active={isActive} className={isActive ? 'scale-105' : ''} />
+                    <LogoMark size={28} active={isActive} className="-my-1" />
                   ) : (
                     <Icon
                       className={`w-[18px] h-[18px] sm:w-5 sm:h-5 transition-transform duration-200 ${
@@ -129,7 +129,7 @@ export const BottomNav: React.FC = () => {
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
-                      className={`text-[9.5px] tracking-wide font-medium transition-colors ${
+                      className={`text-[11px] tracking-wide font-medium transition-colors ${
                         isActive ? 'text-[#f5d77f] font-semibold' : 'text-stone-400'
                       }`}
                     >

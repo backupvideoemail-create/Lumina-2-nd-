@@ -6,7 +6,7 @@
 @theme {
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-brand: 'Cinzel', 'Plus Jakarta Sans', Georgia, 'Times New Roman', serif;
+  --font-brand: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
 @layer base {
@@ -63,9 +63,9 @@
     letter-spacing: -0.02em;
   }
 
-  /* Cinzel is a capitals-style serif and needs positive tracking. */
+  /* Brand + hero headlines: clean bold sans (Plus Jakarta Sans), uppercase-friendly tracking. */
   .font-brand {
-    letter-spacing: 0.03em;
+    letter-spacing: 0.01em;
   }
 
   p, li {
@@ -88,7 +88,7 @@
 
 /* Metallic gold text and border utility */
 .gold-gradient-text {
-  background: linear-gradient(135deg, #fff2cc 0%, #dfb743 45%, #b3821a 100%);
+  background: linear-gradient(180deg, #fff3c4 0%, #f7d56a 32%, #d9a82a 62%, #f3cf62 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
