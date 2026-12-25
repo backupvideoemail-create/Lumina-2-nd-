@@ -43,3 +43,15 @@ The Owner personally checked the generation workflows and adapters and confirms 
 1. Public `/api/faceswap/scenes` (checked 20 Dec 2026) lists no scene titled or tagged New Year, no Object Swap scene, and only two scenes whose operation is MOTION_TRANSFER. `/api/templates` returned only photo templates. The live site may not yet show the Owner's New Year upload, or those items may be unpublished / on a newer deployment. Owner / Primary Builder should confirm the New Year 2027 templates are `published` and customer-visible; page copy deliberately avoids names and counts.
 2. No Object Swap scene is visible publicly; the Object Swap page describes the workflow in general terms only. Primary Builder should confirm the exact customer path and wording.
 3. Private provider flags remain unreadable from outside; no provider is named on public pages.
+
+
+## Update 2026-12-25: FACE-SAFE v1.0 status for public claims
+Base `main` @ `27d2ca2`. Public pages may state as AVAILABLE NOW (Primary Builder verified: 73/0 script checks, 773/0 npm tests, 25/0 Firestore rules tests, Owner manual test): Consent-Lock, Content-Guard (text checks, not full deepfake detection), in-app Reporting with admin review, Privacy-Lock, Payment-Trace, visible "AI Generated" label.
+
+| Capability | Public wording allowed |
+|---|---|
+| LIVE-MATCH (live selfie, liveness, 1:1 face comparison) | "Coming Soon / under evaluation" only. Not active, not tested, nothing biometric collected. |
+| Rs 1 Double Bonanza | "Launch offer, activation pending; not currently purchasable". |
+| Cinematic Avatar Reels | Still Coming Soon (unchanged). |
+| Invisible watermark, "undetectable", "guaranteed identity preservation", "approved by Google/Cashfree" | NOT allowed. |
+Safety references on all feature pages link to `/faq.html#safety-privacy`; long safety text stays on the central FAQ, Terms and Privacy pages.

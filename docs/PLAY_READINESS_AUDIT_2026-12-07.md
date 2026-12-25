@@ -88,3 +88,46 @@ Data encrypted in transit: yes (HTTPS). Deletion mechanism: in-app + web URL.
 | Focused tests (counts) | |
 | Release Verification Manifest (link) | |
 | Cloud AI PR / commit | |
+
+
+---
+
+## 9. UPDATE 2026-12-25 — FACE-SAFE v1.0 alignment (Cloud AI, base `main` @ `27d2ca265892742ab99f1b31a850d173de36c2d3`)
+
+Status words as above. Nothing here claims Google has approved the app or that publication is guaranteed. Evidence below is the Primary Builder's reported results (verify script 73/0, npm tests 773/0, Firestore Rules tests 25/0, Owner manual test) plus Cloud AI source reading; Cloud AI did not re-run the Primary's test suites unless stated in the PR report.
+
+### 9.1 Google Play policy references (re-read 2026-12-25; fetch tool returned stored copies dated 18-25 Dec 2026)
+| Policy | Requirement (paraphrased) | Where AI Prime Studio stands |
+|---|---|---|
+| AI-Generated Content (answer 13985936) | Apps generating images/video from user prompts must block restricted content (e.g. child exploitation, deceptive behaviour) and let users report/flag offensive AI content without leaving the app; use reports to improve moderation. | In-app Report button on result viewer -> `POST /api/reports` (auth, real generation ID, ownership) -> admin review OPEN > IN_REVIEW > ACTIONED/DISMISSED. Content-Guard blocks clearly prohibited text before provider dispatch. IMPLEMENTED (source + Primary tests). Device test on Android: NOT TESTED by Cloud AI. |
+| AI Content Safeguards (answer 16353813) | Safeguards such as filters/classifiers on inputs and outputs; industry-standard testing. | Deterministic server-side text checks + provider moderation. NOT complete image/video deepfake detection; stated plainly in FAQ/Terms. Owner should keep store copy within this scope. |
+| User Data (answer 10144311) | Public privacy policy (not PDF, not editable) covering collection, sharing, retention/deletion, contact; Data safety form must match; third-party/AI integrations remain developer responsibility; no selling of personal data. | Privacy Policy lists Firebase/Google Cloud, Cloudflare R2, Gemini, WaveSpeed, Cashfree, Google Play Billing, legacy Razorpay; retention and deletion described; LIVE-MATCH stated as not collecting biometrics. Data safety form: OWNER ACTION. |
+| Account Deletion (answer 13327111) | In-app deletion path + web deletion URL; delete associated data; disclose retained data (fraud/legal) in the privacy policy. | In-app Profile delete + `/delete-account`; `public/legal/account-deletion.html`; retention of minimal pseudonymized payment/report/consent-audit records is disclosed. Data safety deletion URL: OWNER ACTION. |
+| Payments (answer 10281818) | Digital items such as virtual currency, and app subscriptions/unlocked features, must use Google Play Billing in the Play app (alternative billing options exist in India under conditions on that page). | Android uses Google Play Billing; web checkout uses Cashfree when enabled. Product IDs, RTDN and closed-test purchase proof: OWNER ACTION. The page itself does not cover subscription disclosure rules; check the full Payments policy before submission. |
+| App Review preparation (answer 9859455) | Privacy policy link in listing and app, ads declaration, sign-in instructions for reviewers, target audience, permissions, content rating. | OWNER ACTION in Play Console. Provide reviewer test login instructions without sharing secrets in the repo. |
+
+### 9.2 Items from section 3/4 that are now closed or changed
+* Section 4 gap "no resolved/actioned status on reports": CLOSED in source: statuses OPEN, IN_REVIEW, ACTIONED, DISMISSED with review history; admin-only routes; `firestore.rules` gives clients no write access to `/reports`.
+* Section 4 gap "generationId may be unspecified": CLOSED in source by commit `27d2ca2` (Fix B): missing, empty or placeholder IDs are rejected (`GENERATION_ID_REQUIRED`), existence and ownership verified.
+* Consent: server-recorded likeness permission is now atomic with its audit record (Fix A, transaction; failed audit write rolls the permission back).
+* Section 3 retention wording: the Privacy Policy now says saved creations remain until deleted and no automatic expiry timer is enforced; payment/report/consent-audit records may be kept where needed for tax, fraud prevention or law; exact statutory periods are not invented. Cloud AI did not re-test the full deletion workflow end to end. The Firestore `generations`/`reports`/`payments` deletion question in section 3 should be confirmed by the Primary Builder against current `deleteAccount` behaviour (the Privacy text says generations, avatar profiles and likes are removed).
+* `firestore.rules` hardening is committed but must be DEPLOYED by the Owner.
+
+### 9.3 FACE-SAFE v1.0 control matrix for reviewers
+| Control | Status | Reviewer-visible location |
+|---|---|---|
+| Consent-Lock | AVAILABLE NOW | Terms 1; FAQ `#safety-consent`; Create Own checkbox |
+| Content-Guard (text) | AVAILABLE NOW (scope: text checks on supported routes) | Terms 2; FAQ `#safety-content` |
+| Reporting and admin review | AVAILABLE NOW | Terms 4; in-app Report; FAQ |
+| Privacy-Lock | AVAILABLE NOW | Privacy 3-6; Account Deletion page |
+| Payment-Trace | AVAILABLE NOW | Refund policy 2; Privacy 5; FAQ `#safety-payments` |
+| AI transparency label | AVAILABLE NOW (visible label only, no invisible watermark claim) | Terms 3; result viewer badge |
+| LIVE-MATCH (selfie, liveness, 1:1 face match) | PENDING / Coming Soon / under evaluation; no biometric code, SDK or data collection exists | Privacy 7; FAQ `#safety-live-match` |
+
+### 9.4 Remaining Owner-only Play Console actions
+1. Deploy this release and `firestore.rules`; then confirm the public policy URLs load without login.
+2. Complete/refresh the Data safety form (collected data, sharing with the processors listed in the Privacy Policy, deletion URL) so it matches the Privacy Policy.
+3. Complete AI-generated content / user safety declarations and the IARC content rating; set target audience.
+4. Review store listing text: no "guaranteed identity preservation", "undetectable deepfakes", "active Rs 1 payment" or "live biometric face match" claims.
+5. Verify Play Billing product IDs, RTDN and closed-testing purchases; provide reviewer access instructions.
+6. Rs 1 Double Bonanza stays visible only as "Activation pending"; it is not purchasable until Cashfree written confirmation, sandbox proof and an Owner go-live decision.
