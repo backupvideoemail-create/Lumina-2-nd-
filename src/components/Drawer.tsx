@@ -131,7 +131,7 @@ export const Drawer: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <div>
                       <h4 className="text-sm font-semibold text-white">Guest Creator</h4>
-                      <p className="text-xs text-stone-400">Sign up for 100 free credits</p>
+                      <p className="text-xs text-stone-400">Join AI Prime Studio</p>
                     </div>
                     <button
                       onClick={() => {
@@ -188,7 +188,7 @@ export const Drawer: React.FC = () => {
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <LogoMark size={22} active={activeTab === 'home'} />
+                    <span className="relative flex h-4 w-4 items-center justify-center"><LogoMark size={26} active={activeTab === 'home'} className="absolute" /></span>
                     <span>Home</span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-stone-600" />

@@ -185,11 +185,7 @@ export const AuthCardHeader: React.FC<AuthCardHeaderProps> = ({
   return (
     <header className="authfx-card-header" aria-label="AI Prime Studio welcome">
       <div className="authfx-card-header__brand">
-        <Logo size="md" showText={false} />
-        <div className="authfx-card-header__brand-name">
-          AI PRIME STUDIO
-          <span className="authfx-card-header__brand-dot">✦</span>
-        </div>
+        <Logo size="md" />
       </div>
 
       <div className="authfx-card-header__eyebrow">

@@ -68,12 +68,12 @@ const HERO_POSTERS_CACHE_KEY = 'lumina_hero_posters_v1';
  * Sizes use container units (cqw) so the compact horizontal layout scales with the banner width.
  */
 const AVATAR_BANNER_FRAME =
-  'rounded-2xl p-[1.5px] bg-[linear-gradient(100deg,#c026d3_0%,#a855f7_18%,#f59e0b_52%,#fb923c_72%,#e879f9_100%)] ' +
-  'shadow-[0_0_20px_-4px_rgba(251,146,60,0.55),0_0_34px_-10px_rgba(192,38,211,0.7)]';
+  'relative overflow-hidden rounded-2xl p-[1.5px] bg-[linear-gradient(100deg,#8f6b1a_0%,#f5d77f_22%,#b8892a_48%,#f5d77f_74%,#8f6b1a_100%)] ' +
+  'shadow-[0_0_18px_-6px_rgba(212,175,55,0.55)]';
 
 const AVATAR_BANNER_CTA =
   'relative z-10 inline-flex min-h-[32px] shrink-0 items-center justify-center gap-[1.2cqw] whitespace-nowrap rounded-full ' +
-  'px-[2.8cqw] py-[1.4cqw] text-[length:max(12px,3.3cqw)] font-extrabold transition active:scale-[0.98] ' +
+  'px-[2.2cqw] py-[1.4cqw] text-[length:max(12px,3.3cqw)] font-extrabold transition active:scale-[0.98] ' +
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]';
 
 const AVATAR_BANNER_GOLD =
@@ -90,7 +90,16 @@ const AvatarPromoBanner: React.FC<{
   return (
     <div className="mx-auto w-full max-w-[640px] lg:max-w-none px-0.5 sm:px-3 lg:px-0">
       <div className={AVATAR_BANNER_FRAME}>
-        <div className="@container relative flex aspect-[812/162] min-h-[72px] items-center overflow-hidden rounded-[14.5px] bg-[radial-gradient(ellipse_at_26%_50%,#3a1048_0%,#220a2e_52%,#12041a_100%)]">
+        {/* Subtle golden light sweep around the border: separate layer behind the card surface (off for reduced motion) */}
+        <div
+          aria-hidden="true"
+          className="laser-spin pointer-events-none absolute left-1/2 top-1/2 -ml-[700px] -mt-[700px] h-[1400px] w-[1400px] opacity-60"
+          style={{
+            background:
+              'conic-gradient(from 0deg, transparent 0deg, rgba(255,236,170,0.0) 20deg, rgba(255,244,200,0.95) 36deg, rgba(255,236,170,0.0) 52deg, transparent 360deg)'
+          }}
+        />
+        <div className="@container relative flex aspect-[812/162] min-h-[60px] items-center overflow-hidden rounded-[14.5px] bg-[radial-gradient(ellipse_at_26%_50%,#2b2010_0%,#17110a_55%,#0b0906_100%)]">
           {!artBroken && (
             <>
               <img
@@ -123,14 +132,14 @@ const AvatarPromoBanner: React.FC<{
             </>
           )}
 
-          <div className="relative z-10 flex h-full w-full items-center pl-[25%] pr-[3%]">
-            <h3 className="min-w-0 flex-1 whitespace-nowrap font-display text-[length:max(13px,4.1cqw)] font-extrabold leading-tight tracking-tight text-white">
+          <div className="relative z-10 flex h-full w-full items-center pl-[24%] pr-[2.5%]">
+            <h3 className="min-w-0 flex-1 whitespace-nowrap font-display text-[length:max(14px,4.1cqw)] font-extrabold leading-tight tracking-tight text-white">
               Create <span className="text-[#ffd23f]">AI Avatar</span>
             </h3>
 
             <span
               aria-hidden="true"
-              className="mx-[2.2cqw] h-[56%] w-px shrink-0 bg-gradient-to-b from-transparent via-[#f5d77f]/70 to-transparent"
+              className="mx-[1.6cqw] h-[56%] w-px shrink-0 bg-gradient-to-b from-transparent via-[#f5d77f]/70 to-transparent"
             />
 
             {gateEnabled ? (
@@ -149,7 +158,7 @@ const AvatarPromoBanner: React.FC<{
                 aria-label="Go to Studio (UI preview — Avatar generation is switched off)"
                 className={`${AVATAR_BANNER_CTA} ${AVATAR_BANNER_GOLD}`}
               >
-                <Lock className="h-[1em] w-[1em] shrink-0" aria-hidden="true" />
+                <Lock className="hidden h-[1em] w-[1em] shrink-0 min-[400px]:block" aria-hidden="true" />
                 <span>Go to Studio</span>
                 <ArrowRight className="h-[1.15em] w-[1.15em] shrink-0" aria-hidden="true" />
               </button>
@@ -160,7 +169,7 @@ const AvatarPromoBanner: React.FC<{
                 aria-disabled="true"
                 className={`${AVATAR_BANNER_CTA} cursor-not-allowed border border-white/10 bg-[#161922] text-stone-400`}
               >
-                <Lock className="h-[1em] w-[1em] shrink-0" aria-hidden="true" />
+                <Lock className="hidden h-[1em] w-[1em] shrink-0 min-[400px]:block" aria-hidden="true" />
                 <span>Coming Soon</span>
               </button>
             )}
@@ -787,7 +796,7 @@ export const HomeView: React.FC = () => {
           className="hit-44 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#2a1d0d] via-[#1b140f] to-[#25170c] border border-[#ff9f00]/50 shadow-[0_0_15px_rgba(255,159,0,0.25)] hover:border-[#ff9f00] transition-all cursor-pointer"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703]" />
-          <span className="text-[13px] sm:text-sm font-black text-[#ffb703]">
+          <span className="text-sm sm:text-[15px] font-black text-[#ffb703]">
             {wallet && wallet.balance > 0 ? `${wallet.balance} Credits` : 'Get Pro'}
           </span>
           <span className="text-[10px] font-bold text-amber-300/80 pl-1 border-l border-white/10 uppercase">
@@ -816,7 +825,7 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
         ) : banners.length === 0 ? (
-          <div className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-amber-500/20 aspect-square w-full max-w-[460px] lg:max-w-none bg-gradient-to-b from-[#1a141e] via-[#0d0c14] to-[#070609] flex flex-col justify-between p-6">
+          <div className="relative rounded-3xl overflow-hidden shadow-[0_15px_45px_rgba(0,0,0,0.85)] border border-amber-500/20 min-h-[360px] aspect-square w-full max-w-[460px] lg:max-w-none bg-gradient-to-b from-[#1a141e] via-[#0d0c14] to-[#070609] flex flex-col justify-between p-6">
             <div className="flex items-center justify-between z-10">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black tracking-wide uppercase bg-gradient-to-r from-[#ff9f00]/20 to-[#ea580c]/20 text-[#ffb703] border border-[#ff9f00]/30 shadow-sm">
                 <Sparkles className="w-3.5 h-3.5 text-[#ffb703] fill-[#ffb703]" /> AI Prime Studio
@@ -824,14 +833,14 @@ export const HomeView: React.FC = () => {
               <span className="text-[11px] font-semibold text-stone-400">Featured Showcase</span>
             </div>
 
-            <div className="relative z-10 space-y-3 my-auto text-center py-4">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-[#ff9f00]/20 to-orange-600/10 border border-amber-500/30 flex items-center justify-center text-[#ffb703] shadow-[0_0_25px_rgba(255,159,0,0.2)]">
-                <Sparkles className="w-8 h-8" />
+            <div className="relative z-10 space-y-2.5 my-auto text-center py-2">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-br from-[#ff9f00]/20 to-orange-600/10 border border-amber-500/30 flex items-center justify-center text-[#ffb703] shadow-[0_0_25px_rgba(255,159,0,0.2)]">
+                <Sparkles className="w-6 h-6" />
               </div>
-              <h2 className="text-[22px] sm:text-3xl font-bold font-brand gold-gradient-text tracking-wide leading-tight drop-shadow-[0_2px_12px_rgba(212,175,55,0.3)]">
-                Create Viral AI Magic
+              <h2 className="text-[28px] sm:text-[32px] font-extrabold font-brand uppercase tracking-tight leading-[1.1] text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)]">
+                Create Viral <span className="gold-gradient-text">AI Magic</span>
               </h2>
-              <p className="text-xs text-stone-300 max-w-[280px] mx-auto leading-relaxed">
+              <p className="text-sm text-stone-300 max-w-[300px] mx-auto leading-relaxed">
                 Transform any photo into cinematic videos, vintage portraits & royal avatars with 1-click AI templates.
               </p>
             </div>
@@ -840,7 +849,7 @@ export const HomeView: React.FC = () => {
               <span className="text-[11px] text-amber-300/80 font-medium">✦ Select a template below to start</span>
               <button
                 onClick={() => setPlansModalOpen(true)}
-                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black text-[13px] sm:text-sm font-black hover:brightness-110 transition shadow-[0_0_15px_rgba(255,159,0,0.4)] cursor-pointer"
+                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#ff9f00] to-[#ea580c] text-black text-sm sm:text-base font-black hover:brightness-110 transition shadow-[0_0_15px_rgba(255,159,0,0.4)] cursor-pointer"
               >
                 Get Pro
               </button>
@@ -1022,10 +1031,10 @@ export const HomeView: React.FC = () => {
 
               {/* Banner Text Overlays (Clean text shadow only — zero dark background shadow over Hero Banner media) */}
               <div className="absolute bottom-5 inset-x-5 z-20 max-w-[280px] sm:max-w-md space-y-1">
-                <h2 className="text-2xl sm:text-3xl font-black text-white leading-tight font-display tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.92)]">
+                <h2 className="text-[28px] sm:text-[32px] font-black text-white leading-tight font-display tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.92)]">
                   <span className="text-[#ffb703]">{activeBanner.title}</span>
                   <br />
-                  <span className="text-white text-xl sm:text-2xl font-extrabold">
+                  <span className="text-white text-[20px] sm:text-2xl font-extrabold">
                     {activeBanner.highlightText}
                   </span>
                 </h2>
@@ -1095,9 +1104,9 @@ export const HomeView: React.FC = () => {
           <button
             type="button"
             onClick={() => openFaceSwapModal('upload', null)}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-[#1b150d]/90 hover:bg-[#241b10] border border-[#d4af37]/45 hover:border-[#f5d77f]/75 text-[#f5d77f] text-[9.5px] sm:text-xs font-black tracking-tight max-[374px]:tracking-tighter flex items-center justify-center gap-1 max-[374px]:gap-0.5 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer shadow-sm"
+            className="min-h-[56px] sm:min-h-[56px] px-0.5 sm:px-2.5 py-2 rounded-xl bg-[#1b150d]/90 hover:bg-[#241b10] border border-[#d4af37]/45 hover:border-[#f5d77f]/75 text-[#f5d77f] text-[11px] sm:text-xs font-black tracking-tight flex flex-col items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer shadow-sm"
           >
-            <Wand2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#f5d77f]" />
+            <Wand2 className="w-5 h-5 shrink-0 text-[#f5d77f]" />
             <span>CREATE OWN</span>
           </button>
 
@@ -1109,9 +1118,9 @@ export const HomeView: React.FC = () => {
               setSelectedCategories([]);
               setActiveTab('templates');
             }}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
+            className="min-h-[56px] sm:min-h-[56px] px-0.5 sm:px-2.5 py-2 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[11px] sm:text-xs font-black tracking-tight flex flex-col items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
           >
-            <ImageIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-amber-300" />
+            <ImageIcon className="w-5 h-5 shrink-0 text-amber-300" />
             <span>PHOTO</span>
           </button>
 
@@ -1123,9 +1132,9 @@ export const HomeView: React.FC = () => {
               setSelectedCategories([]);
               setActiveTab('templates');
             }}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
+            className="min-h-[56px] sm:min-h-[56px] px-0.5 sm:px-2.5 py-2 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[11px] sm:text-xs font-black tracking-tight flex flex-col items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
           >
-            <Video className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-amber-300" />
+            <Video className="w-5 h-5 shrink-0 text-amber-300" />
             <span>VIDEO</span>
           </button>
 
@@ -1136,9 +1145,9 @@ export const HomeView: React.FC = () => {
               setSelectedCategory('Trending');
               setActiveTab('templates');
             }}
-            className="min-h-[42px] sm:min-h-[44px] px-1 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[9.5px] sm:text-xs font-black tracking-tight flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
+            className="min-h-[56px] sm:min-h-[56px] px-0.5 sm:px-2.5 py-2 rounded-xl bg-gradient-to-b from-[#2b2211] to-[#16120b] border border-[#d4af37]/40 hover:border-[#f5d77f]/70 shadow-[0_3px_10px_-3px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(245,215,127,0.2)] text-[#fbe7a1] text-[11px] sm:text-xs font-black tracking-tight flex flex-col items-center justify-center gap-1 whitespace-nowrap overflow-hidden transition-all active:scale-95 cursor-pointer"
           >
-            <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#ff9f00]" />
+            <Flame className="w-5 h-5 shrink-0 text-[#ff9f00]" />
             <span>TRENDING</span>
           </button>
         </div>
@@ -1294,7 +1303,7 @@ export const HomeView: React.FC = () => {
                       <span className="w-1 h-3.5 rounded-full bg-[#10b981]" />
                       <span className="w-1 h-3.5 rounded-full bg-[#10b981]" />
                     </span>
-                    <h3 className="text-base sm:text-lg font-extrabold font-display text-white tracking-tight">
+                    <h3 className="text-[18px] sm:text-xl font-extrabold font-display text-white tracking-tight">
                       {category}
                     </h3>
                   </div>

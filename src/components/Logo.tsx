@@ -34,19 +34,19 @@ export const Logo: React.FC<LogoProps> = ({
   const frameInset = size === 'hero' || size === 'xl' ? 'inset-[3px]' : 'inset-[2px]';
 
   const textSizes = {
-    sm: 'text-[15px]',
-    md: 'text-[17px]',
-    lg: 'text-2xl',
-    xl: 'text-3xl',
-    hero: 'text-3xl'
+    sm: 'text-[20px]',
+    md: 'text-[22px]',
+    lg: 'text-[28px]',
+    xl: 'text-[34px]',
+    hero: 'text-[34px]'
   };
 
   const subTextSizes = {
-    sm: 'text-[8.5px] tracking-[0.28em]',
-    md: 'text-[9.5px] tracking-[0.3em]',
-    lg: 'text-[12px] tracking-[0.34em]',
-    xl: 'text-[15px] tracking-[0.38em]',
-    hero: 'text-[15px] tracking-[0.38em]'
+    sm: 'text-[10px] tracking-[0.36em]',
+    md: 'text-[11px] tracking-[0.38em]',
+    lg: 'text-[13px] tracking-[0.4em]',
+    xl: 'text-[16px] tracking-[0.42em]',
+    hero: 'text-[16px] tracking-[0.42em]'
   };
 
   return (
@@ -94,24 +94,21 @@ export const Logo: React.FC<LogoProps> = ({
         </div>
       </div>
 
-      {/* Brand Typography: "AI Prime" & "STUDIO" */}
+      {/* Brand Typography: "AI PRIME" (large, metallic gold, clean bold sans) over "STUDIO" (small, letter-spaced) */}
       {showText && (
         <div className="flex flex-col justify-center leading-none">
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`font-bold tracking-wide font-brand gold-gradient-text drop-shadow-[0_2px_10px_rgba(212,175,55,0.35)] ${textSizes[size]}`}
-            >
-              AI Prime
-            </span>
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#f5d77f] shadow-[0_0_8px_#f5d77f] animate-pulse" />
-          </div>
+          <span
+            className={`font-extrabold uppercase tracking-[0.01em] font-brand gold-gradient-text drop-shadow-[0_2px_8px_rgba(212,175,55,0.3)] leading-none ${textSizes[size]}`}
+          >
+            AI Prime
+          </span>
 
           <span
-            className={`font-bold uppercase text-amber-200/80 font-sans mt-0.5 flex items-center gap-1.5 logo-fine ${subTextSizes[size]}`}
+            className={`font-bold uppercase text-[#e9c866] font-sans mt-1 flex items-center justify-between gap-1 logo-fine ${subTextSizes[size]}`}
           >
-            <span className="text-[7px] text-[#d4af37] opacity-75 logo-fine">✦</span>
+            <span className="text-[8px] text-[#d4af37] logo-fine">✦</span>
             <span>STUDIO</span>
-            <span className="text-[7px] text-[#d4af37] opacity-75 logo-fine">✦</span>
+            <span className="text-[8px] text-[#d4af37] logo-fine">✦</span>
           </span>
         </div>
       )}
@@ -130,16 +127,20 @@ interface LogoMarkProps {
   className?: string;
 }
 
-export const LogoMark: React.FC<LogoMarkProps> = ({ size = 24, active = false, className = '' }) => (
+export const LogoMark: React.FC<LogoMarkProps> = ({ size = 28, active = false, className = '' }) => (
   <span
     aria-hidden="true"
-    className={`relative inline-block shrink-0 overflow-hidden rounded-[24%] bg-black transition-all duration-200 ${
-      active
-        ? 'ring-1 ring-[#f5d77f]/70 shadow-[0_0_10px_rgba(245,215,127,0.55)]'
-        : 'ring-1 ring-white/15 opacity-90'
-    } ${className}`}
+    className={`relative inline-block shrink-0 overflow-hidden ${className}`}
     style={{ width: size, height: size }}
   >
+    {/* Black-canvas key: alpha follows brightness, RGB is passed through unchanged, so the official gold artwork
+        keeps its pixels while the black canvas becomes transparent (no black square on any surface, no
+        dependence on blend backdrops, which break under the nav's backdrop-filter). */}
+    <svg width="0" height="0" className="absolute" aria-hidden="true" focusable="false">
+      <filter id="ai-prime-logo-key" colorInterpolationFilters="sRGB">
+        <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0.9 1.8 0.3 0 0" />
+      </filter>
+    </svg>
     <img
       src={`/icons/icon-512.png?v=${LOGO_ASSET_VERSION}`}
       alt=""
@@ -147,8 +148,8 @@ export const LogoMark: React.FC<LogoMarkProps> = ({ size = 24, active = false, c
       height={512}
       draggable={false}
       decoding="async"
-      className="absolute block max-w-none object-contain pointer-events-none"
-      style={LOGO_ART_FRAME}
+      className="absolute block max-w-none object-contain pointer-events-none transition-opacity duration-200"
+      style={{ ...LOGO_ART_FRAME, filter: 'url(#ai-prime-logo-key)', opacity: active ? 1 : 0.85 }}
     />
   </span>
 );
