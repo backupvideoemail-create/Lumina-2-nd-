@@ -3739,6 +3739,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthModalOpen(true);
       return { ok: false, error: 'Please sign in to submit a report.' };
     }
+    const cleanGenerationId = typeof payload.generationId === 'string' ? payload.generationId.trim() : '';
+    if (!cleanGenerationId || cleanGenerationId.toLowerCase() === 'unspecified') {
+      return { ok: false, error: 'Missing creation ID. Please reopen this creation and try again.' };
+    }
     try {
       const res = await fetch('/api/reports', {
         method: 'POST',
@@ -3747,7 +3751,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...getAuthHeaders()
         },
         body: JSON.stringify({
-          generationId: payload.generationId || 'unspecified',
+          generationId: cleanGenerationId,
           reason: payload.reason,
           details: payload.details || ''
         })

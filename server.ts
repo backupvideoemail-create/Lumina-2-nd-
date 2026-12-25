@@ -2236,19 +2236,18 @@ app.post('/api/auth/likeness-permission', requireAuth, rateLimit(60000, 10), asy
   try {
     const record = (await prodDb.getUserAuthoritative(user.id)) || user;
     const acceptedAt = new Date().toISOString();
-    await prodDb.saveUser({ ...(record as UserProfile), likenessPermission: { version: LIKENESS_PERMISSION_VERSION, acceptedAt } } as UserProfile);
-    try {
-      await prodDb.recordLikenessPermissionAudit({
-        userId: user.id,
-        version: LIKENESS_PERMISSION_VERSION,
-        acceptedAt,
-        workflow: 'preset_scene_or_template'
-      });
-    } catch (auditErr: any) {
-      console.warn('[Likeness Permission Audit Note]:', auditErr?.message || auditErr);
-    }
+    await prodDb.recordLikenessPermissionWithAudit({
+      user: record as UserProfile,
+      version: LIKENESS_PERMISSION_VERSION,
+      acceptedAt,
+      workflow: 'preset_scene_or_template'
+    });
     return res.json({ accepted: true, version: LIKENESS_PERMISSION_VERSION, acceptedAt });
   } catch (err: any) {
+    console.error('[Likeness Permission Atomic Save Error]:', err?.message || err);
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: 'Could not record permission right now. Please try again.', code: err.code || 'LIKENESS_PERMISSION_DB_UNAVAILABLE' });
+    }
     return res.status(500).json({ error: 'Could not record permission. Please try again.', code: 'LIKENESS_PERMISSION_SAVE_FAILED' });
   }
 });
@@ -16248,28 +16247,31 @@ app.post('/api/reports', requireAuth, rateLimit(60000, 30), async (req, res) => 
   const cleanReasonInput = reason.trim().slice(0, 500);
   const cleanDetailsInput = details !== undefined && details !== null ? String(details).trim().slice(0, 2000) : undefined;
 
-  let reportedTemplateId: string | undefined;
-  let reportedWorkflow: string | undefined;
-  let reportedConsentSource: string | undefined;
-  let reportedConsentVersion: string | undefined;
-  // If a generationId is supplied, verify it exists and belongs to the authenticated user (or allow verified admins)
-  if (generationId && typeof generationId === 'string' && generationId.trim().length > 0 && generationId.trim() !== 'unspecified') {
-    const gen = await prodDb.getGenerationAuthoritative(generationId.trim());
-    if (!gen) {
-      return res.status(404).json({ error: 'Reported generation not found' });
-    }
-    if (gen.userId !== user.id && !isServerVerifiedAdmin(user)) {
-      return res.status(403).json({ error: 'Unauthorized: You can only report your own generation records' });
-    }
-    reportedTemplateId = gen.templateId;
-    reportedWorkflow = gen.workflow || gen.templateType;
-    reportedConsentSource = gen.likenessConsent?.source;
-    reportedConsentVersion = gen.likenessConsent?.version;
+  const cleanGenerationId = typeof generationId === 'string' ? generationId.trim() : '';
+  const lowerGenId = cleanGenerationId.toLowerCase();
+  if (!cleanGenerationId || lowerGenId === 'unspecified' || lowerGenId === 'null' || lowerGenId === 'undefined') {
+    return res.status(400).json({
+      error: 'A valid generation ID is required to submit a report.',
+      code: 'GENERATION_ID_REQUIRED'
+    });
   }
+
+  // Verify the reported generation exists and belongs to the authenticated user (or allow verified admins)
+  const gen = await prodDb.getGenerationAuthoritative(cleanGenerationId);
+  if (!gen) {
+    return res.status(404).json({ error: 'Reported generation not found' });
+  }
+  if (gen.userId !== user.id && !isServerVerifiedAdmin(user)) {
+    return res.status(403).json({ error: 'Unauthorized: You can only report your own generation records' });
+  }
+  const reportedTemplateId = gen.templateId;
+  const reportedWorkflow = gen.workflow || gen.templateType;
+  const reportedConsentSource = gen.likenessConsent?.source;
+  const reportedConsentVersion = gen.likenessConsent?.version;
 
   try {
     const report = await prodDb.addReport({
-      generationId: generationId ? String(generationId).trim() : 'unspecified',
+      generationId: cleanGenerationId,
       userId: user.id,
       templateId: reportedTemplateId,
       workflow: reportedWorkflow,

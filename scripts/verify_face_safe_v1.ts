@@ -142,7 +142,8 @@ async function main() {
   check('server.ts uses evaluateLikenessConsentParam fail-closed helper', (serverSrc.match(/evaluateLikenessConsentParam\(/g) || []).length >= 2);
   check('server.ts uses evaluateContentGuardText on generate, faceswap, avatar', (serverSrc.match(/evaluateContentGuardText\(/g) || []).length >= 3);
   check('server.ts exposes doubleBonanzaAvailable read-only in /api/payments/config', serverSrc.includes('doubleBonanzaAvailable'));
-  check('server.ts records likeness permission audit', serverSrc.includes('prodDb.recordLikenessPermissionAudit('));
+  check('server.ts atomically records likeness permission + audit (no swallowed catch)', serverSrc.includes('prodDb.recordLikenessPermissionWithAudit(') && !serverSrc.includes('[Likeness Permission Audit Note]:'));
+  check('server.ts requires real non-unspecified generationId on /api/reports', serverSrc.includes("code: 'GENERATION_ID_REQUIRED'") && !serverSrc.includes("generationId ? String(generationId).trim() : 'unspecified'"));
 
   // 7. Firestore rules hardening
   const rulesSrc = readText('firestore.rules');
@@ -161,6 +162,9 @@ async function main() {
 
   const reportModalSrc = readText('src/components/ReportModal.tsx');
   check('ReportModal sends structured generationId/reason/details', reportModalSrc.includes('generationId') && reportModalSrc.includes('details'));
+
+  const appCtxSrc = readText('src/context/AppContext.tsx');
+  check('AppContext reportAiAvatarGeneration rejects missing/unspecified generationId', !appCtxSrc.includes("payload.generationId || 'unspecified'") && appCtxSrc.includes("cleanGenerationId.toLowerCase() === 'unspecified'"));
 
   const viewerSrc = readText('src/components/GenerationViewerModal.tsx');
   check('GenerationViewerModal preserves AI-generated badge', /AI[- ]?[Gg]enerated/.test(viewerSrc));
@@ -204,6 +208,173 @@ async function main() {
   // 10. Delivery & Play-Ready doc exists
   const deliveryDoc = readText('docs/FACE_SAFE_V1_DELIVERY_2026-12-25.md');
   check('Delivery doc documents LIVE-MATCH deferred and ₹1 lock', deliveryDoc.includes('COMING SOON') && deliveryDoc.includes('CASHFREE_DOUBLE_BONANZA_ENABLED=false'));
+
+  // 11. Runtime isolated tests for Fix A (atomic consent + audit) & Fix B (mandatory real generationId on /api/reports)
+  process.env.NODE_ENV = 'test';
+  process.env.IS_ISOLATED_TEST = 'true';
+  process.env.DISABLE_AUTO_START_SERVER = 'true';
+  const http = await import('node:http');
+  const os = await import('node:os');
+  const tmpDbPath = path.join(os.tmpdir(), `face_safe_verify_${Date.now()}.json`);
+  const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
+  const { app, __setServerTestDeps } = await import('../server.ts');
+  const mockFs = new InMemoryFirestoreMock();
+  const isoDb = new ProductionDatabase(tmpDbPath, { firestoreOverride: mockFs as any, persistToDisk: false });
+  await isoDb.readyPromise;
+  __setServerTestDeps({ db: isoDb });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const userOk = {
+      id: 'usr_atomic_ok',
+      email: 'atomic_ok@example.com',
+      name: 'Atomic Ok',
+      role: 'user',
+      createdAt: new Date().toISOString()
+    } as any;
+    await mockFs.collection('users').doc(userOk.id).set(userOk, { merge: false });
+    const acceptedAt = new Date().toISOString();
+    const resOk = await isoDb.recordLikenessPermissionWithAudit({
+      user: userOk,
+      version: '2026-12-07',
+      acceptedAt,
+      workflow: 'preset_scene_or_template'
+    });
+    const userDocAfter = await mockFs.collection('users').doc(userOk.id).get();
+    const auditDocAfter = await mockFs.collection('avatar_consent_audits').doc(resOk.auditId).get();
+    check(
+      'Fix A: recordLikenessPermissionWithAudit writes BOTH users.likenessPermission and avatar_consent_audits atomically',
+      userDocAfter.exists &&
+        userDocAfter.data()?.likenessPermission?.version === '2026-12-07' &&
+        userDocAfter.data()?.email === 'atomic_ok@example.com' &&
+        auditDocAfter.exists &&
+        auditDocAfter.data()?.userId === userOk.id &&
+        auditDocAfter.data()?.accepted === true
+    );
+
+    // Simulated Firestore transaction failure on audit write -> must throw AND roll back user permission
+    const userFail = {
+      id: 'usr_atomic_fail',
+      email: 'atomic_fail@example.com',
+      name: 'Atomic Fail',
+      role: 'user',
+      createdAt: new Date().toISOString()
+    } as any;
+    await mockFs.collection('users').doc(userFail.id).set(userFail, { merge: false });
+    const origRunTx = mockFs.runTransaction.bind(mockFs);
+    mockFs.runTransaction = async (fn: any) => {
+      return origRunTx(async (tx: any) => {
+        const wrappedTx = {
+          ...tx,
+          set: (ref: any, data: any, opts?: any) => {
+            if (ref._colName === 'avatar_consent_audits') {
+              return tx.set(ref, { ...data, __simulateWriteFailure: true }, opts);
+            }
+            return tx.set(ref, data, opts);
+          }
+        };
+        return fn(wrappedTx);
+      });
+    };
+    let threwOnAuditFailure = false;
+    try {
+      await isoDb.recordLikenessPermissionWithAudit({
+        user: userFail,
+        version: '2026-12-07',
+        acceptedAt: new Date().toISOString()
+      });
+    } catch {
+      threwOnAuditFailure = true;
+    }
+    mockFs.runTransaction = origRunTx;
+    const failUserDocAfter = await mockFs.collection('users').doc(userFail.id).get();
+    const failAuditsAfter = await mockFs.collection('avatar_consent_audits').where('userId', '==', userFail.id).get();
+    check(
+      'Fix A: Audit write failure rejects atomically and rolls back users.likenessPermission',
+      threwOnAuditFailure &&
+        !failUserDocAfter.data()?.likenessPermission &&
+        failAuditsAfter.empty &&
+        !(isoDb as any).db.users[userFail.id]?.likenessPermission
+    );
+
+    // HTTP-level verification for Fix A (500 on audit write failure) & Fix B (/api/reports rejects missing/unspecified)
+    const addr = server.address() as any;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const ownerSess = await isoDb.getOrCreateUserAsync({
+      firebaseUid: 'fb_face_safe_rep_owner',
+      email: 'rep_owner_b@example.com',
+      name: 'Report Owner'
+    });
+    const realGenId = `gen_real_b_${Date.now()}`;
+    await isoDb.addGeneration({
+      id: realGenId,
+      userId: ownerSess.user.id,
+      templateId: 'tpl_test_b',
+      templateTitle: 'Test B',
+      type: 'photo',
+      status: 'completed',
+      creditCost: 5,
+      createdAt: new Date().toISOString(),
+      isAiGenerated: true
+    } as any);
+
+    // Fix B: missing, empty, whitespace, unspecified, null-string, undefined-string must ALL return 400
+    const badIds: Array<any> = [undefined, '', '   ', 'unspecified', 'UNSPECIFIED', 'null', 'undefined'];
+    let allBadRejected = true;
+    for (const badId of badIds) {
+      const resp = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerSess.token}` },
+        body: JSON.stringify({ generationId: badId, reason: 'Test report' })
+      });
+      const json: any = await resp.json().catch(() => ({}));
+      if (resp.status !== 400 || json.code !== 'GENERATION_ID_REQUIRED') {
+        allBadRejected = false;
+        console.error('Unexpected response for bad generationId:', badId, resp.status, json);
+      }
+    }
+    check('Fix B: POST /api/reports rejects missing/blank/unspecified/null/undefined generationId with 400', allBadRejected);
+
+    const validRep = await fetch(`${baseUrl}/api/reports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerSess.token}` },
+      body: JSON.stringify({ generationId: realGenId, reason: 'Valid generation report' })
+    });
+    const validRepJson: any = await validRep.json().catch(() => ({}));
+    const savedReports = await isoDb.getReportsAuthoritative(50);
+    const savedTarget = savedReports.find((r) => r.id === validRepJson.reportId);
+    check(
+      'Fix B: POST /api/reports accepts real owner generationId and stores exact linkage',
+      validRep.status === 200 && Boolean(savedTarget && savedTarget.generationId === realGenId)
+    );
+    check(
+      'Fix B: Zero reports stored with generationId "unspecified"',
+      savedReports.every((r) => r.generationId && r.generationId.toLowerCase() !== 'unspecified')
+    );
+
+    // Fix A over HTTP: if recordLikenessPermissionWithAudit fails, route returns 500 (never 200 accepted:true)
+    const origAtomicMethod = isoDb.recordLikenessPermissionWithAudit.bind(isoDb);
+    isoDb.recordLikenessPermissionWithAudit = async () => {
+      throw new Error('Simulated Firestore audit write failure');
+    };
+    const lpFailRes = await fetch(`${baseUrl}/api/auth/likeness-permission`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerSess.token}` },
+      body: JSON.stringify({ accepted: true })
+    });
+    const lpFailJson: any = await lpFailRes.json().catch(() => ({}));
+    isoDb.recordLikenessPermissionWithAudit = origAtomicMethod;
+    check(
+      'Fix A HTTP: POST /api/auth/likeness-permission returns 500 (not accepted:true) when audit write fails',
+      lpFailRes.status === 500 && lpFailJson.accepted !== true && lpFailJson.code === 'LIKENESS_PERMISSION_SAVE_FAILED'
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      fs.unlinkSync(tmpDbPath);
+    } catch {}
+  }
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) {

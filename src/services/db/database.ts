@@ -6526,6 +6526,68 @@ export class ProductionDatabase {
     this.save();
   }
 
+  public async recordLikenessPermissionWithAudit(params: {
+    user: UserProfile;
+    version: string;
+    acceptedAt: string;
+    workflow?: string;
+  }): Promise<{ accepted: true; version: string; acceptedAt: string; auditId: string }> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to record likeness permission.');
+    }
+    const userId = params.user.id;
+    const likenessPermission = { version: params.version, acceptedAt: params.acceptedAt };
+    const updatedUser: UserProfile = {
+      ...params.user,
+      likenessPermission
+    };
+    const auditId = `lperm_${userId.slice(0, 16)}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const auditRecord = {
+      id: auditId,
+      profileId: 'global_likeness_permission',
+      userId,
+      consentType: 'photo_likeness' as const,
+      mediaFileId: 'stored_permission',
+      mediaVersion: 1,
+      policyVersion: `likeness_permission_${params.version}`,
+      workflow: params.workflow || 'preset_scene_or_template',
+      accepted: true,
+      acceptedAt: params.acceptedAt,
+      auditRef: `lperm_${params.version}_${Date.now()}`,
+      status: 'active' as AiAvatarConsentStatus
+    };
+
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const userPayload = JSON.parse(JSON.stringify(updatedUser));
+      const permPayload = JSON.parse(JSON.stringify({ likenessPermission }));
+      const auditPayload = JSON.parse(JSON.stringify(auditRecord));
+      assertValidFirestoreEntity(userPayload);
+      assertValidFirestoreEntity(permPayload);
+      assertValidFirestoreEntity(auditPayload);
+
+      const userRef = fsDb.collection('users').doc(userId);
+      const auditRef = fsDb.collection('avatar_consent_audits').doc(auditId);
+
+      await fsDb.runTransaction(async (tx: any) => {
+        const snap = await tx.get(userRef);
+        if (snap.exists) {
+          tx.set(userRef, permPayload, { merge: true });
+        } else {
+          tx.set(userRef, userPayload, { merge: false });
+        }
+        tx.set(auditRef, auditPayload, { merge: false });
+      });
+    }
+
+    this.db.users[userId] = updatedUser;
+    if (!Array.isArray(this.db.avatarConsentAudits)) this.db.avatarConsentAudits = [];
+    this.db.avatarConsentAudits.unshift(auditRecord as any);
+    this.save();
+
+    return { accepted: true, version: params.version, acceptedAt: params.acceptedAt, auditId };
+  }
+
   /* =========================================================================
      CATEGORY-LEVEL PROMPTS (SERVER-AUTHORITATIVE & EDITABLE BY ADMIN)
   ========================================================================= */
