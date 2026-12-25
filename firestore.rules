@@ -153,9 +153,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // AI Safety Reports: admin read only; all submissions must go through authenticated POST /api/reports
+    // AI Safety Reports: admin read only; all submissions and review lifecycle updates go through authenticated server routes
     match /reports/{reportId} {
-      allow read: if isAdmin();
+      allow get: if isAdmin() && isValidId(reportId);
+      allow list: if isAdmin();
       allow create, update, delete: if false;
     }
 

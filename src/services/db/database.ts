@@ -52,9 +52,12 @@ import type {
   AiAvatarConsentStatus,
   AvatarHeadSwapGateConfig,
   AvatarLookMetadata,
-  AvatarLookCategory
+  AvatarLookCategory,
+  ContentReport,
+  ContentReportStatus
 } from '../../types/index.ts';
 import { AVATAR_LOOK_CATEGORIES } from '../../types/index.ts';
+import { canTransitionReportStatus, normalizeReportStatus } from '../../utils/contentGuard.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -1134,7 +1137,8 @@ export interface AdminActivityLog {
     | 'BANNER_UPDATED'
     | 'BANNER_DELETED'
     | 'ADMIN_AUTH_VERIFIED'
-    | 'SYSTEM_CONFIG_UPDATED';
+    | 'SYSTEM_CONFIG_UPDATED'
+    | 'REPORT_REVIEW_STATUS_CHANGE';
   targetId: string;
   details: string;
   timestamp: string;
@@ -6454,28 +6458,72 @@ export class ProductionDatabase {
   }
 
   /* =========================================================================
-     AI SAFETY REPORTS
+     AI SAFETY REPORTS (OPEN -> IN_REVIEW -> ACTIONED / DISMISSED)
   ========================================================================= */
   public async addReport(params: {
     generationId: string;
     userId?: string;
+    templateId?: string;
+    workflow?: string;
+    consentSource?: string;
+    consentVersion?: string;
     reason: string;
     details?: string;
-  }): Promise<{ id: string; generationId: string; userId?: string; reason: string; details?: string; timestamp: string }> {
+  }): Promise<ContentReport> {
     const reportId = `rep_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    const record = {
+    const nowIso = new Date().toISOString();
+    const record: ContentReport = {
       id: reportId,
       generationId: params.generationId,
       userId: params.userId,
+      ...(params.templateId ? { templateId: params.templateId } : {}),
+      ...(params.workflow ? { workflow: params.workflow } : {}),
+      ...(params.consentSource ? { consentSource: params.consentSource } : {}),
+      ...(params.consentVersion ? { consentVersion: params.consentVersion } : {}),
       reason: params.reason,
-      details: params.details,
-      timestamp: new Date().toISOString()
+      ...(params.details ? { details: params.details } : {}),
+      status: 'OPEN',
+      timestamp: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
     };
     if (!this.db.reports) this.db.reports = [];
     this.db.reports.unshift(record);
     this.save();
     await this.syncToFirestore('reports', reportId, record);
     return record;
+  }
+
+  public async recordLikenessPermissionAudit(params: {
+    userId: string;
+    version: string;
+    acceptedAt: string;
+    workflow?: string;
+  }): Promise<void> {
+    const auditId = `lperm_${params.userId.slice(0, 16)}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const auditRecord = {
+      id: auditId,
+      profileId: 'global_likeness_permission',
+      userId: params.userId,
+      consentType: 'photo_likeness' as const,
+      mediaFileId: 'stored_permission',
+      mediaVersion: 1,
+      policyVersion: `likeness_permission_${params.version}`,
+      workflow: params.workflow || 'preset_scene_or_template',
+      accepted: true,
+      acceptedAt: params.acceptedAt,
+      auditRef: `lperm_${params.version}_${Date.now()}`,
+      status: 'active' as AiAvatarConsentStatus
+    };
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const payload = JSON.parse(JSON.stringify(auditRecord));
+      assertValidFirestoreEntity(payload);
+      await fsDb.collection('avatar_consent_audits').doc(auditId).set(payload, { merge: false });
+    }
+    if (!Array.isArray(this.db.avatarConsentAudits)) this.db.avatarConsentAudits = [];
+    this.db.avatarConsentAudits.unshift(auditRecord as any);
+    this.save();
   }
 
   /* =========================================================================
@@ -8611,7 +8659,7 @@ export class ProductionDatabase {
     return record;
   }
 
-  public async getReportsAuthoritative(limit = 150): Promise<Array<{ id: string; generationId: string; userId?: string; reason: string; details?: string; timestamp: string }>> {
+  public async getReportsAuthoritative(limit = 150): Promise<ContentReport[]> {
     if (this.isStrictAuthoritativeUnavailable()) {
       throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to list content reports.');
     }
@@ -8627,8 +8675,96 @@ export class ProductionDatabase {
     }
     return items
       .filter((r) => r && r.id)
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .map((r) => ({
+        ...r,
+        status: normalizeReportStatus(r.status)
+      }) as ContentReport)
+      .sort((a, b) => new Date(b.timestamp || b.createdAt || 0).getTime() - new Date(a.timestamp || a.createdAt || 0).getTime())
       .slice(0, limit);
+  }
+
+  public async reviewReportAuthoritative(
+    reportId: string,
+    params: {
+      status: ContentReportStatus;
+      adminEmail: string;
+      adminNote?: string;
+    }
+  ): Promise<{ ok: true; report: ContentReport } | { ok: false; code: 'NOT_FOUND' | 'INVALID_TRANSITION'; error: string }> {
+    const cleanId = String(reportId || '').trim();
+    if (!cleanId) {
+      return { ok: false, code: 'NOT_FOUND', error: 'Missing report ID' };
+    }
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to update content reports.');
+    }
+
+    const fsDb = this.firestoreDb;
+    const nowIso = new Date().toISOString();
+    const cleanNote = typeof params.adminNote === 'string' && params.adminNote.trim()
+      ? params.adminNote.trim().slice(0, 500)
+      : undefined;
+    const adminActor = params.adminEmail || 'authorized_admin';
+
+    let existing: any = null;
+    if (fsDb) {
+      const snap = await fsDb.collection('reports').doc(cleanId).get();
+      if (snap.exists) {
+        existing = snap.data();
+      }
+    } else {
+      existing = (this.db.reports || []).find((r: any) => r.id === cleanId) || null;
+    }
+
+    if (!existing) {
+      return { ok: false, code: 'NOT_FOUND', error: 'Content report not found.' };
+    }
+
+    const currentStatus = normalizeReportStatus(existing.status);
+    if (!canTransitionReportStatus(currentStatus, params.status)) {
+      return {
+        ok: false,
+        code: 'INVALID_TRANSITION',
+        error: `Cannot transition report from ${currentStatus} to ${params.status}.`
+      };
+    }
+
+    const prevHistory = Array.isArray(existing.reviewHistory) ? existing.reviewHistory : [];
+    const updated: ContentReport = {
+      ...existing,
+      id: existing.id || cleanId,
+      status: params.status,
+      updatedAt: nowIso,
+      reviewedBy: adminActor,
+      reviewedAt: nowIso,
+      ...(cleanNote !== undefined ? { adminNote: cleanNote } : {}),
+      reviewHistory: [
+        ...prevHistory.slice(-19),
+        {
+          status: params.status,
+          reviewedBy: adminActor,
+          reviewedAt: nowIso,
+          ...(cleanNote ? { note: cleanNote } : {})
+        }
+      ]
+    };
+
+    if (fsDb) {
+      const payload = JSON.parse(JSON.stringify(updated));
+      assertValidFirestoreEntity(payload);
+      await fsDb.collection('reports').doc(cleanId).set(payload, { merge: true });
+    }
+
+    const list = Array.isArray(this.db.reports) ? this.db.reports : [];
+    const idx = list.findIndex((r: any) => r.id === cleanId);
+    if (idx >= 0) {
+      list[idx] = updated;
+    } else {
+      list.unshift(updated);
+    }
+    this.db.reports = list;
+    this.save();
+    return { ok: true, report: updated };
   }
 
   public async getCustomerFeedbackAuthoritative(limit = 150): Promise<CustomerFeedback[]> {

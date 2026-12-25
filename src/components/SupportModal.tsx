@@ -19,7 +19,7 @@ const FAQS = [
   },
   {
     q: 'What is the Double Bonanza Autopay Plan?',
-    a: 'Our Double Bonanza plan gives you instant trial access for an introductory payment of ₹1 (40 credits valid for 24 hours). The recurring weekly subscription renewal of ₹499 for 400 credits (valid for 7 days) begins after the trial period until cancelled. You can cancel anytime from your Profile screen.'
+    a: 'Our Double Bonanza launch offer is ₹1 for 24-hour introductory access (40 credits valid for 24 hours), followed by ₹499 every 7 days for 400 credits (valid for 7 days) until cancelled. This offer is preserved for future activation and is currently pending payment activation — it is not purchasable right now.'
   },
   {
     q: 'What happens if a generation fails or times out?',
@@ -27,7 +27,7 @@ const FAQS = [
   },
   {
     q: 'What output resolutions and AI labels apply?',
-    a: 'Available resolutions depend on the selected template and model (typically 480p or 720p for video workflows, and up to 1080p where supported). Finished AI Avatar videos display an AI-generated label in the app.'
+    a: 'Available resolutions depend on the selected template and model (typically 480p or 720p for video workflows, and up to 1080p where supported). Generated photos and videos display an AI-generated label in the app viewer.'
   },
   {
     q: 'How do I cancel my active recurring mandate or subscription?',

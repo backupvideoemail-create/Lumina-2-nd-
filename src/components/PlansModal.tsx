@@ -40,7 +40,8 @@ export const PlansModal: React.FC = () => {
     introOfferState,
     pendingIntroPayment,
     paymentProvider,
-    cashfreeMode
+    cashfreeMode,
+    doubleBonanzaAvailable
   } = useApp();
 
   // Cashfree is the sole provider for new website checkouts (Razorpay is permanently disabled for new payments).
@@ -52,6 +53,9 @@ export const PlansModal: React.FC = () => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
     isIntroEligible ? 'plan_intro_daily' : 'plan_weekly_pass'
   );
+  const isIntroPlanSelected = selectedPlanId === 'plan_intro_daily';
+  const isIntroActivationPending =
+    !doubleBonanzaAvailable && introOfferState !== 'pending_reconciliation';
   const [showPhoneStep, setShowPhoneStep] = useState<boolean>(false);
   const [phoneInput, setPhoneInput] = useState<string>(user?.phone || '');
   const [phoneError, setPhoneError] = useState<string | null>(null);
@@ -180,6 +184,11 @@ export const PlansModal: React.FC = () => {
 
   const handleStartRealPayment = async () => {
     setErrorMessage(null);
+
+    if (currentPlan.id === 'plan_intro_daily' && isIntroActivationPending) {
+      setErrorMessage('The ₹1 introductory launch offer is currently pending payment activation. Please choose Creator Weekly or Creator Monthly, or check back soon.');
+      return;
+    }
 
     // Gate with high-intent authentication
     if (!user) {
@@ -455,6 +464,11 @@ export const PlansModal: React.FC = () => {
                         <p className="text-[11px] sm:text-xs font-medium text-stone-300 pl-0.5">
                           24 Hours Validity
                         </p>
+                        {isIntroActivationPending && (
+                          <p className="text-[10px] font-semibold text-amber-300/95 pl-0.5">
+                            Launch offer · Activation pending
+                          </p>
+                        )}
                       </div>
 
                       {/* Right Side: LIMITED TIME OFFER badge above right-aligned ₹1 and struck-through ₹499 */}
@@ -578,12 +592,12 @@ export const PlansModal: React.FC = () => {
                   <motion.button
                     whileTap={{ scale: 0.98 }}
                     onClick={
-                      introOfferState === 'pending_reconciliation' && selectedPlanId === 'plan_intro_daily'
+                      introOfferState === 'pending_reconciliation' && isIntroPlanSelected
                         ? handleVerifyPendingIntro
                         : handleStartRealPayment
                     }
-                    disabled={isPaying || isReconciling}
-                    className="luxury-cta-primary w-full min-h-[60px] py-3.5 sm:py-4 px-6 rounded-2xl text-[#1a1305]! text-base sm:text-lg font-black flex items-center justify-center gap-2 cursor-pointer tracking-tight relative overflow-hidden bg-[linear-gradient(to_bottom,#fff0b3_0%,#f0c94f_45%,#c9972b_100%),conic-gradient(from_var(--luxury-angle),#f5d77f_0deg,#d4af37_72deg,#b8860b_125deg,#8b5cf6_185deg,#22d3ee_235deg,#14b8a6_280deg,#f5d77f_360deg)]! shadow-[0_0_26px_-2px_rgba(245,215,127,0.65),0_0_44px_-8px_rgba(139,92,246,0.35),0_10px_28px_-8px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.6)]! disabled:opacity-60 disabled:animate-none!"
+                    disabled={isPaying || isReconciling || (isIntroPlanSelected && isIntroActivationPending)}
+                    className="luxury-cta-primary w-full min-h-[60px] py-3.5 sm:py-4 px-6 rounded-2xl text-[#1a1305]! text-base sm:text-lg font-black flex items-center justify-center gap-2 cursor-pointer tracking-tight relative overflow-hidden bg-[linear-gradient(to_bottom,#fff0b3_0%,#f0c94f_45%,#c9972b_100%),conic-gradient(from_var(--luxury-angle),#f5d77f_0deg,#d4af37_72deg,#b8860b_125deg,#8b5cf6_185deg,#22d3ee_235deg,#14b8a6_280deg,#f5d77f_360deg)]! shadow-[0_0_26px_-2px_rgba(245,215,127,0.65),0_0_44px_-8px_rgba(139,92,246,0.35),0_10px_28px_-8px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.6)]! disabled:opacity-60 disabled:animate-none! disabled:cursor-not-allowed"
                   >
                     <span className="luxury-sheen" aria-hidden="true" />
                     <span className="relative z-10">
@@ -591,9 +605,11 @@ export const PlansModal: React.FC = () => {
                         ? 'Checking Payment...'
                         : isPaying
                         ? `Connecting to ${gatewayLabel}...`
-                        : introOfferState === 'pending_reconciliation' && selectedPlanId === 'plan_intro_daily'
+                        : introOfferState === 'pending_reconciliation' && isIntroPlanSelected
                         ? 'Verify Pending ₹1 Payment'
-                        : selectedPlanId === 'plan_intro_daily'
+                        : isIntroPlanSelected && isIntroActivationPending
+                        ? '₹1 Offer · Activation Pending'
+                        : isIntroPlanSelected
                         ? 'Continue & Pay ₹1'
                         : `Continue & Pay ₹${currentPlan.price}`}
                     </span>
@@ -602,7 +618,9 @@ export const PlansModal: React.FC = () => {
 
                   <div className="text-center pt-2 px-2">
                     <p className="text-[9px] text-stone-300/90 leading-snug tracking-tight font-normal max-w-md mx-auto">
-                      Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.
+                      {isIntroPlanSelected && isIntroActivationPending
+                        ? 'The ₹1 Double Bonanza launch offer is preserved for future activation and is not currently purchasable. Select Creator Weekly or Creator Monthly to purchase credits.'
+                        : 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.'}
                     </p>
                   </div>
                 </>

@@ -361,7 +361,24 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
   const [customerFeedback, setCustomerFeedback] = useState<CustomerFeedback[]>([]);
   const [customerFeedbackLoading, setCustomerFeedbackLoading] = useState(false);
   const [customerFeedbackError, setCustomerFeedbackError] = useState<string | null>(null);
-  const [contentReports, setContentReports] = useState<Array<{ id: string; generationId: string; userId?: string; reason: string; timestamp: string }>>([]);
+  const [contentReports, setContentReports] = useState<Array<{
+    id: string;
+    generationId: string;
+    userId?: string;
+    templateId?: string;
+    workflow?: string;
+    consentSource?: string;
+    reason: string;
+    details?: string;
+    status?: 'OPEN' | 'IN_REVIEW' | 'ACTIONED' | 'DISMISSED';
+    timestamp: string;
+    reviewedBy?: string;
+    reviewedAt?: string;
+    adminNote?: string;
+  }>>([]);
+  const [reviewingReportId, setReviewingReportId] = useState<string | null>(null);
+  const [reportNoteDrafts, setReportNoteDrafts] = useState<Record<string, string>>({});
+  const [contentReportsError, setContentReportsError] = useState<string | null>(null);
   const [markingFeedbackId, setMarkingFeedbackId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
@@ -648,6 +665,37 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({ isOpen
       setCustomerFeedbackLoading(false);
     }
   }, [getHeaders]);
+
+  const handleReviewContentReport = useCallback(async (
+    reportId: string,
+    status: 'IN_REVIEW' | 'ACTIONED' | 'DISMISSED'
+  ) => {
+    setReviewingReportId(reportId);
+    setContentReportsError(null);
+    try {
+      const adminNote = (reportNoteDrafts[reportId] || '').trim() || undefined;
+      const res = await fetch(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...getHeaders() },
+        body: JSON.stringify({ status, adminNote })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.report) {
+        setContentReports((prev) => prev.map((r) => (r.id === reportId ? { ...r, ...data.report } : r)));
+        setReportNoteDrafts((prev) => {
+          const next = { ...prev };
+          delete next[reportId];
+          return next;
+        });
+      } else {
+        setContentReportsError(data?.error || `Could not update report (HTTP ${res.status})`);
+      }
+    } catch (err: any) {
+      setContentReportsError(err?.message || 'Network error updating report status');
+    } finally {
+      setReviewingReportId(null);
+    }
+  }, [getHeaders, reportNoteDrafts]);
 
   const handleMarkFeedbackReviewed = useCallback(async (feedbackId: string) => {
     setMarkingFeedbackId(feedbackId);
@@ -2765,19 +2813,87 @@ Note: Strictly sanitized report. API keys, private keys, session tokens, signed 
               <div className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2" data-testid="admin-content-reports">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-white">AI Content Reports</span>
-                  <span className="font-mono text-amber-300">{contentReports.length} total</span>
+                  <span className="font-mono text-amber-300">
+                    {contentReports.filter((r) => !r.status || r.status === 'OPEN' || r.status === 'IN_REVIEW').length} open · {contentReports.length} total
+                  </span>
                 </div>
+                {contentReportsError && (
+                  <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2 py-1">{contentReportsError}</p>
+                )}
                 {contentReports.length === 0 ? (
                   <p className="text-[11px] text-stone-500">No content reports submitted.</p>
                 ) : (
-                  <ul className="space-y-1.5 max-h-48 overflow-y-auto">
-                    {contentReports.slice(0, 25).map((r) => (
-                      <li key={r.id} className="text-[11px] text-stone-300 border-t border-white/5 pt-1.5">
-                        <span className="font-mono text-stone-400">{new Date(r.timestamp).toLocaleString()}</span>
-                        <span className="block break-words">{r.reason}</span>
-                        <span className="block font-mono text-[10px] text-stone-500">gen: {r.generationId} · user: {r.userId || 'n/a'}</span>
-                      </li>
-                    ))}
+                  <ul className="space-y-2 max-h-72 overflow-y-auto">
+                    {contentReports.slice(0, 50).map((r) => {
+                      const st = r.status || 'OPEN';
+                      const isTerminal = st === 'ACTIONED' || st === 'DISMISSED';
+                      const isBusy = reviewingReportId === r.id;
+                      const badgeCls =
+                        st === 'ACTIONED'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : st === 'DISMISSED'
+                          ? 'bg-stone-500/20 text-stone-300 border-stone-500/40'
+                          : st === 'IN_REVIEW'
+                          ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                          : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+                      return (
+                        <li key={r.id} className="text-[11px] text-stone-300 border-t border-white/10 pt-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-mono text-[10px] text-stone-400">{new Date(r.timestamp).toLocaleString()}</span>
+                            <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${badgeCls}`}>{st}</span>
+                          </div>
+                          <span className="block break-words font-medium text-stone-200">{r.reason}</span>
+                          {r.details && <span className="block break-words text-[10px] text-stone-400">{r.details}</span>}
+                          <span className="block font-mono text-[10px] text-stone-500">
+                            gen: {r.generationId} · user: {r.userId || 'n/a'}
+                            {r.templateId ? ` · tpl: ${r.templateId}` : ''}
+                            {r.consentSource ? ` · consent: ${r.consentSource}` : ''}
+                          </span>
+                          {r.reviewedBy && (
+                            <span className="block text-[10px] text-stone-400">
+                              Reviewed by {r.reviewedBy}{r.reviewedAt ? ` · ${new Date(r.reviewedAt).toLocaleString()}` : ''}{r.adminNote ? ` — ${r.adminNote}` : ''}
+                            </span>
+                          )}
+                          {!isTerminal && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <input
+                                type="text"
+                                value={reportNoteDrafts[r.id] || ''}
+                                onChange={(e) => setReportNoteDrafts((prev) => ({ ...prev, [r.id]: e.target.value.slice(0, 200) }))}
+                                placeholder="Optional review note..."
+                                className="flex-1 min-w-[140px] px-2 py-1 rounded-lg bg-black/50 border border-white/10 text-[10px] text-white placeholder-stone-500 focus:outline-none focus:border-[#d4af37]"
+                              />
+                              {st === 'OPEN' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleReviewContentReport(r.id, 'IN_REVIEW')}
+                                  className="px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  In Review
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleReviewContentReport(r.id, 'ACTIONED')}
+                                className="px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Actioned
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleReviewContentReport(r.id, 'DISMISSED')}
+                                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-stone-300 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

@@ -52,6 +52,10 @@ export interface AuditedGenerationLine {
     | 'UNDER_MARKUP_ANOMALY'
     | 'UNMEASURED_LEGACY';
   markupNote: string;
+  consentRecorded: boolean;
+  consentSource: string | null;
+  consentVersion: string | null;
+  consentAcceptedAt: string | null;
   createdAt: string;
 }
 
@@ -128,6 +132,12 @@ export interface CustomerFinancialAuditReport {
     maskedTarget: string;
     message: string;
   }>;
+  paymentTraceSummary: {
+    verifiedCapturedPaymentsCount: number;
+    ledgerTransactionsCount: number;
+    generationsWithConsentCount: number;
+    generationsWithoutConsentCount: number;
+  };
   customers: AuditedCustomerFinancialRow[];
   generations: AuditedGenerationLine[];
 }
@@ -551,6 +561,10 @@ export function buildCustomerFinancialAuditReport(
       expectedCreditsAt40Markup,
       markupCheckStatus,
       markupNote,
+      consentRecorded: Boolean(g.likenessConsent?.accepted),
+      consentSource: g.likenessConsent?.source || null,
+      consentVersion: g.likenessConsent?.version || null,
+      consentAcceptedAt: g.likenessConsent?.acceptedAt || null,
       createdAt: g.createdAt
     };
   });
@@ -616,6 +630,12 @@ export function buildCustomerFinancialAuditReport(
       underMarkupAnomalyCount
     },
     discrepancies,
+    paymentTraceSummary: {
+      verifiedCapturedPaymentsCount: capturedPaymentsCount,
+      ledgerTransactionsCount: transactions.length,
+      generationsWithConsentCount: auditedGenerations.filter((g) => g.consentRecorded).length,
+      generationsWithoutConsentCount: auditedGenerations.filter((g) => !g.consentRecorded).length
+    },
     customers: customers.sort((a, b) => b.totalGenerations - a.totalGenerations || b.walletBalance - a.walletBalance),
     generations: auditedGenerations
   };

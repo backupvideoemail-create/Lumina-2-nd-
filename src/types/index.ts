@@ -443,6 +443,8 @@ export interface Generation {
     version: string;
     userId?: string;
     source?: 'per_request' | 'stored_permission';
+    purpose?: string;
+    workflow?: string;
   };
   isIterativeEdit?: boolean;
   customPrompt?: string;
@@ -1229,3 +1231,29 @@ export interface AccountDeletionCascadeResult {
   error?: string;
 }
 
+export type ContentReportStatus = 'OPEN' | 'IN_REVIEW' | 'ACTIONED' | 'DISMISSED';
+
+export interface ContentReport {
+  id: string;
+  generationId: string;
+  userId?: string;
+  templateId?: string;
+  workflow?: string;
+  consentSource?: string;
+  consentVersion?: string;
+  reason: string;
+  details?: string;
+  status: ContentReportStatus;
+  timestamp: string;
+  createdAt?: string;
+  updatedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  adminNote?: string;
+  reviewHistory?: Array<{
+    status: ContentReportStatus;
+    reviewedBy: string;
+    reviewedAt: string;
+    note?: string;
+  }>;
+}

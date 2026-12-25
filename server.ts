@@ -19,6 +19,12 @@ import {
   SUPPORT_CONFIG
 } from './src/config/subscriptionConfig.ts';
 import {
+  ALLOWED_REPORT_STATUSES,
+  evaluateContentGuardText,
+  evaluateLikenessConsentParam,
+  type ContentReportStatus
+} from './src/utils/contentGuard.ts';
+import {
   calculateAuthoritativeTemplateCost,
   calculateCreditsFromUsd,
   calculateCustomerPrice,
@@ -2231,6 +2237,16 @@ app.post('/api/auth/likeness-permission', requireAuth, rateLimit(60000, 10), asy
     const record = (await prodDb.getUserAuthoritative(user.id)) || user;
     const acceptedAt = new Date().toISOString();
     await prodDb.saveUser({ ...(record as UserProfile), likenessPermission: { version: LIKENESS_PERMISSION_VERSION, acceptedAt } } as UserProfile);
+    try {
+      await prodDb.recordLikenessPermissionAudit({
+        userId: user.id,
+        version: LIKENESS_PERMISSION_VERSION,
+        acceptedAt,
+        workflow: 'preset_scene_or_template'
+      });
+    } catch (auditErr: any) {
+      console.warn('[Likeness Permission Audit Note]:', auditErr?.message || auditErr);
+    }
     return res.json({ accepted: true, version: LIKENESS_PERMISSION_VERSION, acceptedAt });
   } catch (err: any) {
     return res.status(500).json({ error: 'Could not record permission. Please try again.', code: 'LIKENESS_PERMISSION_SAVE_FAILED' });
@@ -8032,6 +8048,30 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
       });
     }
     parsedModeB = parsedB.data;
+  }
+
+  // FACE-SAFE Content Guard: check script and visual direction BEFORE any media upload, wallet debit, or provider call.
+  const avatarDirectionGuard = evaluateContentGuardText(visualDirection);
+  if (!avatarDirectionGuard.allowed) {
+    return res.status(400).json({
+      error: avatarDirectionGuard.reason,
+      code: 'CONTENT_SAFETY_BLOCKED',
+      category: avatarDirectionGuard.category,
+      zeroCreditsDeducted: true,
+      waveSpeedCallsMade: 0
+    });
+  }
+  if (parsedModeB?.spokenScript) {
+    const avatarScriptGuard = evaluateContentGuardText(parsedModeB.spokenScript);
+    if (!avatarScriptGuard.allowed) {
+      return res.status(400).json({
+        error: avatarScriptGuard.reason,
+        code: 'CONTENT_SAFETY_BLOCKED',
+        category: avatarScriptGuard.category,
+        zeroCreditsDeducted: true,
+        waveSpeedCallsMade: 0
+      });
+    }
   }
 
   const idempotencyKey = typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim().slice(0, 128) : undefined;
@@ -14871,6 +14911,7 @@ app.get('/api/payments/config', (_req, res) => {
     provider: activeProvider,
     newPaymentsAvailable: isCashfree,
     subscriptionsAvailable: isCashfree && isCashfreeSubscriptionsEnabled(),
+    doubleBonanzaAvailable: isCashfree && isCashfreeSubscriptionsEnabled() && cashfreeAdapter.isDoubleBonanzaEnabled(),
     cashfreeMode: cfPublic?.mode,
     currency: 'INR',
     isLive: Boolean(cfPublic && cfPublic.mode === 'production' && cfPublic.configured),
@@ -16204,8 +16245,13 @@ app.post('/api/reports', requireAuth, rateLimit(60000, 30), async (req, res) => 
   if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
     return res.status(400).json({ error: 'Valid report reason is required' });
   }
+  const cleanReasonInput = reason.trim().slice(0, 500);
+  const cleanDetailsInput = details !== undefined && details !== null ? String(details).trim().slice(0, 2000) : undefined;
 
   let reportedTemplateId: string | undefined;
+  let reportedWorkflow: string | undefined;
+  let reportedConsentSource: string | undefined;
+  let reportedConsentVersion: string | undefined;
   // If a generationId is supplied, verify it exists and belongs to the authenticated user (or allow verified admins)
   if (generationId && typeof generationId === 'string' && generationId.trim().length > 0 && generationId.trim() !== 'unspecified') {
     const gen = await prodDb.getGenerationAuthoritative(generationId.trim());
@@ -16216,14 +16262,21 @@ app.post('/api/reports', requireAuth, rateLimit(60000, 30), async (req, res) => 
       return res.status(403).json({ error: 'Unauthorized: You can only report your own generation records' });
     }
     reportedTemplateId = gen.templateId;
+    reportedWorkflow = gen.workflow || gen.templateType;
+    reportedConsentSource = gen.likenessConsent?.source;
+    reportedConsentVersion = gen.likenessConsent?.version;
   }
 
   try {
     const report = await prodDb.addReport({
       generationId: generationId ? String(generationId).trim() : 'unspecified',
       userId: user.id,
-      reason: String(reason).trim(),
-      details: details ? String(details).trim() : undefined
+      templateId: reportedTemplateId,
+      workflow: reportedWorkflow,
+      consentSource: reportedConsentSource,
+      consentVersion: reportedConsentVersion,
+      reason: cleanReasonInput,
+      details: cleanDetailsInput || undefined
     });
     // Non-blocking Admin Error Alert for critical user-reported issues
     try {
@@ -16320,6 +16373,59 @@ app.get('/api/admin/reports', requireAdmin, async (_req, res) => {
     return res.status(500).json({ error: 'Failed to load content reports.' });
   }
 });
+
+// Admin RBAC report moderation lifecycle: OPEN -> IN_REVIEW -> ACTIONED / DISMISSED
+const handleReviewContentReport = async (req: express.Request, res: express.Response) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const reportId = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+    const requestedStatusRaw = typeof req.body?.status === 'string' ? req.body.status.trim().toUpperCase() : '';
+    const adminNote = typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 500) : undefined;
+
+    if (!reportId) {
+      return res.status(400).json({ error: 'Missing report ID', code: 'MISSING_REPORT_ID' });
+    }
+    if (!ALLOWED_REPORT_STATUSES.includes(requestedStatusRaw as ContentReportStatus) || requestedStatusRaw === 'OPEN') {
+      return res.status(400).json({
+        error: 'Status must be IN_REVIEW, ACTIONED, or DISMISSED.',
+        code: 'INVALID_REPORT_STATUS'
+      });
+    }
+
+    const result = await prodDb.reviewReportAuthoritative(reportId, {
+      status: requestedStatusRaw as ContentReportStatus,
+      adminEmail: adminUser?.email || 'authorized_admin',
+      adminNote
+    });
+
+    if (!result.ok) {
+      const httpStatus = result.code === 'NOT_FOUND' ? 404 : 409;
+      return res.status(httpStatus).json({ error: result.error, code: result.code });
+    }
+
+    try {
+      await prodDb.logAdminActivity({
+        actorEmail: adminUser?.email || 'authorized_admin',
+        action: 'REPORT_REVIEW_STATUS_CHANGE',
+        targetId: reportId,
+        details: `status=${requestedStatusRaw}${adminNote ? ` note=${adminNote}` : ''}`
+      });
+    } catch {
+      // Non-blocking audit log fallback
+    }
+
+    return res.json({ success: true, report: result.report });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    console.error('[Admin Report Review Error]:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to update content report status.' });
+  }
+};
+
+app.patch('/api/admin/reports/:id', requireAdmin, handleReviewContentReport);
+app.post('/api/admin/reports/:id/review', requireAdmin, handleReviewContentReport);
 
 app.get('/api/admin/feedback', requireAdmin, async (_req, res) => {
   try {
@@ -16735,6 +16841,15 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     selectedCustomOptionIds: rawSelectedCustomOptionIds
   } = req.body;
   const sanitizedCustomPrompt = customPrompt ? String(customPrompt).trim().slice(0, 300) : undefined;
+  const customPromptGuard = evaluateContentGuardText(sanitizedCustomPrompt);
+  if (!customPromptGuard.allowed) {
+    return res.status(400).json({
+      error: customPromptGuard.reason,
+      code: 'CONTENT_SAFETY_BLOCKED',
+      category: customPromptGuard.category,
+      stage: 'validation'
+    });
+  }
   const requestedCustomOptionIds = Array.isArray(rawSelectedCustomOptionIds) ? rawSelectedCustomOptionIds : undefined;
   const normalizedPrevGenId = typeof previousGenerationId === 'string' ? previousGenerationId.trim() : '';
   const isIterativeEditRequested = Boolean(normalizedPrevGenId || editMode === 'iterative_edit');
@@ -17042,26 +17157,27 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     )
   );
 
-  const requiresLikenessConsent = isHiggsfieldVideoRequest || isPhotoFaceSwapRequest;
+  const isCoupleTemplateRequest = Boolean(template.isCouple === true || template.category === 'Couple');
+  const requiresLikenessConsent = isHiggsfieldVideoRequest || isPhotoFaceSwapRequest || isCoupleTemplateRequest;
 
-  const hasExplicitConsentParam = likenessConsentAccepted !== undefined && likenessConsentAccepted !== null;
-  let likenessBasis: 'per_request' | 'stored_permission' | null = likenessConsentAccepted === true ? 'per_request' : null;
-  if (requiresLikenessConsent && hasExplicitConsentParam && likenessConsentAccepted !== true) {
+  const consentEval = evaluateLikenessConsentParam(likenessConsentAccepted);
+  let likenessBasis: 'per_request' | 'stored_permission' | null = consentEval.status === 'accepted' ? 'per_request' : null;
+  if (requiresLikenessConsent && consentEval.status === 'rejected') {
     // Reject explicit false or malformed non-boolean values even when a stored permission exists.
     return res.status(400).json({
-      error: isPhotoFaceSwapRequest
+      error: (isPhotoFaceSwapRequest || template.type === 'photo')
         ? 'Please confirm that you have permission and consent to use the face(s) in this photo before generating.'
         : 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
       code: 'LIKENESS_CONSENT_REQUIRED',
       stage: 'validation'
     });
   }
-  if (requiresLikenessConsent && !likenessBasis && !hasExplicitConsentParam && (await getStoredLikenessPermission(user.id))) {
+  if (requiresLikenessConsent && !likenessBasis && consentEval.status === 'omitted' && (await getStoredLikenessPermission(user.id))) {
     likenessBasis = 'stored_permission';
   }
   if (requiresLikenessConsent && !likenessBasis) {
     return res.status(400).json({
-      error: isPhotoFaceSwapRequest
+      error: (isPhotoFaceSwapRequest || template.type === 'photo')
         ? 'Please confirm that you have permission and consent to use the face(s) in this photo before generating.'
         : 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
       code: 'LIKENESS_CONSENT_REQUIRED',
@@ -17812,7 +17928,13 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
         acceptedAt: new Date().toISOString(),
         version: LIKENESS_PERMISSION_VERSION,
         userId: user.id,
-        source: likenessBasis || 'per_request'
+        source: likenessBasis || 'per_request',
+        purpose: isCoupleTemplateRequest
+          ? 'couple_face_swap'
+          : isPhotoFaceSwapRequest
+          ? 'photo_face_swap'
+          : 'template_video_generation',
+        workflow: String(template.workflow || template.type || 'generation')
       }
     } : {}),
     ...(isHiggsfieldVideoRequest ? {
@@ -18564,16 +18686,36 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
       : undefined;
 
   // Create Own (customer-uploaded video) always needs the explicit per-request confirmation.
-  // Preset scenes may rely on the one-time stored permission recorded for this user.
+  // Preset scenes may rely on the one-time stored permission recorded for this user ONLY when omitted.
+  // Explicit false or malformed non-boolean values ALWAYS fail closed, even with stored permission.
   const isPresetSceneRequest = Boolean(sceneId) && !sourceVideoBase64;
-  let faceSwapLikenessBasis: 'per_request' | 'stored_permission' | null = likenessConsentAccepted === true ? 'per_request' : null;
-  if (!faceSwapLikenessBasis && isPresetSceneRequest && (await getStoredLikenessPermission(user.id))) {
+  const fsConsentEval = evaluateLikenessConsentParam(likenessConsentAccepted);
+  if (fsConsentEval.status === 'rejected') {
+    return res.status(400).json({
+      error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
+      code: 'LIKENESS_CONSENT_REQUIRED',
+      stage: 'validation'
+    });
+  }
+  let faceSwapLikenessBasis: 'per_request' | 'stored_permission' | null = fsConsentEval.status === 'accepted' ? 'per_request' : null;
+  if (!faceSwapLikenessBasis && fsConsentEval.status === 'omitted' && isPresetSceneRequest && (await getStoredLikenessPermission(user.id))) {
     faceSwapLikenessBasis = 'stored_permission';
   }
   if (!faceSwapLikenessBasis) {
     return res.status(400).json({
       error: 'Please confirm that you have permission and consent to use the face(s) in this video before generating.',
       code: 'LIKENESS_CONSENT_REQUIRED',
+      stage: 'validation'
+    });
+  }
+
+  // FACE-SAFE Content Guard: check custom instructions BEFORE any FFmpeg trim, storage, or wallet debit.
+  const faceSwapInstructionGuard = evaluateContentGuardText(customInstructions);
+  if (!faceSwapInstructionGuard.allowed) {
+    return res.status(400).json({
+      error: faceSwapInstructionGuard.reason,
+      code: 'CONTENT_SAFETY_BLOCKED',
+      category: faceSwapInstructionGuard.category,
       stage: 'validation'
     });
   }
@@ -19100,9 +19242,11 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
         likenessConsent: {
           accepted: true,
           acceptedAt: nowIso,
-          version: 'v1',
+          version: LIKENESS_PERMISSION_VERSION,
           userId: user.id,
-          source: faceSwapLikenessBasis
+          source: faceSwapLikenessBasis,
+          purpose: isPresetSceneRequest ? 'preset_scene_face_swap' : 'create_own_video_face_swap',
+          workflow: String(sceneWorkflow || 'FACE_SWAP_VIDEO')
         },
         createdAt: nowIso,
         isAiGenerated: true,

@@ -23,25 +23,24 @@
 <p>AI Prime Studio can replace a face in a photo or video, so we want to be clear about what is in place today and what is only planned. Items marked <strong>Planned</strong> are <strong>not available yet</strong>. No safeguard can promise that misuse never happens, and nothing here is a guarantee of approval by any payment provider or app store.</p>
 <h3 id="safety-consent">1. Consent and your rights</h3>
 <p><strong>Available now</strong></p>
-<ul><li>Only upload faces, videos and audio that you own or have clear permission to use, including permission from every person shown or heard.</li>
-<li>In Create Own, you must tick a permission box before you can generate.</li>
-<li>For ready scenes, you accept a one-time likeness permission, which is recorded on our server against your account.</li>
+<ul><li>Only upload faces, videos and audio that you own or have clear permission to use, including permission from every person shown or heard (including Couple A/B templates).</li>
+<li>In Create Own, you must tick a permission box before you can generate, and our server rejects explicit false or missing confirmations before processing.</li>
+<li>For ready scenes and photo face swap templates, you accept a one-time likeness permission, which is verified server-side and recorded in your account consent audit log (UID, purpose, version, timestamp and workflow).</li>
 <li>AI Avatar photo and voice sample uploads record your explicit consent before they are saved.</li></ul>
 <p><strong>Planned (under evaluation)</strong></p>
-<ul><li>Stronger server-side checks that your consent is on record before each generation, with a fuller audit trail.</li>
-<li>A clearer confirmation that you hold the rights to your source video and audio.</li></ul>
+<ul><li>Stronger confirmation screens for source video and audio ownership where needed.</li></ul>
 <h3 id="safety-live-match">2. Live selfie verification: Coming Soon / Under evaluation</h3>
 <p><strong>This feature is not available today.</strong> AI Prime Studio does not currently ask for live selfies, run liveness detection or compare faces.</p>
 <p>We are evaluating an optional live selfie check that would confirm a real person is present (liveness detection) and compare that selfie with the face photo being used (1:1 face matching). The aim would be to lower the risk of someone using a face without permission. It would reduce risk, not remove it, and it would not be a complete identity verification.</p>
 <p>Before anything like this is introduced, we will complete technical and privacy validation, show a notice before any selfie is collected and update the Privacy Policy first.</p>
 <h3 id="safety-content">3. Content rules and reporting</h3>
 <p><strong>Available now</strong></p>
-<ul><li>Not allowed: sexually explicit or intimate content made without consent, content that sexually exploits children, fraud or scams, deceptive impersonation of a real person, and hateful or defamatory content.</li>
-<li>Every creation has a <strong>Report</strong> button in the app. Reports go to our safety review.</li>
-<li>Our AI processing providers may reject content that they flag as unsafe. That generation then fails.</li>
-<li>Finished results in the app are marked &ldquo;AI Generated &middot; AI Prime Studio&rdquo;. Please disclose AI-generated content when you share it.</li></ul>
+<ul><li>Not allowed: sexually explicit or intimate content made without consent, content that sexually exploits children, fraud or scams, deceptive impersonation of a real person, harassment, hateful or defamatory content, and unauthorized copyrighted use.</li>
+<li>Automated server-side text checks block high-confidence prohibited prompts or scripts before generation starts, and our AI processing providers may also reject content flagged as unsafe.</li>
+<li>Every creation has a <strong>Report</strong> button in the app. Reports go through a private admin safety review workflow (<code>OPEN &rarr; IN_REVIEW &rarr; ACTIONED / DISMISSED</code>).</li>
+<li>Finished photo and video results in the app viewer are marked &ldquo;AI Generated &middot; AI Prime Studio&rdquo;. Please disclose AI-generated content when you share it.</li></ul>
 <p><strong>Planned (under evaluation)</strong></p>
-<ul><li>Additional checks before generation and review of results.</li></ul>
+<ul><li>Additional automated media review checks.</li></ul>
 <h3 id="safety-privacy-data">4. Privacy and your media</h3>
 <p><strong>Available now</strong></p>
 <ul><li>Your photos, videos and audio are used to produce the result you asked for. They are not sold or published publicly by AI Prime Studio.</li>
@@ -53,10 +52,9 @@
 <h3 id="safety-payments">5. Payments and records</h3>
 <p><strong>Available now</strong></p>
 <ul><li>Payments are handled by third-party payment providers. We do not collect your card number, bank account details, Aadhaar number or UPI PIN.</li>
-<li>Each verified payment is recorded against your account with its order and payment reference, amount, status and time.</li>
-<li>Consent records and generation details are stored with your account, so activity can be checked if there is a complaint.</li></ul>
-<p><strong>Planned (under evaluation)</strong></p>
-<ul><li>A closer link between payment, consent and generation records for audits.</li></ul>
+<li>Each verified payment is recorded against your account with its order and payment reference, amount, currency, status and time, and credits are granted only after server-verified capture.</li>
+<li>The &#8377;1 Double Bonanza launch offer is preserved for future activation and is <strong>not currently purchasable</strong>.</li>
+<li>Consent records, credit ledger entries and generation details are linked in our read-only audit trace, so activity can be checked if there is a complaint.</li></ul>
 <p>A payment on its own does not prove that someone has the right to use a face or video. To report misuse, use the Report button or write to the contact address below.</p>
 <p>Guides: <a href="/face-swap-video.html">Face swap video</a>, <a href="/create-own-face-swap-video.html">Face swap in your own video</a>, <a href="/ai-avatar-studio.html">AI Avatar</a>, <a href="/ai-avatar-lip-sync.html">Lip sync and script</a>, <a href="/ai-video-templates.html">Video templates</a>, <a href="/new-year-2027-ai-video-templates.html">New Year 2027</a>, <a href="/ai-object-swap-video.html">Object swap</a>, <a href="/ai-motion-transfer-video.html">Motion transfer</a>, <a href="/ai-photo-templates.html">Photo templates</a>.</p>
 <p><a class="cta" href="/">Open AI Prime Studio</a></p>

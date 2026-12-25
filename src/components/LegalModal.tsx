@@ -73,16 +73,16 @@ export const LegalModal: React.FC = () => {
           {legalModal === 'privacy' && (
             <>
               <p>
-                <strong>1. Customer Media Usage:</strong> Photos, videos, and audio uploaded to AI Prime Studio (including face photos, source clips, avatar portraits, and optional voice samples) are processed solely to generate the output or avatar feature you request. Your personal media files are never sold or published publicly by AI Prime Studio.
+                <strong>1. Customer Media Usage:</strong> Photos, videos, and audio uploaded to AI Prime Studio (including face photos, source clips, Couple A/B photos, avatar portraits, and optional voice samples) are processed solely to generate the output or avatar feature you request. Your personal media files are never sold or published publicly by AI Prime Studio.
               </p>
               <p>
-                <strong>2. Third-Party AI Processing &amp; Storage:</strong> Depending on the feature or template you select, your requested inputs may be sent to configured third-party AI processing providers (such as Google Gemini, WaveSpeed AI, and configured video generation providers) solely to produce your requested output. Account records, credit ledger data, consent records, and metadata are stored in Firebase Firestore; media files are stored in Cloudflare R2 when configured on the server (or local server storage otherwise).
+                <strong>2. Third-Party AI Processing &amp; Storage:</strong> Depending on the feature or template you select, your requested inputs may be sent to configured third-party AI processing providers (such as Google Gemini, WaveSpeed AI, and configured video generation providers). Account records, credit ledger data, consent records, and metadata are stored in Firebase Firestore; private media files are stored in Cloudflare R2 when configured (or local server storage otherwise). Payments use Cashfree (when enabled) or Google Play Billing on Android, with historical Razorpay records retained only for legacy transactions.
               </p>
               <p>
-                <strong>3. Retention, Deletion &amp; Security:</strong> Network traffic uses encrypted HTTPS/TLS connections. Saved creations and avatar profiles remain in your account until you delete them. You can delete individual creations from your Creations gallery or permanently delete your account and linked media via <span className="text-[#d4af37]">/delete-account</span>. Minimum pseudonymized payment, report, and consent-audit records may be retained only as required for tax, fraud-prevention, or legal compliance.
+                <strong>3. Retention, Deletion &amp; Security:</strong> Network traffic uses encrypted HTTPS/TLS and private media is protected by server-side ownership checks. Saved creations and avatar profiles remain in your account until you delete them. Delete creations in My Creations or delete your account via <span className="text-[#d4af37]">/delete-account</span>. Minimal pseudonymized payment, report, and consent-audit records may be retained only as required for tax, fraud-prevention, or legal compliance.
               </p>
               <p>
-                <strong>4. Consent &amp; Contact:</strong> Only upload media you own or have clear permission to use. Unauthorized impersonation or misleading use of another person&apos;s identity or voice is prohibited. Contact: <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span>.
+                <strong>4. Biometric Verification &amp; Contact:</strong> AI Prime Studio does not currently collect live selfies, run liveness detection, or store biometric templates. For privacy requests, email <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span>.
               </p>
             </>
           )}
@@ -90,13 +90,13 @@ export const LegalModal: React.FC = () => {
           {legalModal === 'terms' && (
             <>
               <p>
-                <strong>1. Acceptable Use &amp; Consent:</strong> Only upload your own photos, videos, and audio, or media for which you have clear permission from the person shown or heard. Unauthorized impersonation, misleading use of another person&apos;s identity or voice, copyrighted material without authorization, sexually explicit material, hate speech, and defamatory depictions of real persons are prohibited.
+                <strong>1. Acceptable Use &amp; Consent:</strong> Only upload your own photos, videos, and audio, or media for which you have clear permission from every person shown or heard (including Couple A/B). Non-consensual intimate/explicit imagery, child sexual exploitation, unauthorized impersonation, fraud, scams, harassment, hate speech, defamatory depictions of real persons, and copyright infringement are strictly prohibited.
               </p>
               <p>
-                <strong>2. Subscriptions &amp; Autopay Mandates:</strong> Subscribing to the Double Bonanza plan authorizes an initial introductory payment of ₹1 for 24-hour trial access (40 credits valid for 24 hours), followed by recurring weekly subscription renewal charges of ₹499 for 400 credits (valid for 7 days) commencing after the trial period until cancelled. Creator Weekly (₹199 / 7 days, 230 credits) and Creator Monthly (₹998 / 30 days, 1,200 credits) renew at the cadence shown before payment. Unused subscription credits do not roll over. One-time top-up credits do not expire. Subscriptions may be cancelled via the User Profile screen or by contacting ai.prime.studio.pro@gmail.com.
+                <strong>2. Subscriptions &amp; Autopay Mandates:</strong> Double Bonanza (₹1 for 24-hour intro / 40 credits, then ₹499 every 7 days / 400 credits) is preserved as a launch offer and is <strong>currently pending payment activation (not purchasable)</strong>. Creator Weekly (₹199 / 7 days, 230 credits) and Creator Monthly (₹998 / 30 days, 1,200 credits) renew at the cadence shown before payment. Unused subscription credits do not roll over. One-time top-up credits do not expire. Cancel via Profile or ai.prime.studio.pro@gmail.com.
               </p>
               <p>
-                <strong>3. AI Disclosure:</strong> Finished AI Avatar videos display an AI-generated label in the app. You are responsible for disclosing that outputs are AI-generated when sharing them publicly or with others.
+                <strong>3. AI Disclosure &amp; Reporting:</strong> Generated photos and videos display an &ldquo;AI Generated &middot; AI Prime Studio&rdquo; label in the app viewer. Please disclose AI-generated content when sharing. Every creation has an in-app Report button reviewed by authorized administrators (OPEN &rarr; IN_REVIEW &rarr; ACTIONED / DISMISSED).
               </p>
             </>
           )}
@@ -107,13 +107,13 @@ export const LegalModal: React.FC = () => {
                 <strong>1. Automatic Generation Failure Refund:</strong> If a generation fails, times out, or encounters a server error, the credits reserved for it are automatically restored to your wallet ledger.
               </p>
               <p>
-                <strong>2. Subscription Cancellation:</strong> Cancelling your recurring plan stops future recurring charges once confirmed. You retain access to any unexpired credits in your account until the end of their validity period.
+                <strong>2. Pending, Duplicate &amp; Unverified Payments:</strong> Credits are granted only after server-verified payment capture. Pending, failed, or duplicate attempts never grant extra credits. The ₹1 Double Bonanza launch offer is preserved for future activation and is not currently purchasable.
               </p>
               <p>
-                <strong>3. Support &amp; Billing Disputes:</strong> If you experience any billing discrepancies, pending payments, or accidental double-charges, contact <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span> with your account email/phone and payment reference so our support team can review and resolve it. Completed credit generations are not automatically reversed for subjective style preferences.
+                <strong>3. Subscription Cancellation &amp; Disputes:</strong> Cancelling stops future renewals once confirmed; unexpired credits remain usable until expiry. For billing issues or double charges, contact <span className="text-[#d4af37]">ai.prime.studio.pro@gmail.com</span> with your payment reference. Completed generations are not automatically reversed for subjective style preferences.
               </p>
               <p>
-                <strong>4. Account Deletion &amp; AutoPay:</strong> Deleting your user profile deletes personal data, creations, and login access, but does not cancel active Google Play, bank, or UPI AutoPay mandates. Existing recurring subscriptions must be separately cancelled in Google Play Subscriptions or your UPI application/bank.
+                <strong>4. Account Deletion &amp; AutoPay:</strong> Deleting your user profile deletes personal data, creations, and login access, but does not cancel active Google Play, bank, or UPI AutoPay mandates. Cancel recurring subscriptions separately in Google Play Subscriptions or your UPI/bank app.
               </p>
             </>
           )}
@@ -185,7 +185,8 @@ export const LegalModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="pt-3 border-t border-white/10 text-right">
+        <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+          <span className="text-[11px] text-stone-500">Last updated: 2026-12-25</span>
           <button
             onClick={closeLegalModal}
             className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-colors"

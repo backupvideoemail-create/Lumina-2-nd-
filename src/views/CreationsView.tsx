@@ -187,7 +187,7 @@ export const CreationsView: React.FC = () => {
     e.stopPropagation();
     const shareData = {
       title: `${gen.templateTitle} · AI Prime Studio`,
-      text: `Created with ${gen.templateTitle} on AI Prime Studio`,
+      text: `AI-generated with ${gen.templateTitle} on AI Prime Studio`,
       url: window.location.href
     };
     if (navigator.share && navigator.canShare && navigator.canShare(shareData)) {

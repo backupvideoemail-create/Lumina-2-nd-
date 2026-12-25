@@ -140,7 +140,9 @@ function evalRuleOnPath(params: {
           return true;
         }
       } else if (block.pattern === '/reports/{reportId}') {
+        const isValidDocId = typeof params.docId === 'string' && params.docId.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(params.docId);
         if (c.expr === 'isAdmin()' && isAdmin()) return true;
+        if (c.expr === 'isAdmin() && isValidId(reportId)' && isAdmin() && isValidDocId) return true;
       } else if (block.pattern === '/templates/{templateId}' || block.pattern === '/config/{configId}') {
         if (c.expr === 'true') return true;
         if (c.expr === 'isAdmin()' && isAdmin()) return true;

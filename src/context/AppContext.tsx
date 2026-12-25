@@ -341,6 +341,8 @@ interface AppContextType {
   /** Server-selected gateway for NEW checkouts (read-only; the server decides, never the client). */
   paymentProvider: 'cashfree' | 'unavailable';
   cashfreeMode: 'sandbox' | 'production';
+  /** Read-only flag reflecting server env CASHFREE_SUBSCRIPTIONS_ENABLED && CASHFREE_DOUBLE_BONANZA_ENABLED. */
+  doubleBonanzaAvailable: boolean;
   initiateCheckout: (type: 'plan' | 'topup', itemId: string, provider?: 'cashfree', phone?: string) => Promise<{ success: boolean; orderId?: string; subscriptionId?: string; customerId?: string; shortUrl?: string; isAutoPay?: boolean; alreadyReconciled?: boolean; code?: string; pendingPayment?: PendingIntroPaymentSummary; error?: string; provider?: 'cashfree'; paymentSessionId?: string; subscriptionSessionId?: string; cashfreeMode?: 'sandbox' | 'production' }>;
   verifyPayment: (orderId: string, type: 'plan' | 'topup', itemId: string, provider?: string, paymentId?: string, signature?: string, subscriptionId?: string) => Promise<{ success: boolean; error?: string }>;
   reconcilePayment: (paymentId?: string, subscriptionId?: string, orderId?: string) => Promise<{ success: boolean; message?: string; error?: string }>;
@@ -995,6 +997,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isPaying, setIsPaying] = useState(false);
   const [paymentProvider, setPaymentProvider] = useState<'cashfree' | 'unavailable'>('unavailable');
   const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('sandbox');
+  const [doubleBonanzaAvailable, setDoubleBonanzaAvailable] = useState<boolean>(false);
 
   // High-Intent Action & Auth Modal
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -1222,6 +1225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (parsed.data.plans) setPlans(parsed.data.plans);
           if (parsed.data.topUps) setTopUps(parsed.data.topUps);
           setPaymentProvider(parsed.data.provider === 'cashfree' ? 'cashfree' : 'unavailable');
+          setDoubleBonanzaAvailable(parsed.data.doubleBonanzaAvailable === true);
           if (parsed.data.cashfreeMode === 'production' || parsed.data.cashfreeMode === 'sandbox') {
             setCashfreeMode(parsed.data.cashfreeMode);
           }
@@ -4061,6 +4065,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isPaying,
         paymentProvider,
         cashfreeMode,
+        doubleBonanzaAvailable,
         initiateCheckout,
         verifyPayment,
         reconcilePayment,

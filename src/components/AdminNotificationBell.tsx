@@ -51,8 +51,10 @@ export interface AdminContentReportItem {
   id: string;
   reason?: string;
   details?: string;
+  status?: 'OPEN' | 'IN_REVIEW' | 'ACTIONED' | 'DISMISSED';
   templateId?: string;
   templateTitle?: string;
+  workflow?: string;
   createdAt?: string;
   timestamp?: string;
 }
