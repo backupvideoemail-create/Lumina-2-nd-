@@ -64,3 +64,7 @@ The Owner created the property (ID recorded privately in the SEO Status Notion p
 
 ## D. Social drafts and stills
 `docs/seo/social/SOCIAL_DRAFTS.md` updated in place (Medium x2, LinkedIn x3, Reddit x2, media table with alt text and crop notes). 8 privacy-cropped stills in `docs/seo/social/media/` from the Owner's recording (576x1280 source, 2x upscaled to 1152 wide; admin banners, credit amounts, balances, status bar and account details removed). The raw recording is not committed. A native HD recording is needed for sharper images. All DRAFT / UNPUBLISHED.
+
+
+## Addendum 2026-12-25 — FACE-SAFE publication (PR from `main` @ `27d2ca2`)
+Public safety content now reflects FACE-SAFE v1.0 (six implemented controls, LIVE-MATCH pending). Live post-deploy audit (17 URLs, OG, manifest, routing/404, Lighthouse, Search Console) is still pending an Owner deploy. Google policy pages and Search guidance were re-read on 2026-12-25 (stored copies); see `docs/PLAY_READINESS_AUDIT_2026-12-07.md` section 9.

@@ -22,3 +22,7 @@ One website, one app, one catalog, one pricing system. No thin near-duplicate pa
 - Marginal: 02 preset scene vs Create Own (comparison; publish only if Search Console shows comparison queries); 06 cinematic photo (the how-to page already exists as /how-to-make-cinematic-ai-photo.html, no duplicate).
 - Do not publish: 05 object swap vs motion transfer (near-zero Trends interest, would be thin).
 - Keyword page map: KEYWORD_PAGE_MATRIX_INDIA.md. Closeout evidence: FINAL_CLOSEOUT_2026-12-21.md.
+
+
+## Update 2026-12-25
+Differentiators to keep in copy (no keyword stuffing, no mass query-variation pages, per Google's AI search and spam guidance): AI Face Swap Video, Create Own source-video upload, AI Avatar Studio, Sing/Lip-Sync, Speak My Script, and consent safeguards. Safety/trust content lives on one central page (`/faq.html#safety-privacy`); feature pages carry one short consent note linking to it. No separate thin safety pages. LIVE-MATCH is never advertised as available.
