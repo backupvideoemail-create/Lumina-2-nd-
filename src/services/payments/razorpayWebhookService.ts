@@ -461,7 +461,8 @@ export async function processRazorpayWebhookEvent(params: {
       `Subscription Activated: ${resolvedPlan.name} (₹${resolvedPlan.price})`,
       referenceId,
       'purchase',
-      resolvedPlan.id
+      resolvedPlan.id,
+      { channel: 'WEB' }
     );
 
     const nowIso = new Date().toISOString();
@@ -649,7 +650,7 @@ export async function processRazorpayWebhookEvent(params: {
       };
     }
 
-    await db.creditWallet(user.id, creditsToAdd, creditDescription, paymentId || effectiveSubId || orderId, grantType, resolvedItemId);
+    await db.creditWallet(user.id, creditsToAdd, creditDescription, paymentId || effectiveSubId || orderId, grantType, resolvedItemId, { channel: 'WEB' });
 
     const nowIso = new Date().toISOString();
     if (storedPayment) {
@@ -798,7 +799,8 @@ export async function processRazorpayWebhookEvent(params: {
       `AI Prime AutoPay Renewal (${sub?.planName || plan?.name || 'Trail Offer'}) (₹${plan?.renewalPrice || 499})`,
       paymentId || eventId,
       'subscription',
-      sub?.planId || plan?.id || 'plan_intro_daily'
+      sub?.planId || plan?.id || 'plan_intro_daily',
+      { channel: 'WEB' }
     );
 
     await db.recordPayment({
@@ -1449,7 +1451,8 @@ export async function reconcileCustomerRazorpayPayment(params: {
     `Reconciled ${plan.name} (₹${rzpPay.amount / 100})`,
     referenceId,
     grantType,
-    plan.id
+    plan.id,
+    { channel: 'WEB' }
   );
   await db.markWebhookProcessed(`reconcile_${referenceId}`);
   if (paymentRecordType !== 'recurring_renewal' && effectiveSubId) {

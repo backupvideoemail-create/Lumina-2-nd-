@@ -20,6 +20,7 @@ export interface GooglePlayVerificationResult {
   consumptionPending?: boolean;
   isIntroOffer?: boolean;
   basePlanId?: string;
+  offerId?: string;
   expiryTime?: string;
   lineItems?: any[];
 }
@@ -244,6 +245,7 @@ class GooglePlayService {
             acknowledgementPending: false,
             isIntroOffer,
             basePlanId,
+            offerId,
             expiryTime,
             lineItems: subData.lineItems
           };

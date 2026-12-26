@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { getDisplayedSpendableBalance } from '../utils/walletDisplay';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -701,7 +702,7 @@ export const TemplateDetailModal: React.FC = () => {
   if (!selectedTemplate) return null;
 
   const tpl = selectedTemplate;
-  const userBalance = wallet?.balance ?? 0;
+  const userBalance = getDisplayedSpendableBalance(wallet);
   const tplCapability = resolveTemplateCapability(tpl);
   const isSmartTemplate = tplCapability.isSmartCanvas || Boolean((tpl as any).smartAssetRole);
 

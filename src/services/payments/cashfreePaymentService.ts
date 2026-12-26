@@ -591,7 +591,8 @@ async function settleCashfreeOrderUnlocked(
         `Top-up: ${pack.name} (₹${pack.price}) via Cashfree`,
         refId,
         'topup',
-        pack.id
+        pack.id,
+        { channel: 'WEB' }
       );
       creditsAdded = grant && grant.id !== 'duplicate_prevented' ? pack.credits : 0;
     }
@@ -778,7 +779,7 @@ async function settleCashfreeSubscriptionUnlocked(
           c.kind === 'auth'
             ? `Subscription: ${plan.name} (₹${plan.price}) via Cashfree`
             : `AutoPay cycle: ${plan.name} (₹${plan.renewalPrice}) via Cashfree`;
-        const grant = await db.creditWallet(userId, c.credits, description, c.refId, c.kind === 'auth' ? 'purchase' : 'subscription', plan.id);
+        const grant = await db.creditWallet(userId, c.credits, description, c.refId, c.kind === 'auth' ? 'purchase' : 'subscription', plan.id, { channel: 'WEB' });
         if (grant && grant.id !== 'duplicate_prevented') creditsAdded += c.credits;
       }
 

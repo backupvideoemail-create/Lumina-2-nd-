@@ -1705,13 +1705,21 @@ async function runSystemVerification() {
     'src/services/payments/razorpayAdapter.ts': '0238358be2a81bc09a2a9a743479f6a7d2073cb7d78001deb5921f4cbbd21255',
     // Updated for the Cashfree migration (placeholder adapter replaced by the real implementation); razorpayAdapter.ts hash is unchanged.
     'src/services/payments/cashfreeAdapter.ts': '4947ef6166559ce2039bb40804fffde6554b71f986eef168afccf661ee1a7798',
-    'src/services/billing/googlePlayService.ts': '9a5fa62428df7eac9810718a93467fbef935a225c971d4c7e36bba7773595060',
+    // Updated after reviewing the 2-line Subscriptions v2 offerId propagation fix (GooglePlayVerificationResult.offerId + returned offerDetails.offerId).
+    'src/services/billing/googlePlayService.ts': '3004d28d183562d2b23410cf674e34e5bb7cd74d08f5069005241d7fce193675',
     'src/services/config/pricingAndConfig.ts': 'bd94bd5c70ba201006c400086a7e4ab223cc38ac9cf6421f4a5a486d04643d83'
   };
   for (const [file, hash] of Object.entries(expectedHashes)) {
     const actual = hashFile(file);
     assert(actual === hash, `27.13 Protected hash verified: ${file}`);
   }
+  const gpOfferCheckSrc = fs.readFileSync(pathUtil.resolve(process.cwd(), 'src/services/billing/googlePlayService.ts'), 'utf8');
+  assert(
+    gpOfferCheckSrc.includes('offerId?: string;') &&
+      gpOfferCheckSrc.includes('basePlanId,') &&
+      gpOfferCheckSrc.includes('offerId,'),
+    '27.13b googlePlayService.ts explicitly returns basePlanId and offerId from Subscriptions v2 response'
+  );
 
   // =========================================================================
   // SUITE 28: PWA, TWA, SHARED-ACCOUNT SYNC & FINANCIAL INTEGRITY
@@ -3938,10 +3946,10 @@ async function runSystemVerification() {
     name: 'Suite 47 Recovery User',
     skipBackgroundSync: true
   });
-  await prodDb.creditWallet(testUser47.user.id, 500, 'topup', 'Suite 47 test topup');
+  await prodDb.creditWallet(testUser47.user.id, 500, 'topup', 'Suite 47 test topup', 'topup', 'topup_399', { channel: 'WEB' });
   const balanceBeforeReserve47 = prodDb.getWallet(testUser47.user.id).balance;
   const oldGenId47 = `gen_fsv_recovery_${Date.now()}`;
-  const reserveOk47 = await prodDb.reserveCredits(testUser47.user.id, 100, 'Suite 47 FaceSwap reserve', oldGenId47);
+  const reserveOk47 = await prodDb.reserveCredits(testUser47.user.id, 100, 'Suite 47 FaceSwap reserve', oldGenId47, { channel: 'WEB' });
   assert(reserveOk47 === true, '47.1a Reserved 100 credits for recovery job test');
 
   const oldCreatedIso47 = new Date(Date.now() - 10 * 60 * 1000).toISOString(); // 10 minutes ago (>5m!)
@@ -4385,15 +4393,15 @@ async function runSystemVerification() {
     );
 
     // 48.3b Credit on Legacy Cloud Run + duplicate webhook replay on New Cloud Run yields exact-once credits
-    await legacyCloudRunDb48.creditWallet(crossUser48.user.id, 75, 'Top-Up Webhook: Mini Pack', crossPayId48, 'topup', 'topup_99');
+    await legacyCloudRunDb48.creditWallet(crossUser48.user.id, 75, 'Top-Up Webhook: Mini Pack', crossPayId48, 'topup', 'topup_99', { channel: 'WEB' });
     await legacyCloudRunDb48.markWebhookProcessed(`evt_cross_${crossPayId48}`);
     const dupCheckOnNew48 = await newCloudRunDb48.isWebhookProcessed(`evt_cross_${crossPayId48}`);
     const dupPayCheckOnNew48 = await newCloudRunDb48.isPaymentProcessed(crossPayId48);
-    await newCloudRunDb48.creditWallet(crossUser48.user.id, 75, 'Duplicate Replay Attempt', crossPayId48, 'topup', 'topup_99');
+    await newCloudRunDb48.creditWallet(crossUser48.user.id, 75, 'Duplicate Replay Attempt', crossPayId48, 'topup', 'topup_99', { channel: 'WEB' });
 
     // Reserve on New Cloud Run & Refund on Legacy Cloud Run -> exact-once restoration
     const crossRefGenId48 = `gen_cross_ref_${Date.now()}`;
-    const reservedCross48 = await newCloudRunDb48.reserveCredits(crossUser48.user.id, 25, 'Cross-service reserve', crossRefGenId48);
+    const reservedCross48 = await newCloudRunDb48.reserveCredits(crossUser48.user.id, 25, 'Cross-service reserve', crossRefGenId48, { channel: 'WEB' });
     await legacyCloudRunDb48.refundCredits(crossUser48.user.id, 25, 'Cross-service refund', crossRefGenId48);
     await newCloudRunDb48.refundCredits(crossUser48.user.id, 25, 'Duplicate cross-service refund', crossRefGenId48);
     const walletDocAfter48 = await (adminFirestoreDb as any).collection('wallets').doc(crossUser48.user.id).get();
@@ -4538,10 +4546,10 @@ async function runSystemVerification() {
       email: 'suite49.p0@test.local',
       name: 'Suite 49 Tester'
     });
-    await db49A.creditWallet(user49.user.id, 100, 'Suite 49 Seed Credits', `seed_49_${Date.now()}`, 'purchase');
+    await db49A.creditWallet(user49.user.id, 100, 'Suite 49 Seed Credits', `seed_49_${Date.now()}`, 'purchase', undefined, { channel: 'WEB' });
 
     // Reserve awaited returns false when insufficient -> 0 balance drift
-    const overReserve49 = await db49A.reserveCredits(user49.user.id, 250, 'Too expensive', `gen_over_${Date.now()}`);
+    const overReserve49 = await db49A.reserveCredits(user49.user.id, 250, 'Too expensive', `gen_over_${Date.now()}`, { channel: 'WEB' });
     const afterOverBalance49 = (await db49A.getWalletAuthoritative(user49.user.id)).balance;
     assert(
       overReserve49 === false && afterOverBalance49 === 100,
@@ -4601,7 +4609,7 @@ async function runSystemVerification() {
 
     // 49.3 Idempotent refund + refund_pending -> refunded recovery simulation
     const refundGenId49 = `gen_refund_49_${Date.now()}`;
-    const reservedForRefund49 = await db49A.reserveCredits(user49.user.id, 30, 'Suite 49 Refund Gen', refundGenId49);
+    const reservedForRefund49 = await db49A.reserveCredits(user49.user.id, 30, 'Suite 49 Refund Gen', refundGenId49, { channel: 'WEB' });
     await db49A.addGenerationAsync({
       id: refundGenId49,
       userId: user49.user.id,
@@ -4715,7 +4723,7 @@ async function runSystemVerification() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     });
-    await db49B.creditWallet(user49.user.id, 50, 'Container B Top-Up', `topup_49_${Date.now()}`, 'topup');
+    await db49B.creditWallet(user49.user.id, 50, 'Container B Top-Up', `topup_49_${Date.now()}`, 'topup', undefined, { channel: 'WEB' });
 
     // Container A still has stale RAM ('trial', 'pending', 100) — authoritative getters MUST bypass stale RAM and read Firestore
     const freshSubA49 = await db49A.getSubscriptionAuthoritative(user49.user.id);
@@ -4725,8 +4733,8 @@ async function runSystemVerification() {
       freshSubA49?.status === 'cancelled' &&
         freshPayA49?.status === 'captured' &&
         freshWalA49.balance === 150 &&
-        serverSrc49.includes('const wallet = await prodDb.getWalletAuthoritative(user.id);\n    const subscription = await prodDb.getSubscriptionAuthoritative(user.id);') &&
-        serverSrc49.includes('const wallet = await prodDb.getWalletAuthoritative(user.id);\n  const activeSubscription = await prodDb.getSubscriptionAuthoritative(user.id);'),
+        serverSrc49.includes('const walletRaw = await prodDb.getWalletAuthoritative(user.id);\n    const sessionAttestation = await resolveAuthorizedSpendChannel(req, user.id);\n    const wallet = attachChannelWalletView(walletRaw,') &&
+        serverSrc49.includes('const walletRaw = await prodDb.getWalletAuthoritative(user.id);\n  const meAttestation = await resolveAuthorizedSpendChannel(req, user.id);\n  const wallet = attachChannelWalletView(walletRaw,'),
       `49.4 Cross-Cloud-Run stale cache eliminated: Container A sees fresh Firestore status (sub=${freshSubA49?.status}, pay=${freshPayA49?.status}, wallet=${freshWalA49.balance})`
     );
 
@@ -5436,7 +5444,7 @@ async function runSystemVerification() {
     name: 'Suite 52 Customer',
     skipBackgroundSync: true
   });
-  await db52.creditWallet(custUser52.user.id, 5000, 'Suite 52 Test Credits', `seed_52_${Date.now()}`, 'purchase');
+  await db52.creditWallet(custUser52.user.id, 5000, 'Suite 52 Test Credits', `seed_52_${Date.now()}`, 'purchase', undefined, { channel: 'WEB' });
 
   const httpServer52 = http52.createServer(serverApp52);
   await new Promise<void>((resolve) => httpServer52.listen(0, '127.0.0.1', () => resolve()));
@@ -5756,6 +5764,9 @@ async function runSystemVerification() {
       );
 
       // 54.2 /api/generations/create multi-part (17s) exact sequence
+      const { __setPlatformAttestationVerifierForTest: setAttest54 } = await import('../src/services/security/platformAttestation.ts');
+      setAttest54(() => ({ verified: true, channel: 'WEB', source: 'test_override', reason: 'Suite 54 verified WEB test' }));
+      try {
       eventLog54.length = 0;
       const genCreateRes = await fetch(`${baseUrl52}/api/generations/create`, {
         method: 'POST',
@@ -5820,6 +5831,9 @@ async function runSystemVerification() {
           fsSubmit2Idx > fsSubmit1Idx,
         `54.3 /api/faceswap/generate executes exact order: reserve -> all part persist -> provider submits (${eventLog54.join(' -> ')})`
       );
+      } finally {
+        setAttest54(null);
+      }
 
       // =====================================================================
       // SUITE 55: TEMPLATE RECIPE VALIDATION, SEED DRAFT GUARD & PROVENANCE
@@ -6452,7 +6466,7 @@ async function runSystemVerification() {
     name: 'Suite 58 Customer',
     skipBackgroundSync: true
   });
-  await db58.creditWallet(cust58.user.id, 2000, 'Suite 58 Seed', `seed_58_${Date.now()}`, 'purchase');
+  await db58.creditWallet(cust58.user.id, 2000, 'Suite 58 Seed', `seed_58_${Date.now()}`, 'purchase', undefined, { channel: 'WEB' });
 
   const tinyPng58 = `data:image/png;base64,${Buffer.from(
     new Resvg58('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#d4af37"/></svg>').render().asPng()
@@ -6675,6 +6689,8 @@ async function runSystemVerification() {
     let okFs58Body: any = {};
     let fsReserveDelta58 = 0;
     let fsProviderDelta58 = 0;
+    const { __setPlatformAttestationVerifierForTest: setAttest58 } = await import('../src/services/security/platformAttestation.ts');
+    setAttest58(() => ({ verified: true, channel: 'WEB', source: 'test_override', reason: 'Suite 58 verified WEB test' }));
     try {
       const okGen58Res = await fetch(`${baseUrl58}/api/generations/create`, {
         method: 'POST',
@@ -6712,6 +6728,7 @@ async function runSystemVerification() {
       fsReserveDelta58 = reserveCalls58 - resBeforeFs;
       fsProviderDelta58 = providerCalls58 - provBeforeFs;
     } finally {
+      setAttest58(null);
       console.log = origLog58;
       console.warn = origWarn58;
       console.error = origErr58;
@@ -6756,17 +6773,23 @@ async function runSystemVerification() {
     (db58 as any).addGenerationAsync = async () => {
       throw new Error('Simulated DB generation persist outage');
     };
-    const persistFailRes58 = await fetch(`${baseUrl58}/api/faceswap/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cust58.token}` },
-      body: JSON.stringify({
-        sceneId: scene58.id,
-        faceReferenceBase64List: [tinyPng58],
-        durationSeconds: 7,
-        resolution: '480p',
-        likenessConsentAccepted: true
-      })
-    });
+    setAttest58(() => ({ verified: true, channel: 'WEB', source: 'test_override', reason: 'Suite 58d verified WEB test' }));
+    let persistFailRes58: Response;
+    try {
+      persistFailRes58 = await fetch(`${baseUrl58}/api/faceswap/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cust58.token}` },
+        body: JSON.stringify({
+          sceneId: scene58.id,
+          faceReferenceBase64List: [tinyPng58],
+          durationSeconds: 7,
+          resolution: '480p',
+          likenessConsentAccepted: true
+        })
+      });
+    } finally {
+      setAttest58(null);
+    }
     const balAfterPersistFail58 = db58.getWallet(cust58.user.id).balance;
     (db58 as any).addGenerationAsync = origAddGen58;
     assert(

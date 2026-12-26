@@ -1,4 +1,5 @@
 import { safeParseJsonResponse } from '../context/AppContext';
+import { protectedApiFetch } from './apiClient';
 
 export const PENDING_AUTH_ACTION_STORAGE_KEY = 'lumina_pending_auth_action';
 export const REDIRECT_AUTH_IN_PROGRESS_KEY = 'lumina_auth_redirect_pending';
@@ -172,7 +173,7 @@ export async function exchangeFirebaseSessionWithRetry(
   let attempt = 0;
   while (attempt <= maxRetries) {
     try {
-      const res = await fetch('/api/auth/firebase-session', {
+      const res = await protectedApiFetch('/api/auth/firebase-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

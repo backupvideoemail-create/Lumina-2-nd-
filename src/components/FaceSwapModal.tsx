@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { getDisplayedSpendableBalance } from '../utils/walletDisplay';
 import {
   X,
   Sparkles,
@@ -360,7 +361,7 @@ export const FaceSwapModal: React.FC = () => {
 
   if (!faceSwapModalOpen) return null;
 
-  const userBalance = wallet?.balance ?? 0;
+  const userBalance = getDisplayedSpendableBalance(wallet);
   const hasCredits = isVerifiedAdminUser || (calculatedCredits > 0 && userBalance >= calculatedCredits);
 
   // Handle Video Upload (Unified 25MB MP4/MOV limit)

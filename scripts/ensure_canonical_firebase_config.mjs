@@ -61,9 +61,15 @@ export function ensureCanonicalFirebaseConfig(options = {}) {
   }
 
   const previousDatabaseId = String(parsed?.firestoreDatabaseId || '').trim();
+  const checkOnly = Boolean(options.checkOnly);
   let healed = false;
 
   if (previousDatabaseId !== CANONICAL_FIRESTORE_DATABASE_ID) {
+    if (checkOnly) {
+      throw new Error(
+        `CRITICAL_FIREBASE_LOCK: Committed firebase-applet-config.json has drifted firestoreDatabaseId='${previousDatabaseId || 'UNSET'}' (expected '${CANONICAL_FIRESTORE_DATABASE_ID}'). Fix the committed file directly; --check refuses to auto-heal.`
+      );
+    }
     parsed.firestoreDatabaseId = CANONICAL_FIRESTORE_DATABASE_ID;
     const serialized = JSON.stringify(parsed, null, 2) + '\n';
     const tmpPath = `${configPath}.tmp.${process.pid}`;
@@ -78,6 +84,7 @@ export function ensureCanonicalFirebaseConfig(options = {}) {
   return {
     ok: true,
     healed,
+    checkOnly,
     projectId,
     projectNumber: senderId || CANONICAL_FIREBASE_PROJECT_NUMBER,
     previousDatabaseId: previousDatabaseId || 'UNSET',
@@ -94,10 +101,13 @@ const isCliEntry =
 
 if (isCliEntry) {
   try {
-    const result = ensureCanonicalFirebaseConfig();
+    const checkOnly =
+      process.argv.includes('--check') ||
+      String(process.env.FAIL_ON_CANONICAL_DRIFT || '').toLowerCase() === 'true';
+    const result = ensureCanonicalFirebaseConfig({ checkOnly });
     if (!result.healed) {
       console.log(
-        `[canonical-firebase-guard] Verified locked canonical target: ${result.projectId} (#${result.projectNumber}) / ${result.firestoreDatabaseId}`
+        `[canonical-firebase-guard] Verified locked canonical target${checkOnly ? ' (strict --check, no auto-heal)' : ''}: ${result.projectId} (#${result.projectNumber}) / ${result.firestoreDatabaseId}`
       );
     }
   } catch (err) {

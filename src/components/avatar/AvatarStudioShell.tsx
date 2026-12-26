@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Lock, ArrowLeft } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AiAvatarProfile } from '../../types';
+import { getDisplayedSpendableBalance } from '../../utils/walletDisplay';
 import { AvatarHomeScreen } from './AvatarHomeScreen';
 import { CreateAvatarScreen } from './CreateAvatarScreen';
 import { SpeakScriptScreen } from './SpeakScriptScreen';
@@ -185,7 +186,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     return (
       <SpeakScriptScreen
         avatars={savedAvatars}
-        walletBalance={wallet?.balance ?? 0}
+        walletBalance={getDisplayedSpendableBalance(wallet)}
         isVerifiedAdminUser={isVerifiedAdminUser}
         isAuthenticated={isAuthenticated}
         isDemoMode={isDemoMode}
@@ -226,7 +227,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     return (
       <LipSyncScreen
         avatars={savedAvatars}
-        walletBalance={wallet?.balance ?? 0}
+        walletBalance={getDisplayedSpendableBalance(wallet)}
         isVerifiedAdminUser={isVerifiedAdminUser}
         isAuthenticated={isAuthenticated}
         isDemoMode={isDemoMode}
@@ -254,7 +255,7 @@ export const AvatarStudioShell: React.FC<AvatarStudioShellProps> = ({ onBackToSt
     return (
       <CustomLookAvatarScreen
         avatars={savedAvatars}
-        walletBalance={wallet?.balance ?? 0}
+        walletBalance={getDisplayedSpendableBalance(wallet)}
         isVerifiedAdminUser={isVerifiedAdminUser}
         isAuthenticated={isAuthenticated}
         isGateOff={isGateOff}

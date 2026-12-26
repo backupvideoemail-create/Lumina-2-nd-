@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getDisplayedSpendableBalance } from '../utils/walletDisplay';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -961,7 +962,7 @@ export const GenerationViewerModal: React.FC = () => {
       refreshUserData={refreshUserData}
       refreshGenerations={refreshGenerations}
       createGeneration={createGeneration}
-      walletBalance={wallet?.balance}
+      walletBalance={getDisplayedSpendableBalance(wallet)}
       setInsufficientCreditsModal={setInsufficientCreditsModal}
       onMinimize={minimizeActiveGeneration}
       notifyWhenReadyEnabled={notifyWhenReadyEnabled}

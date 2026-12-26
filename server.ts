@@ -69,6 +69,11 @@ import { razorpayAdapter } from './src/services/payments/razorpayAdapter.ts';
 import { cashfreeAdapter } from './src/services/payments/cashfreeAdapter.ts';
 import { paymentRouter } from './src/services/payments/paymentRouter.ts';
 import {
+  resolveAuthorizedSpendChannel,
+  getSpendableWalletBalance,
+  attachChannelWalletView
+} from './src/services/security/platformAttestation.ts';
+import {
   createCashfreeCheckout,
   reconcileCashfreeForUser,
   processCashfreeWebhook,
@@ -2010,7 +2015,9 @@ app.post('/api/auth/firebase-session', rateLimit(60000, 20), async (req, res) =>
 
     const isUserAdmin = isServerVerifiedAdmin(user);
     try {
-    const wallet = await prodDb.getWalletAuthoritative(user.id);
+    const walletRaw = await prodDb.getWalletAuthoritative(user.id);
+    const sessionAttestation = await resolveAuthorizedSpendChannel(req, user.id);
+    const wallet = attachChannelWalletView(walletRaw, sessionAttestation.verified ? sessionAttestation.channel : null);
     const subscription = await prodDb.getSubscriptionAuthoritative(user.id);
 
     return res.json({
@@ -2138,7 +2145,9 @@ app.get('/api/auth/me', async (req, res) => {
   const isAdmin = isServerVerifiedAdmin(user);
   const likedTemplates = prodDb.getUserLikedTemplates(user.id);
   try {
-  const wallet = await prodDb.getWalletAuthoritative(user.id);
+  const walletRaw = await prodDb.getWalletAuthoritative(user.id);
+  const meAttestation = await resolveAuthorizedSpendChannel(req, user.id);
+  const wallet = attachChannelWalletView(walletRaw, meAttestation.verified ? meAttestation.channel : null);
   const activeSubscription = await prodDb.getSubscriptionAuthoritative(user.id);
   const hasActivePlan = isSubscriptionEntitled(activeSubscription);
   const introOfferState = await prodDb.getIntroOfferStateAuthoritative(user.id);
@@ -6385,13 +6394,25 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
   // 2. Wallet check + deterministic 4-credit reservation BEFORE any provider call
   const hsRunId = `phs_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   if (!isAdminUser && requiredCredits > 0) {
+    const channelAuth = await resolveAuthorizedSpendChannel(req, user.id);
+    if (!channelAuth.verified || !channelAuth.channel) {
+      return res.status(403).json({
+        error: channelAuth.reason,
+        code: channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED',
+        stage: 'platform_attestation',
+        zeroCreditsDeducted: true
+      });
+    }
+    const spendChannel = channelAuth.channel;
     const walletCheck = await prodDb.getWalletAuthoritative(user.id);
-    if (walletCheck.balance < requiredCredits) {
+    const channelBalance = getSpendableWalletBalance(walletCheck, spendChannel);
+    if (channelBalance < requiredCredits) {
       return res.status(402).json({
-        error: `Insufficient credits. Need ${requiredCredits} credits, balance is ${walletCheck.balance}.`,
+        error: `Insufficient ${spendChannel} credits. Need ${requiredCredits} credits, spendable ${spendChannel} balance is ${channelBalance}.`,
         code: 'INSUFFICIENT_CREDITS',
+        channel: spendChannel,
         requiredCredits,
-        currentBalance: walletCheck.balance,
+        currentBalance: channelBalance,
         zeroCreditsDeducted: true
       });
     }
@@ -6400,12 +6421,13 @@ app.post('/api/ai-avatar/profiles/:profileId/prepare-custom-look', requireAuth, 
       requiredCredits,
       `AI Avatar Look Setup (${template.title})`,
       hsRunId,
-      { deterministicTxId: true }
+      { deterministicTxId: true, channel: spendChannel }
     );
     if (!reserved) {
       return res.status(402).json({
-        error: 'Insufficient credits to start look setup.',
+        error: `Insufficient ${spendChannel} credits to start look setup.`,
         code: 'INSUFFICIENT_CREDITS',
+        channel: spendChannel,
         requiredCredits,
         zeroCreditsDeducted: true
       });
@@ -8882,15 +8904,28 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         });
       }
     } else if (!isAuthorizedAdmin) {
+      const channelAuth = await resolveAuthorizedSpendChannel(req, user.id);
+      if (!channelAuth.verified || !channelAuth.channel) {
+        await releasePreSubmitLockIfNeeded(403, channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED', channelAuth.reason);
+        return res.status(403).json({
+          error: channelAuth.reason,
+          code: channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED',
+          stage: 'platform_attestation',
+          zeroCreditsDeducted: true
+        });
+      }
+      const spendChannel = channelAuth.channel;
       const walletCheck = await prodDb.getWalletAuthoritative(user.id);
-      if (walletCheck.balance < requiredCredits) {
-        const insuffMsg = `Insufficient credits. Need ${requiredCredits} credits, balance is ${walletCheck.balance}.`;
+      const channelBalance = getSpendableWalletBalance(walletCheck, spendChannel);
+      if (channelBalance < requiredCredits) {
+        const insuffMsg = `Insufficient ${spendChannel} credits. Need ${requiredCredits} credits, spendable ${spendChannel} balance is ${channelBalance}.`;
         await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', insuffMsg);
         return res.status(402).json({
           error: insuffMsg,
           code: 'INSUFFICIENT_CREDITS',
+          channel: spendChannel,
           requiredCredits,
-          currentBalance: walletCheck.balance,
+          currentBalance: channelBalance,
           zeroCreditsDeducted: true
         });
       }
@@ -8903,7 +8938,7 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
             requiredCredits,
             isModeB ? `AI Avatar Speak Script (${profile.name})` : `AI Avatar Lip-Sync (${profile.name})`,
             genId,
-            { deterministicTxId: true }
+            { deterministicTxId: true, channel: spendChannel }
           );
         } catch (reserveErr: any) {
           if (isAvatarSimulatedCrash(reserveErr)) throw reserveErr;
@@ -8917,11 +8952,12 @@ app.post('/api/ai-avatar/generate', requireAuth, rateLimit(60000, 15), async (re
         }
         if (!reserved) {
           reserveReached = false;
-          const currentBal = (await prodDb.getWalletAuthoritative(user.id)).balance;
-          await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', 'Insufficient credits to start generation.');
+          const currentBal = getSpendableWalletBalance(await prodDb.getWalletAuthoritative(user.id), spendChannel);
+          await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', `Insufficient ${spendChannel} credits to start generation.`);
           return res.status(402).json({
-            error: 'Insufficient credits to start generation.',
+            error: `Insufficient ${spendChannel} credits to start generation.`,
             code: 'INSUFFICIENT_CREDITS',
+            channel: spendChannel,
             requiredCredits,
             currentBalance: currentBal,
             zeroCreditsDeducted: true
@@ -11370,15 +11406,28 @@ app.post('/api/ai-avatar/custom-look/generate', requireAuth, rateLimit(60000, 15
     const requiredCredits = isAuthorizedAdmin ? 0 : totalCustomerCredits;
 
     if (!isAuthorizedAdmin && requiredCredits > 0) {
+      const channelAuth = await resolveAuthorizedSpendChannel(req, user.id);
+      if (!channelAuth.verified || !channelAuth.channel) {
+        await releasePreSubmitLockIfNeeded(403, channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED', channelAuth.reason);
+        return res.status(403).json({
+          error: channelAuth.reason,
+          code: channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED',
+          stage: 'platform_attestation',
+          zeroCreditsDeducted: true
+        });
+      }
+      const spendChannel = channelAuth.channel;
       const wallet = await prodDb.getWalletAuthoritative(user.id);
-      if (wallet.balance < requiredCredits) {
-        const insuffMsg = `Insufficient video credits. Need ${requiredCredits} credits, balance is ${wallet.balance}. (Head Swap look is FREE!)`;
+      const channelBalance = getSpendableWalletBalance(wallet, spendChannel);
+      if (channelBalance < requiredCredits) {
+        const insuffMsg = `Insufficient ${spendChannel} video credits. Need ${requiredCredits} credits, spendable ${spendChannel} balance is ${channelBalance}. (Head Swap look is FREE!)`;
         await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', insuffMsg);
         return res.status(402).json({
           error: insuffMsg,
           code: 'INSUFFICIENT_CREDITS',
+          channel: spendChannel,
           requiredCredits,
-          currentBalance: wallet.balance,
+          currentBalance: channelBalance,
           zeroCreditsDeducted: true
         });
       }
@@ -11388,15 +11437,16 @@ app.post('/api/ai-avatar/custom-look/generate', requireAuth, rateLimit(60000, 15
         requiredCredits,
         `Custom Look Avatar (${resolved.template.title})`,
         genId,
-        { deterministicTxId: true }
+        { deterministicTxId: true, channel: spendChannel }
       );
       if (!reserved) {
         reserveReached = false;
-        const currBal = (await prodDb.getWalletAuthoritative(user.id)).balance;
-        await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', 'Insufficient credits to start generation.');
+        const currBal = getSpendableWalletBalance(await prodDb.getWalletAuthoritative(user.id), spendChannel);
+        await releasePreSubmitLockIfNeeded(402, 'INSUFFICIENT_CREDITS', `Insufficient ${spendChannel} credits to start generation.`);
         return res.status(402).json({
-          error: 'Insufficient credits to start generation.',
+          error: `Insufficient ${spendChannel} credits to start generation.`,
           code: 'INSUFFICIENT_CREDITS',
+          channel: spendChannel,
           requiredCredits,
           currentBalance: currBal,
           zeroCreditsDeducted: true
@@ -11867,11 +11917,23 @@ app.post('/api/ai-avatar/custom-look/retry-video', requireAuth, rateLimit(60000,
 
     const retryGenId = leader.plannedGenerationId;
     if (!isAuthorizedAdmin && requiredCredits > 0) {
+      const channelAuth = await resolveAuthorizedSpendChannel(req, user.id);
+      if (!channelAuth.verified || !channelAuth.channel) {
+        await cleanupRetryLock(403, channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED', channelAuth.reason);
+        return res.status(403).json({
+          error: channelAuth.reason,
+          code: channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED',
+          stage: 'platform_attestation',
+          zeroCreditsDeducted: true
+        });
+      }
+      const spendChannel = channelAuth.channel;
       const wallet = await prodDb.getWalletAuthoritative(user.id);
-      if (wallet.balance < requiredCredits) {
-        const msg = `Insufficient credits for video retry. Need ${requiredCredits} credits, balance is ${wallet.balance}.`;
+      const channelBalance = getSpendableWalletBalance(wallet, spendChannel);
+      if (channelBalance < requiredCredits) {
+        const msg = `Insufficient ${spendChannel} credits for video retry. Need ${requiredCredits} credits, spendable ${spendChannel} balance is ${channelBalance}.`;
         await cleanupRetryLock(402, 'INSUFFICIENT_CREDITS', msg);
-        return res.status(402).json({ error: msg, code: 'INSUFFICIENT_CREDITS', requiredCredits, zeroCreditsDeducted: true });
+        return res.status(402).json({ error: msg, code: 'INSUFFICIENT_CREDITS', channel: spendChannel, requiredCredits, currentBalance: channelBalance, zeroCreditsDeducted: true });
       }
       reserveReached = true;
       const reserved = await prodDb.reserveCredits(
@@ -11879,12 +11941,12 @@ app.post('/api/ai-avatar/custom-look/retry-video', requireAuth, rateLimit(60000,
         requiredCredits,
         `Custom Look Video Retry (${origGen.lookTemplateTitle || origGen.templateTitle})`,
         retryGenId,
-        { deterministicTxId: true }
+        { deterministicTxId: true, channel: spendChannel }
       );
       if (!reserved) {
         reserveReached = false;
-        await cleanupRetryLock(402, 'INSUFFICIENT_CREDITS', 'Insufficient credits.');
-        return res.status(402).json({ error: 'Insufficient credits.', code: 'INSUFFICIENT_CREDITS', zeroCreditsDeducted: true });
+        await cleanupRetryLock(402, 'INSUFFICIENT_CREDITS', `Insufficient ${spendChannel} credits.`);
+        return res.status(402).json({ error: `Insufficient ${spendChannel} credits.`, code: 'INSUFFICIENT_CREDITS', channel: spendChannel, zeroCreditsDeducted: true });
       }
     }
 
@@ -15192,13 +15254,13 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
     await prodDb.recordPayment(payRec);
 
     // Credit wallet atomically with dedicated Top-Up entry (type: 'topup')
-    await prodDb.creditWallet(user.id, pack.credits, `Top-Up: ${pack.name} (₹${pack.price})`, paymentId || orderId, 'topup', pack.id);
+    await prodDb.creditWallet(user.id, pack.credits, `Top-Up: ${pack.name} (₹${pack.price})`, paymentId || orderId, 'topup', pack.id, { channel: 'WEB' });
     await prodDb.markWebhookProcessed(idempotencyKey);
 
     return res.json({
       success: true,
       creditsAdded: pack.credits,
-      wallet: await prodDb.getWalletAuthoritative(user.id),
+      wallet: attachChannelWalletView(await prodDb.getWalletAuthoritative(user.id), 'WEB'),
       subscription: await prodDb.getSubscriptionAuthoritative(user.id),
       message: `Top-Up successful! ${pack.credits} credits added to your wallet.`
     });
@@ -15337,7 +15399,7 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
   await prodDb.setSubscription(newSubscription);
 
   // Credit wallet exactly once (type: 'purchase')
-  await prodDb.creditWallet(user.id, plan.includedCredits, `Subscription: ${plan.name} (₹${plan.price})`, paymentId || targetSubId || orderId, 'purchase', plan.id);
+  await prodDb.creditWallet(user.id, plan.includedCredits, `Subscription: ${plan.name} (₹${plan.price})`, paymentId || targetSubId || orderId, 'purchase', plan.id, { channel: 'WEB' });
   await prodDb.markWebhookProcessed(idempotencyKey);
   if (subIdempotencyKey) {
     await prodDb.markWebhookProcessed(subIdempotencyKey);
@@ -15346,7 +15408,7 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
   res.json({
     success: true,
     creditsAdded: plan.includedCredits,
-    wallet: await prodDb.getWalletAuthoritative(user.id),
+    wallet: attachChannelWalletView(await prodDb.getWalletAuthoritative(user.id), 'WEB'),
     subscription: newSubscription,
     message: 'Payment and AutoPay mandate verified successfully'
   });
@@ -15725,6 +15787,7 @@ app.post('/api/billing/googleplay/verify', requireAuth, rateLimit(60000, 30), as
       paymentId: purchaseToken,
       userId: user.id,
       provider: 'google_play',
+      channel: 'PLAY',
       amount: planAmount,
       currency: 'INR',
       type: isSubscription ? 'subscription' : 'one_time',
@@ -15770,7 +15833,8 @@ app.post('/api/billing/googleplay/verify', requireAuth, rateLimit(60000, 30), as
         packTitle,
         effectiveOrderId,
         creditType as any,
-        planId || productId
+        planId || productId,
+        { channel: 'PLAY' }
       );
     } catch (creditErr: any) {
       console.error('[Google Play Verify] Partial failure: payment recorded but creditWallet failed:', creditErr?.message || creditErr);
@@ -15822,7 +15886,7 @@ app.post('/api/billing/googleplay/verify', requireAuth, rateLimit(60000, 30), as
         duplicate: false,
         message: `Google Play purchase verified! Added ${creditsToAdd} credits.`,
         creditsAdded: creditsToAdd,
-        wallet: await prodDb.getWalletAuthoritative(user.id),
+        wallet: attachChannelWalletView(await prodDb.getWalletAuthoritative(user.id), 'PLAY'),
         subscription: newSub || (await prodDb.getSubscriptionAuthoritative(user.id)),
         profile: prodDb.getUser(user.id),
         serverAcknowledged: Boolean(playVerification.serverAcknowledged),
@@ -16055,7 +16119,8 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
             `${sub.planName} Verified Renewal`,
             latestOrderId,
             'renewal' as any,
-            sub.planId
+            sub.planId,
+            { channel: 'PLAY' }
           );
 
           await prodDb.recordPayment({
@@ -16064,6 +16129,7 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
             paymentId: purchaseToken,
             userId,
             provider: 'google_play',
+            channel: 'PLAY',
             amount: renewalAmount,
             currency: 'INR',
             type: 'subscription',
@@ -17830,13 +17896,30 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
       snapshotFxSource = getLiveFxStatus().source || snapshotFxSource;
     }
   }
-  const wallet = await prodDb.getWalletAuthoritative(user.id);
+  let verifiedSpendChannel: 'PLAY' | 'WEB' | null = null;
+  if (!isAuthorizedAdmin) {
+    const channelAuth = await resolveAuthorizedSpendChannel(req, user.id);
+    if (!channelAuth.verified || !channelAuth.channel) {
+      return res.status(403).json({
+        error: channelAuth.reason,
+        code: channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED',
+        stage: 'platform_attestation',
+        zeroCreditsDeducted: true
+      });
+    }
+    verifiedSpendChannel = channelAuth.channel;
+  }
 
-  if (!isAuthorizedAdmin && wallet.balance < requiredCredits) {
+  const wallet = await prodDb.getWalletAuthoritative(user.id);
+  const channelBalance = verifiedSpendChannel ? getSpendableWalletBalance(wallet, verifiedSpendChannel) : 0;
+
+  if (!isAuthorizedAdmin && channelBalance < requiredCredits) {
     return res.status(402).json({
-      error: 'Insufficient credits',
+      error: `Insufficient ${verifiedSpendChannel} credits`,
+      channel: verifiedSpendChannel,
       requiredCredits,
-      currentBalance: wallet.balance
+      currentBalance: channelBalance,
+      zeroCreditsDeducted: true
     });
   }
 
@@ -17846,7 +17929,13 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
   if (!isAuthorizedAdmin) {
     let reserved = false;
     try {
-      reserved = await prodDb.reserveCredits(user.id, requiredCredits, `Created: ${template.title}`, genId);
+      reserved = await prodDb.reserveCredits(
+        user.id,
+        requiredCredits,
+        `Created: ${template.title}`,
+        genId,
+        { channel: verifiedSpendChannel! }
+      );
     } catch (reserveErr: any) {
       console.error('[Credit Reservation Error]:', reserveErr?.message || reserveErr);
       return res.status(503).json({
@@ -17857,11 +17946,12 @@ app.post('/api/generations/create', requireAuth, rateLimit(60000, 20), async (re
     }
     if (!reserved) {
       return res.status(402).json({
-        error: 'Failed to reserve credits',
+        error: `Failed to reserve ${verifiedSpendChannel} credits`,
         code: 'INSUFFICIENT_CREDITS',
         stage: 'credit_reservation',
+        channel: verifiedSpendChannel,
         requiredCredits,
-        currentBalance: (await prodDb.getWalletAuthoritative(user.id)).balance
+        currentBalance: getSpendableWalletBalance(await prodDb.getWalletAuthoritative(user.id), verifiedSpendChannel)
       });
     }
   } else {
@@ -19015,12 +19105,28 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
   }
 
   const requiredCredits = isAuthorizedAdminEarly ? 0 : faceSwapQuote.credits;
+  let verifiedFsChannel: 'PLAY' | 'WEB' | null = null;
+  if (!isAuthorizedAdminEarly) {
+    const channelAuth = await resolveAuthorizedSpendChannel(req, user.id);
+    if (!channelAuth.verified || !channelAuth.channel) {
+      return res.status(403).json({
+        error: channelAuth.reason,
+        code: channelAuth.code || 'PLATFORM_ATTESTATION_REQUIRED',
+        stage: 'platform_attestation',
+        zeroCreditsDeducted: true
+      });
+    }
+    verifiedFsChannel = channelAuth.channel;
+  }
   const wallet = await prodDb.getWalletAuthoritative(user.id);
-  if (!isAuthorizedAdminEarly && wallet.balance < requiredCredits) {
+  const fsChannelBalance = verifiedFsChannel ? getSpendableWalletBalance(wallet, verifiedFsChannel) : 0;
+  if (!isAuthorizedAdminEarly && fsChannelBalance < requiredCredits) {
     return res.status(402).json({
-      error: 'Insufficient credits for Face/Character Video',
+      error: `Insufficient ${verifiedFsChannel} credits for Face/Character Video`,
+      channel: verifiedFsChannel,
       requiredCredits,
-      currentBalance: wallet.balance,
+      currentBalance: fsChannelBalance,
+      zeroCreditsDeducted: true,
       durationSeconds: faceSwapQuote.requestedOutputDurationSeconds,
       sourceVideoDurationSeconds: faceSwapQuote.sourceVideoDurationSeconds,
       billableDurationSeconds: faceSwapQuote.billableDurationSeconds,
@@ -19059,7 +19165,8 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
         partCount > 1
           ? `Face Swap Video (${partCount} parts, ${faceSwapQuote.requestedOutputDurationSeconds}s @ ${requestedRes})`
           : `Face Swap Video (${faceSwapQuote.sourceVideoDurationSeconds}s src, ${faceSwapQuote.requestedOutputDurationSeconds}s out @ ${requestedRes})`,
-        partGenIds[0]
+        partGenIds[0],
+        { channel: verifiedFsChannel! }
       );
     } catch (reserveErr: any) {
       console.error('[FaceSwap Credit Reservation Error]:', reserveErr?.message || reserveErr);
@@ -19071,11 +19178,12 @@ app.post('/api/faceswap/generate', requireAuth, rateLimit(60000, 20), async (req
     }
     if (!reserved) {
       return res.status(402).json({
-        error: 'Failed to reserve credits',
+        error: `Failed to reserve ${verifiedFsChannel} credits`,
         code: 'INSUFFICIENT_CREDITS',
         stage: 'credit_reservation',
+        channel: verifiedFsChannel,
         requiredCredits,
-        currentBalance: (await prodDb.getWalletAuthoritative(user.id)).balance
+        currentBalance: getSpendableWalletBalance(await prodDb.getWalletAuthoritative(user.id), verifiedFsChannel)
       });
     }
   } else {
