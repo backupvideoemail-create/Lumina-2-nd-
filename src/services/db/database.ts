@@ -24,6 +24,8 @@ import type {
   CreditGrant,
   CreditTransaction,
   TransactionType,
+  WalletChannel,
+  ChannelCreditAllocation,
   Generation,
   UserSubscription,
   PaymentRecord,
@@ -2986,6 +2988,39 @@ export class ProductionDatabase {
     return this.getWallet(userId);
   }
 
+  public static resolveGrantChannel(grant: Partial<CreditGrant>): WalletChannel {
+    if (
+      grant.channel === 'PLAY' ||
+      grant.channel === 'WEB' ||
+      grant.channel === 'LEGACY_UNASSIGNED' ||
+      grant.channel === 'ADMIN_GRANT'
+    ) {
+      return grant.channel;
+    }
+    if (grant.source === 'admin') {
+      return 'ADMIN_GRANT';
+    }
+    return 'LEGACY_UNASSIGNED';
+  }
+
+  public static isValidWalletChannel(value: unknown): value is WalletChannel {
+    return (
+      value === 'PLAY' ||
+      value === 'WEB' ||
+      value === 'LEGACY_UNASSIGNED' ||
+      value === 'ADMIN_GRANT'
+    );
+  }
+
+  public getWalletChannelBalance(userId: string, channel: WalletChannel): number {
+    const now = new Date();
+    return this.getUserGrants(userId).reduce((sum, g) => {
+      if (g.creditsRemaining <= 0) return sum;
+      if (g.expiresAt && new Date(g.expiresAt) <= now) return sum;
+      return ProductionDatabase.resolveGrantChannel(g) === channel ? sum + g.creditsRemaining : sum;
+    }, 0);
+  }
+
   public getWallet(userId: string): CreditWallet {
     if (!this.db.wallets[userId]) {
       this.db.wallets[userId] = {
@@ -2993,6 +3028,10 @@ export class ProductionDatabase {
         balance: 0,
         expiringBalance: 0,
         topupBalance: 0,
+        playBalance: 0,
+        webBalance: 0,
+        legacyBalance: 0,
+        adminBalance: 0,
         lifetimeCredits: 0,
         spentCredits: 0,
         grants: [],
@@ -3005,9 +3044,13 @@ export class ProductionDatabase {
     const grants = this.getUserGrants(userId);
     const now = new Date();
 
-    // Partition unexpired grants
+    // Partition unexpired grants (both expiry buckets and strict channel buckets)
     let activeExpiringBalance = 0;
     let topupBalance = 0;
+    let playBalance = 0;
+    let webBalance = 0;
+    let legacyBalance = 0;
+    let adminBalance = 0;
 
     for (const grant of grants) {
       if (grant.creditsRemaining <= 0) continue;
@@ -3019,12 +3062,21 @@ export class ProductionDatabase {
         } else {
           topupBalance += grant.creditsRemaining;
         }
+        const ch = ProductionDatabase.resolveGrantChannel(grant);
+        if (ch === 'PLAY') playBalance += grant.creditsRemaining;
+        else if (ch === 'WEB') webBalance += grant.creditsRemaining;
+        else if (ch === 'ADMIN_GRANT') adminBalance += grant.creditsRemaining;
+        else legacyBalance += grant.creditsRemaining;
       }
     }
 
     wallet.balance = activeExpiringBalance + topupBalance;
     wallet.expiringBalance = activeExpiringBalance;
     wallet.topupBalance = topupBalance;
+    wallet.playBalance = playBalance;
+    wallet.webBalance = webBalance;
+    wallet.legacyBalance = legacyBalance;
+    wallet.adminBalance = adminBalance;
     wallet.grants = grants;
 
     return wallet;
@@ -3047,9 +3099,12 @@ export class ProductionDatabase {
     amount: number,
     description: string,
     refId: string,
-    options?: { deterministicTxId?: boolean }
+    options?: { deterministicTxId?: boolean; channel?: WalletChannel }
   ): Promise<boolean> {
     const detTxId = options?.deterministicTxId && refId ? ProductionDatabase.deterministicWalletTxId('res', refId) : null;
+    const requestedChannel = options?.channel && ProductionDatabase.isValidWalletChannel(options.channel)
+      ? options.channel
+      : undefined;
     // If Firestore Admin is available, execute inside a strict ACID Transaction
     const fsDb = this.firestoreDb;
     if (fsDb) {
@@ -3078,6 +3133,10 @@ export class ProductionDatabase {
                 balance: 0,
                 expiringBalance: 0,
                 topupBalance: 0,
+                playBalance: 0,
+                webBalance: 0,
+                legacyBalance: 0,
+                adminBalance: 0,
                 lifetimeCredits: 0,
                 spentCredits: 0,
                 grants: [],
@@ -3092,15 +3151,20 @@ export class ProductionDatabase {
           );
 
           const now = new Date();
-          const activeGrants: CreditGrant[] = [];
+          const allActiveGrants: CreditGrant[] = [];
           grantsSnap.forEach((d: any) => {
             const g = d.data() as CreditGrant;
             if (g.creditsRemaining > 0 && (!g.expiresAt || new Date(g.expiresAt) > now)) {
-              activeGrants.push(g);
+              allActiveGrants.push(g);
             }
           });
 
-          // Compute total active balance
+          // Enforce strict channel isolation when a server-derived channel is specified
+          const activeGrants = requestedChannel
+            ? allActiveGrants.filter((g) => ProductionDatabase.resolveGrantChannel(g) === requestedChannel)
+            : allActiveGrants;
+
+          const totalAllAvailable = allActiveGrants.reduce((sum, g) => sum + g.creditsRemaining, 0);
           const totalAvailable = activeGrants.reduce((sum, g) => sum + g.creditsRemaining, 0);
           if (totalAvailable < amount) {
             return false;
@@ -3117,11 +3181,14 @@ export class ProductionDatabase {
           });
 
           let needed = amount;
+          const channelBreakdown: ChannelCreditAllocation[] = [];
           for (const grant of activeGrants) {
             if (needed <= 0) break;
             const take = Math.min(grant.creditsRemaining, needed);
+            const ch = ProductionDatabase.resolveGrantChannel(grant);
             grant.creditsRemaining -= take;
             needed -= take;
+            channelBreakdown.push({ grantId: grant.id, channel: ch, amount: take });
             const gRef = fsDb.collection('credit_grants').doc(grant.id);
             t.update(gRef, { creditsRemaining: grant.creditsRemaining });
 
@@ -3130,8 +3197,28 @@ export class ProductionDatabase {
             if (memGrant) memGrant.creditsRemaining = grant.creditsRemaining;
           }
 
+          const uniqueChannels = Array.from(new Set(channelBreakdown.map((b) => b.channel)));
+          const txChannel: WalletChannel =
+            requestedChannel || (uniqueChannels.length === 1 ? uniqueChannels[0] : 'LEGACY_UNASSIGNED');
+
           walletData.spentCredits = (walletData.spentCredits || 0) + amount;
-          walletData.balance = Math.max(0, totalAvailable - amount);
+          walletData.balance = Math.max(0, totalAllAvailable - amount);
+          let playBal = 0;
+          let webBal = 0;
+          let legacyBal = 0;
+          let adminBal = 0;
+          for (const g of allActiveGrants) {
+            if (g.creditsRemaining <= 0) continue;
+            const gCh = ProductionDatabase.resolveGrantChannel(g);
+            if (gCh === 'PLAY') playBal += g.creditsRemaining;
+            else if (gCh === 'WEB') webBal += g.creditsRemaining;
+            else if (gCh === 'ADMIN_GRANT') adminBal += g.creditsRemaining;
+            else legacyBal += g.creditsRemaining;
+          }
+          walletData.playBalance = playBal;
+          walletData.webBalance = webBal;
+          walletData.legacyBalance = legacyBal;
+          walletData.adminBalance = adminBal;
           walletData.updatedAt = new Date().toISOString();
           t.set(walletRef, walletData, { merge: true });
 
@@ -3140,6 +3227,8 @@ export class ProductionDatabase {
             userId,
             amount: -amount,
             type: 'generation',
+            channel: txChannel,
+            channelBreakdown,
             description,
             referenceId: refId,
             createdAt: new Date().toISOString()
@@ -3180,9 +3269,18 @@ export class ProductionDatabase {
       }
 
       const now = new Date();
-      const activeGrants = (this.db.creditGrants || [])
+      const allActiveGrants = (this.db.creditGrants || [])
         .filter(g => g.userId === userId && g.creditsRemaining > 0)
         .filter(g => !g.expiresAt || new Date(g.expiresAt) > now);
+
+      const activeGrants = requestedChannel
+        ? allActiveGrants.filter((g) => ProductionDatabase.resolveGrantChannel(g) === requestedChannel)
+        : allActiveGrants;
+
+      const availableForChannel = activeGrants.reduce((sum, g) => sum + g.creditsRemaining, 0);
+      if (availableForChannel < amount) {
+        return false;
+      }
 
       activeGrants.sort((a, b) => {
         if (a.expiresAt && b.expiresAt) {
@@ -3194,13 +3292,20 @@ export class ProductionDatabase {
       });
 
       let needed = amount;
+      const channelBreakdown: ChannelCreditAllocation[] = [];
       for (const grant of activeGrants) {
         if (needed <= 0) break;
         const take = Math.min(grant.creditsRemaining, needed);
+        const ch = ProductionDatabase.resolveGrantChannel(grant);
         grant.creditsRemaining -= take;
         needed -= take;
+        channelBreakdown.push({ grantId: grant.id, channel: ch, amount: take });
         await this.syncToFirestore('credit_grants', grant.id, grant);
       }
+
+      const uniqueChannels = Array.from(new Set(channelBreakdown.map((b) => b.channel)));
+      const txChannel: WalletChannel =
+        requestedChannel || (uniqueChannels.length === 1 ? uniqueChannels[0] : 'LEGACY_UNASSIGNED');
 
       wallet.spentCredits += amount;
       wallet.updatedAt = new Date().toISOString();
@@ -3210,6 +3315,8 @@ export class ProductionDatabase {
         userId,
         amount: -amount,
         type: 'generation',
+        channel: txChannel,
+        channelBreakdown,
         description,
         referenceId: refId,
         createdAt: new Date().toISOString()
@@ -3240,9 +3347,12 @@ export class ProductionDatabase {
     amount: number,
     description: string,
     refId: string,
-    options?: { deterministicTxId?: boolean }
+    options?: { deterministicTxId?: boolean; channel?: WalletChannel }
   ): Promise<boolean> {
     const detTxId = options?.deterministicTxId && refId ? ProductionDatabase.deterministicWalletTxId('ref', refId) : null;
+    const explicitChannel = options?.channel && ProductionDatabase.isValidWalletChannel(options.channel)
+      ? options.channel
+      : undefined;
     const fsDb = this.firestoreDb;
     if (fsDb) {
       try {
@@ -3264,6 +3374,21 @@ export class ProductionDatabase {
             }
           }
 
+          // Look up original generation reservation to restore exact original channel(s)
+          let originalTx: CreditTransaction | null = null;
+          if (refId) {
+            const origSnap = await t.get(
+              fsDb
+                .collection('transactions')
+                .where('referenceId', '==', refId)
+                .where('type', '==', 'generation')
+                .limit(1)
+            );
+            if (origSnap && !origSnap.empty) {
+              originalTx = origSnap.docs[0].data() as CreditTransaction;
+            }
+          }
+
           const walletRef = fsDb.collection('wallets').doc(userId);
           const walletDoc = await t.get(walletRef);
           let walletData: CreditWallet = walletDoc.exists
@@ -3273,6 +3398,10 @@ export class ProductionDatabase {
                 balance: 0,
                 expiringBalance: 0,
                 topupBalance: 0,
+                playBalance: 0,
+                webBalance: 0,
+                legacyBalance: 0,
+                adminBalance: 0,
                 lifetimeCredits: 0,
                 spentCredits: 0,
                 grants: [],
@@ -3284,34 +3413,84 @@ export class ProductionDatabase {
           walletData.updatedAt = new Date().toISOString();
           t.set(walletRef, walletData, { merge: true });
 
-          const refundGrant: CreditGrant = {
-            id: `grant_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-            userId,
-            source: 'refund',
-            creditsGranted: amount,
-            creditsRemaining: amount,
-            grantedAt: new Date().toISOString(),
-            expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-            referenceId: refId
-          };
-          const grantRef = fsDb.collection('credit_grants').doc(refundGrant.id);
-          t.set(grantRef, refundGrant);
+          const breakdownByChannel = new Map<WalletChannel, number>();
+          if (Array.isArray(originalTx?.channelBreakdown) && originalTx!.channelBreakdown!.length > 0 && !explicitChannel) {
+            let remainingToRestore = amount;
+            for (const entry of originalTx!.channelBreakdown!) {
+              if (remainingToRestore <= 0) break;
+              const restoreAmt = Math.min(entry.amount, remainingToRestore);
+              if (restoreAmt > 0 && ProductionDatabase.isValidWalletChannel(entry.channel)) {
+                breakdownByChannel.set(entry.channel, (breakdownByChannel.get(entry.channel) || 0) + restoreAmt);
+                remainingToRestore -= restoreAmt;
+              }
+            }
+            if (remainingToRestore > 0) {
+              const fallbackCh: WalletChannel =
+                originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
+                  ? originalTx.channel
+                  : 'LEGACY_UNASSIGNED';
+              breakdownByChannel.set(fallbackCh, (breakdownByChannel.get(fallbackCh) || 0) + remainingToRestore);
+            }
+          } else {
+            const refundCh: WalletChannel =
+              explicitChannel ||
+              (originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
+                ? originalTx.channel
+                : 'LEGACY_UNASSIGNED');
+            breakdownByChannel.set(refundCh, amount);
+          }
+
+          const refundBreakdown: ChannelCreditAllocation[] = [];
+          const newRefundGrants: CreditGrant[] = [];
+          const nowIso = new Date().toISOString();
+          const refundExpIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+
+          for (const [ch, chAmt] of breakdownByChannel.entries()) {
+            const refundGrant: CreditGrant = {
+              id: `grant_ref_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              userId,
+              source: 'refund',
+              channel: ch,
+              creditsGranted: chAmt,
+              creditsRemaining: chAmt,
+              grantedAt: nowIso,
+              expiresAt: refundExpIso,
+              referenceId: refId
+            };
+            t.set(fsDb.collection('credit_grants').doc(refundGrant.id), refundGrant);
+            newRefundGrants.push(refundGrant);
+            refundBreakdown.push({ grantId: refundGrant.id, channel: ch, amount: chAmt });
+          }
+
+          const refundChannels = Array.from(breakdownByChannel.keys());
+          const txChannel: WalletChannel = refundChannels.length === 1 ? refundChannels[0] : 'LEGACY_UNASSIGNED';
+
+          // Keep materialized channel balances in sync on the Firestore wallet doc
+          for (const [ch, chAmt] of breakdownByChannel.entries()) {
+            if (ch === 'PLAY') walletData.playBalance = (walletData.playBalance || 0) + chAmt;
+            else if (ch === 'WEB') walletData.webBalance = (walletData.webBalance || 0) + chAmt;
+            else if (ch === 'ADMIN_GRANT') walletData.adminBalance = (walletData.adminBalance || 0) + chAmt;
+            else walletData.legacyBalance = (walletData.legacyBalance || 0) + chAmt;
+          }
+          t.set(walletRef, walletData, { merge: true });
 
           const tx: CreditTransaction = {
             id: detTxId || `tx_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
             userId,
             amount,
             type: 'refund',
+            channel: txChannel,
+            channelBreakdown: refundBreakdown,
             description,
             referenceId: refId,
-            createdAt: new Date().toISOString()
+            createdAt: nowIso
           };
           const txRef = fsDb.collection('transactions').doc(tx.id);
           t.set(txRef, tx);
 
           // Update in-memory
           if (!this.db.creditGrants) this.db.creditGrants = [];
-          this.db.creditGrants.unshift(refundGrant);
+          for (const g of newRefundGrants) this.db.creditGrants.unshift(g);
           this.db.transactions.unshift(tx);
           this.db.wallets[userId] = walletData;
           this.save();
@@ -3343,6 +3522,15 @@ export class ProductionDatabase {
         }
       }
 
+      const originalTx = refId
+        ? (this.db.transactions || []).find((t) => t.referenceId === refId && t.type === 'generation')
+        : undefined;
+      const refundCh: WalletChannel =
+        explicitChannel ||
+        (originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
+          ? originalTx.channel
+          : 'LEGACY_UNASSIGNED');
+
       const wallet = this.getWallet(userId);
       wallet.spentCredits = Math.max(0, wallet.spentCredits - amount);
       wallet.updatedAt = new Date().toISOString();
@@ -3351,6 +3539,7 @@ export class ProductionDatabase {
         id: `grant_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
         userId,
         source: 'refund',
+        channel: refundCh,
         creditsGranted: amount,
         creditsRemaining: amount,
         grantedAt: new Date().toISOString(),
@@ -3367,6 +3556,8 @@ export class ProductionDatabase {
         userId,
         amount,
         type: 'refund',
+        channel: refundCh,
+        channelBreakdown: [{ grantId: refundGrant.id, channel: refundCh, amount }],
         description,
         referenceId: refId,
         createdAt: new Date().toISOString()
@@ -3397,7 +3588,8 @@ export class ProductionDatabase {
     description: string,
     orderId: string,
     type: TransactionType = 'purchase',
-    planId?: string
+    planId?: string,
+    options?: { channel?: WalletChannel }
   ): Promise<CreditGrant> {
     const now = new Date();
     let source: CreditGrant['source'] = 'intro';
@@ -3423,10 +3615,16 @@ export class ProductionDatabase {
       expiresAt = new Date(now.getTime() + 24 * 3600 * 1000).toISOString(); // Default fallback: 24 hours
     }
 
+    const grantChannel: WalletChannel = ProductionDatabase.resolveGrantChannel({
+      source,
+      channel: options?.channel
+    });
+
     const grant: CreditGrant = {
       id: `grant_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
       userId,
       source,
+      channel: grantChannel,
       creditsGranted: amount,
       creditsRemaining: amount,
       grantedAt: now.toISOString(),
@@ -3440,6 +3638,7 @@ export class ProductionDatabase {
       userId,
       amount,
       type,
+      channel: grantChannel,
       description,
       referenceId: orderId,
       createdAt: now.toISOString()
@@ -3497,6 +3696,10 @@ export class ProductionDatabase {
 
           walletData.lifetimeCredits = (walletData.lifetimeCredits || 0) + amount;
           walletData.balance = (walletData.balance || 0) + amount;
+          if (grantChannel === 'PLAY') walletData.playBalance = (walletData.playBalance || 0) + amount;
+          else if (grantChannel === 'WEB') walletData.webBalance = (walletData.webBalance || 0) + amount;
+          else if (grantChannel === 'ADMIN_GRANT') walletData.adminBalance = (walletData.adminBalance || 0) + amount;
+          else walletData.legacyBalance = (walletData.legacyBalance || 0) + amount;
           walletData.updatedAt = now.toISOString();
 
           t.set(grantRef, grant);
@@ -3539,6 +3742,22 @@ export class ProductionDatabase {
     }
 
     // Local / In-memory fallback ONLY for non-production development without Firestore
+    if (orderId) {
+      const existingLocalTx = (this.db.transactions || []).find((t) => t.referenceId === orderId);
+      if (existingLocalTx) {
+        console.warn(`[Local Credit Guard] Duplicate credit prevented for referenceId: ${orderId}`);
+        return {
+          id: 'duplicate_prevented',
+          userId,
+          source,
+          channel: grantChannel,
+          creditsGranted: 0,
+          creditsRemaining: 0,
+          grantedAt: now.toISOString(),
+          expiresAt: null
+        } as CreditGrant;
+      }
+    }
     if (!this.db.creditGrants) this.db.creditGrants = [];
     this.db.creditGrants.unshift(grant);
     await this.syncToFirestore('credit_grants', grant.id, grant);

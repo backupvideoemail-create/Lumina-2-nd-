@@ -267,10 +267,19 @@ export interface UserProfile {
   deletionPending?: boolean;
 }
 
+export type WalletChannel = 'PLAY' | 'WEB' | 'LEGACY_UNASSIGNED' | 'ADMIN_GRANT';
+
+export interface ChannelCreditAllocation {
+  grantId: string;
+  channel: WalletChannel;
+  amount: number;
+}
+
 export interface CreditGrant {
   id: string;
   userId: string;
   source: 'intro' | 'renewal' | 'weekly' | 'monthly' | 'topup' | 'admin' | 'refund';
+  channel?: WalletChannel;
   creditsGranted: number;
   creditsRemaining: number;
   grantedAt: string;
@@ -284,6 +293,10 @@ export interface CreditWallet {
   balance: number;
   expiringBalance?: number;
   topupBalance?: number;
+  playBalance?: number;
+  webBalance?: number;
+  legacyBalance?: number;
+  adminBalance?: number;
   lifetimeCredits: number;
   spentCredits: number;
   grants?: CreditGrant[];
@@ -304,6 +317,8 @@ export interface CreditTransaction {
   userId: string;
   amount: number;
   type: TransactionType;
+  channel?: WalletChannel;
+  channelBreakdown?: ChannelCreditAllocation[];
   description: string;
   referenceId?: string;
   createdAt: string;
@@ -564,6 +579,7 @@ export interface PaymentRecord {
   planId?: string;
   userId: string;
   provider: 'razorpay' | 'cashfree' | 'google_play';
+  channel?: WalletChannel;
   amount: number; // in INR
   currency: string;
   type: 'intro_mandate' | 'recurring_renewal' | 'one_time' | 'subscription';

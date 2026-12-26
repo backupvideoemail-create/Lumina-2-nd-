@@ -15173,7 +15173,7 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
     await prodDb.recordPayment(payRec);
 
     // Credit wallet atomically with dedicated Top-Up entry (type: 'topup')
-    await prodDb.creditWallet(user.id, pack.credits, `Top-Up: ${pack.name} (₹${pack.price})`, paymentId || orderId, 'topup', pack.id);
+    await prodDb.creditWallet(user.id, pack.credits, `Top-Up: ${pack.name} (₹${pack.price})`, paymentId || orderId, 'topup', pack.id, { channel: 'WEB' });
     await prodDb.markWebhookProcessed(idempotencyKey);
 
     return res.json({
@@ -15318,7 +15318,7 @@ app.post('/api/payments/verify', requireAuth, rateLimit(60000, 20), async (req, 
   await prodDb.setSubscription(newSubscription);
 
   // Credit wallet exactly once (type: 'purchase')
-  await prodDb.creditWallet(user.id, plan.includedCredits, `Subscription: ${plan.name} (₹${plan.price})`, paymentId || targetSubId || orderId, 'purchase', plan.id);
+  await prodDb.creditWallet(user.id, plan.includedCredits, `Subscription: ${plan.name} (₹${plan.price})`, paymentId || targetSubId || orderId, 'purchase', plan.id, { channel: 'WEB' });
   await prodDb.markWebhookProcessed(idempotencyKey);
   if (subIdempotencyKey) {
     await prodDb.markWebhookProcessed(subIdempotencyKey);
@@ -15706,6 +15706,7 @@ app.post('/api/billing/googleplay/verify', requireAuth, rateLimit(60000, 30), as
       paymentId: purchaseToken,
       userId: user.id,
       provider: 'google_play',
+      channel: 'PLAY',
       amount: planAmount,
       currency: 'INR',
       type: isSubscription ? 'subscription' : 'one_time',
@@ -15751,7 +15752,8 @@ app.post('/api/billing/googleplay/verify', requireAuth, rateLimit(60000, 30), as
         packTitle,
         effectiveOrderId,
         creditType as any,
-        planId || productId
+        planId || productId,
+        { channel: 'PLAY' }
       );
     } catch (creditErr: any) {
       console.error('[Google Play Verify] Partial failure: payment recorded but creditWallet failed:', creditErr?.message || creditErr);
@@ -16036,7 +16038,8 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
             `${sub.planName} Verified Renewal`,
             latestOrderId,
             'renewal' as any,
-            sub.planId
+            sub.planId,
+            { channel: 'PLAY' }
           );
 
           await prodDb.recordPayment({
@@ -16045,6 +16048,7 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
             paymentId: purchaseToken,
             userId,
             provider: 'google_play',
+            channel: 'PLAY',
             amount: renewalAmount,
             currency: 'INR',
             type: 'subscription',
