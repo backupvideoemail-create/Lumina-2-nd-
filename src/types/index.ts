@@ -268,6 +268,7 @@ export interface UserProfile {
 }
 
 export type WalletChannel = 'PLAY' | 'WEB' | 'LEGACY_UNASSIGNED' | 'ADMIN_GRANT';
+export type SpendableWalletChannel = 'PLAY' | 'WEB';
 
 export interface ChannelCreditAllocation {
   grantId: string;
@@ -297,6 +298,8 @@ export interface CreditWallet {
   webBalance?: number;
   legacyBalance?: number;
   adminBalance?: number;
+  activeChannel?: SpendableWalletChannel | null;
+  spendableBalance?: number;
   lifetimeCredits: number;
   spentCredits: number;
   grants?: CreditGrant[];

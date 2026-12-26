@@ -14,6 +14,7 @@ import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901
 
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
 import { getStoredSessionToken } from '../utils/authSession';
+import { getDisplayedSpendableBalance } from '../utils/walletDisplay';
 import { openCashfreeOrderCheckout } from '../utils/cashfreeCheckout';
 import {
   NEON_VIOLET_CARD_SURFACE,
@@ -223,7 +224,7 @@ export const TopUpModal: React.FC = () => {
             <span className="text-xs text-stone-300 font-medium">Current Balance:</span>
           </div>
           <span className="text-sm font-bold text-amber-200">
-            {wallet?.balance ?? 0} Credits
+            {getDisplayedSpendableBalance(wallet)} Credits
           </span>
         </div>
 

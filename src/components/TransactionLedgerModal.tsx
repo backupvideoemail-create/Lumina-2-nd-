@@ -7,6 +7,7 @@ import {
   NEON_VIOLET_PANEL_SURFACE,
   NEON_VIOLET_OPTION_SURFACE
 } from '../utils/neonSurfaceClasses';
+import { getDisplayedSpendableBalance, getDisplayedChannelLabel } from '../utils/walletDisplay';
 
 export const TransactionLedgerModal: React.FC = () => {
   const {
@@ -74,13 +75,39 @@ export const TransactionLedgerModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Current Balance Quick Bar */}
-        <div className={`py-3 px-4 my-2.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} flex items-center justify-between`}>
-          <span className="text-xs font-semibold text-stone-400">Available Wallet Balance</span>
-          <span className="text-lg font-bold text-[#f5d77f] flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 fill-[#d4af37]" />
-            {wallet?.balance || 0} Credits
-          </span>
+        {/* Current Channel-Scoped Spendable Balance Quick Bar */}
+        <div className={`py-3 px-4 my-2.5 rounded-2xl ${NEON_VIOLET_CARD_SURFACE} space-y-2`}>
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-stone-400">{getDisplayedChannelLabel(wallet)}</span>
+            <span className="text-lg font-bold text-[#f5d77f] flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 fill-[#d4af37]" />
+              {getDisplayedSpendableBalance(wallet)} Credits
+            </span>
+          </div>
+          {((wallet?.playBalance ?? 0) > 0 || (wallet?.webBalance ?? 0) > 0 || (wallet?.legacyBalance ?? 0) > 0 || (wallet?.adminBalance ?? 0) > 0) && (
+            <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/10 text-[10px] text-stone-300">
+              {(wallet?.webBalance ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10">
+                  Web: {wallet?.webBalance}
+                </span>
+              )}
+              {(wallet?.playBalance ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10">
+                  Play (Android only): {wallet?.playBalance}
+                </span>
+              )}
+              {(wallet?.legacyBalance ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-200">
+                  Legacy (locked): {wallet?.legacyBalance}
+                </span>
+              )}
+              {(wallet?.adminBalance ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-200">
+                  Admin grant (locked): {wallet?.adminBalance}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ACTIVE MEMBERSHIP & CANCEL SUBSCRIPTION SECTION */}

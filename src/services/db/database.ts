@@ -3094,6 +3094,15 @@ export class ProductionDatabase {
 
   private detTxInflight: Map<string, Promise<boolean>> = new Map();
 
+  public static isSpendableWalletChannel(value: unknown): value is 'PLAY' | 'WEB' {
+    return value === 'PLAY' || value === 'WEB';
+  }
+
+  public getSpendableChannelBalance(userId: string, channel: unknown): number {
+    if (!ProductionDatabase.isSpendableWalletChannel(channel)) return 0;
+    return this.getWalletChannelBalance(userId, channel);
+  }
+
   public async reserveCredits(
     userId: string,
     amount: number,
@@ -3102,9 +3111,16 @@ export class ProductionDatabase {
     options?: { deterministicTxId?: boolean; channel?: WalletChannel }
   ): Promise<boolean> {
     const detTxId = options?.deterministicTxId && refId ? ProductionDatabase.deterministicWalletTxId('res', refId) : null;
-    const requestedChannel = options?.channel && ProductionDatabase.isValidWalletChannel(options.channel)
-      ? options.channel
-      : undefined;
+    // STRICT CROSS-PLATFORM ISOLATION (FAIL-CLOSED):
+    // Customer reservations MUST specify a verified spendable channel ('PLAY' | 'WEB').
+    // Missing, invalid, 'LEGACY_UNASSIGNED', or 'ADMIN_GRANT' channels fail closed with ZERO mutation.
+    if (!ProductionDatabase.isSpendableWalletChannel(options?.channel)) {
+      console.error(
+        `[Database] FAIL-CLOSED: reserveCredits rejected for refId='${refId}' user='${userId}' — missing or non-spendable channel '${String(options?.channel ?? 'UNSET')}'. Only 'PLAY' or 'WEB' is allowed.`
+      );
+      return false;
+    }
+    const requestedChannel: 'PLAY' | 'WEB' = options.channel;
     // If Firestore Admin is available, execute inside a strict ACID Transaction
     const fsDb = this.firestoreDb;
     if (fsDb) {
@@ -3159,10 +3175,10 @@ export class ProductionDatabase {
             }
           });
 
-          // Enforce strict channel isolation when a server-derived channel is specified
-          const activeGrants = requestedChannel
-            ? allActiveGrants.filter((g) => ProductionDatabase.resolveGrantChannel(g) === requestedChannel)
-            : allActiveGrants;
+          // Strict channel isolation: only grants belonging to the verified spendable channel ('PLAY' | 'WEB')
+          const activeGrants = allActiveGrants.filter(
+            (g) => ProductionDatabase.resolveGrantChannel(g) === requestedChannel
+          );
 
           const totalAllAvailable = allActiveGrants.reduce((sum, g) => sum + g.creditsRemaining, 0);
           const totalAvailable = activeGrants.reduce((sum, g) => sum + g.creditsRemaining, 0);
@@ -3273,9 +3289,9 @@ export class ProductionDatabase {
         .filter(g => g.userId === userId && g.creditsRemaining > 0)
         .filter(g => !g.expiresAt || new Date(g.expiresAt) > now);
 
-      const activeGrants = requestedChannel
-        ? allActiveGrants.filter((g) => ProductionDatabase.resolveGrantChannel(g) === requestedChannel)
-        : allActiveGrants;
+      const activeGrants = allActiveGrants.filter(
+        (g) => ProductionDatabase.resolveGrantChannel(g) === requestedChannel
+      );
 
       const availableForChannel = activeGrants.reduce((sum, g) => sum + g.creditsRemaining, 0);
       if (availableForChannel < amount) {
@@ -3347,12 +3363,9 @@ export class ProductionDatabase {
     amount: number,
     description: string,
     refId: string,
-    options?: { deterministicTxId?: boolean; channel?: WalletChannel }
+    options?: { deterministicTxId?: boolean }
   ): Promise<boolean> {
     const detTxId = options?.deterministicTxId && refId ? ProductionDatabase.deterministicWalletTxId('ref', refId) : null;
-    const explicitChannel = options?.channel && ProductionDatabase.isValidWalletChannel(options.channel)
-      ? options.channel
-      : undefined;
     const fsDb = this.firestoreDb;
     if (fsDb) {
       try {
@@ -3413,8 +3426,10 @@ export class ProductionDatabase {
           walletData.updatedAt = new Date().toISOString();
           t.set(walletRef, walletData, { merge: true });
 
+          // REFUND SAFETY: NEVER accept caller/client channel overrides.
+          // Always restore strictly to the exact original reservation channelBreakdown / channel.
           const breakdownByChannel = new Map<WalletChannel, number>();
-          if (Array.isArray(originalTx?.channelBreakdown) && originalTx!.channelBreakdown!.length > 0 && !explicitChannel) {
+          if (Array.isArray(originalTx?.channelBreakdown) && originalTx!.channelBreakdown!.length > 0) {
             let remainingToRestore = amount;
             for (const entry of originalTx!.channelBreakdown!) {
               if (remainingToRestore <= 0) break;
@@ -3433,10 +3448,9 @@ export class ProductionDatabase {
             }
           } else {
             const refundCh: WalletChannel =
-              explicitChannel ||
-              (originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
+              originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
                 ? originalTx.channel
-                : 'LEGACY_UNASSIGNED');
+                : 'LEGACY_UNASSIGNED';
             breakdownByChannel.set(refundCh, amount);
           }
 
@@ -3525,42 +3539,72 @@ export class ProductionDatabase {
       const originalTx = refId
         ? (this.db.transactions || []).find((t) => t.referenceId === refId && t.type === 'generation')
         : undefined;
-      const refundCh: WalletChannel =
-        explicitChannel ||
-        (originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
-          ? originalTx.channel
-          : 'LEGACY_UNASSIGNED');
+      // REFUND SAFETY (local fallback parity): NEVER accept caller/client channel overrides.
+      const breakdownByChannel = new Map<WalletChannel, number>();
+      if (Array.isArray(originalTx?.channelBreakdown) && originalTx!.channelBreakdown!.length > 0) {
+        let remainingToRestore = amount;
+        for (const entry of originalTx!.channelBreakdown!) {
+          if (remainingToRestore <= 0) break;
+          const restoreAmt = Math.min(entry.amount, remainingToRestore);
+          if (restoreAmt > 0 && ProductionDatabase.isValidWalletChannel(entry.channel)) {
+            breakdownByChannel.set(entry.channel, (breakdownByChannel.get(entry.channel) || 0) + restoreAmt);
+            remainingToRestore -= restoreAmt;
+          }
+        }
+        if (remainingToRestore > 0) {
+          const fallbackCh: WalletChannel =
+            originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
+              ? originalTx.channel
+              : 'LEGACY_UNASSIGNED';
+          breakdownByChannel.set(fallbackCh, (breakdownByChannel.get(fallbackCh) || 0) + remainingToRestore);
+        }
+      } else {
+        const refundCh: WalletChannel =
+          originalTx?.channel && ProductionDatabase.isValidWalletChannel(originalTx.channel)
+            ? originalTx.channel
+            : 'LEGACY_UNASSIGNED';
+        breakdownByChannel.set(refundCh, amount);
+      }
 
       const wallet = this.getWallet(userId);
       wallet.spentCredits = Math.max(0, wallet.spentCredits - amount);
       wallet.updatedAt = new Date().toISOString();
 
-      const refundGrant: CreditGrant = {
-        id: `grant_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-        userId,
-        source: 'refund',
-        channel: refundCh,
-        creditsGranted: amount,
-        creditsRemaining: amount,
-        grantedAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-        referenceId: refId
-      };
-
       if (!this.db.creditGrants) this.db.creditGrants = [];
-      this.db.creditGrants.unshift(refundGrant);
-      await this.syncToFirestore('credit_grants', refundGrant.id, refundGrant);
+      const refundBreakdown: ChannelCreditAllocation[] = [];
+      const nowIso = new Date().toISOString();
+      const refundExpIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+
+      for (const [ch, chAmt] of breakdownByChannel.entries()) {
+        const refundGrant: CreditGrant = {
+          id: `grant_ref_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          userId,
+          source: 'refund',
+          channel: ch,
+          creditsGranted: chAmt,
+          creditsRemaining: chAmt,
+          grantedAt: nowIso,
+          expiresAt: refundExpIso,
+          referenceId: refId
+        };
+        this.db.creditGrants.unshift(refundGrant);
+        await this.syncToFirestore('credit_grants', refundGrant.id, refundGrant);
+        refundBreakdown.push({ grantId: refundGrant.id, channel: ch, amount: chAmt });
+      }
+
+      const refundChannels = Array.from(breakdownByChannel.keys());
+      const txChannel: WalletChannel = refundChannels.length === 1 ? refundChannels[0] : 'LEGACY_UNASSIGNED';
 
       const tx: CreditTransaction = {
         id: detTxId || `tx_ref_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
         userId,
         amount,
         type: 'refund',
-        channel: refundCh,
-        channelBreakdown: [{ grantId: refundGrant.id, channel: refundCh, amount }],
+        channel: txChannel,
+        channelBreakdown: refundBreakdown,
         description,
         referenceId: refId,
-        createdAt: new Date().toISOString()
+        createdAt: nowIso
       };
 
       this.db.transactions.unshift(tx);

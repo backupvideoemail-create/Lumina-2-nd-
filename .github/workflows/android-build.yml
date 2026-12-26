@@ -53,8 +53,14 @@ jobs:
       - name: Web Type Check (npm run lint)
         run: npm run lint
 
+      - name: Verify Committed Canonical Firebase Config (No Auto-Heal)
+        run: node scripts/ensure_canonical_firebase_config.mjs --check
+
       - name: Backend & System Tests (npm test)
         run: npm test
+
+      - name: Strict PLAY/WEB Wallet Channel Isolation & Attestation Verification
+        run: npm run test:wallet-channel
 
       - name: Razorpay Focused Verification
         run: NODE_ENV=test IS_ISOLATED_TEST=true npx tsx scripts/verify_razorpay_focused.ts

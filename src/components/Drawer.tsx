@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { getDisplayedSpendableBalance } from '../utils/walletDisplay';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -115,7 +116,7 @@ export const Drawer: React.FC = () => {
                       <h4 className="text-sm font-semibold text-white truncate">{user.name}</h4>
                       <div className="flex items-center gap-1.5 text-xs text-[#d4af37]">
                         <Sparkles className="w-3.5 h-3.5 fill-[#d4af37]" />
-                        <span className="font-semibold">{wallet?.balance || 0} Credits</span>
+                        <span className="font-semibold">{getDisplayedSpendableBalance(wallet)} Credits</span>
                       </div>
                     </div>
                   </div>

@@ -472,12 +472,15 @@ async function runSuite() {
   const prevGeminiKey = process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_API_KEY;
 
+  const { __setPlatformAttestationVerifierForTest: setAttestAv } = await import('../src/services/security/platformAttestation.ts');
+  setAttestAv(() => ({ verified: true, channel: 'WEB', source: 'test_override', reason: 'Avatar batch2 verified WEB test' }));
+
   try {
     setFreshFx(85);
     const custA = await login('tok_cust_a');
     const custB = await login('tok_cust_b');
-    await testDb.creditWallet(custA.user.id, 100, 'Test credits A', 'ref_a', 'topup');
-    await testDb.creditWallet(custB.user.id, 100, 'Test credits B', 'ref_b', 'topup');
+    await testDb.creditWallet(custA.user.id, 100, 'Test credits A', 'ref_a', 'topup', undefined, { channel: 'WEB' });
+    await testDb.creditWallet(custB.user.id, 100, 'Test credits B', 'ref_b', 'topup', undefined, { channel: 'WEB' });
 
     const authA = { Authorization: `Bearer ${custA.token}`, 'Content-Type': 'application/json' };
     const authB = { Authorization: `Bearer ${custB.token}`, 'Content-Type': 'application/json' };
@@ -1420,7 +1423,7 @@ async function runSuite() {
     console.log('\n=== TEST 15: Strict Private R2 Enforcement (All 6 Avatar saveMedia Call Sites) ===');
     __setServerTestDeps({ resetRateLimits: true });
     resetMockWaveSpeedCounters();
-    await testDb.creditWallet(custA.user.id, 100, 'Test credits R2 phase', 'ref_r2_topup', 'topup');
+    await testDb.creditWallet(custA.user.id, 100, 'Test credits R2 phase', 'ref_r2_topup', 'topup', undefined, { channel: 'WEB' });
     // Pre-create a submitted Mode A job while R2 override is OFF so we can test final avatar_result R2 failure on GET /jobs/:id
     const jobForR2Test = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
@@ -1627,8 +1630,8 @@ async function runSuite() {
     // W1-1..W1-16 = the 16 documented tests of Window1_Revised_Design_Addendum v2; W1-17..19 = extra Owner-condition tests.
     // =========================================================================
     console.log('\n=== TEST 18: Window 1 Fault-Injection Suite (attempt-scoped, fenced, exact-once) ===');
-    await testDb.creditWallet(custA.user.id, 3000, 'Window1 test credits A', 'ref_w1_a', 'topup');
-    await testDb.creditWallet(custB.user.id, 200, 'Window1 test credits B', 'ref_w1_b', 'topup');
+    await testDb.creditWallet(custA.user.id, 3000, 'Window1 test credits A', 'ref_w1_a', 'topup', undefined, { channel: 'WEB' });
+    await testDb.creditWallet(custB.user.id, 200, 'Window1 test credits B', 'ref_w1_b', 'topup', undefined, { channel: 'WEB' });
     const adminSession = await login('tok_admin');
     const authAdmin = { Authorization: `Bearer ${adminSession.token}`, 'Content-Type': 'application/json' };
 
@@ -2316,8 +2319,8 @@ async function runSuite() {
       const ref = 'gen_av_unit_det_a1';
       const bal0 = await custABalance();
       const [r1, r2] = await Promise.all([
-        testDb.reserveCredits(custA.user.id, 5, 'det unit', ref, { deterministicTxId: true }),
-        testDb.reserveCredits(custA.user.id, 5, 'det unit', ref, { deterministicTxId: true })
+        testDb.reserveCredits(custA.user.id, 5, 'det unit', ref, { deterministicTxId: true, channel: 'WEB' }),
+        testDb.reserveCredits(custA.user.id, 5, 'det unit', ref, { deterministicTxId: true, channel: 'WEB' })
       ]);
       const detRes = reserveTxs(ref);
       const balAfterRes = await custABalance();
@@ -2327,12 +2330,12 @@ async function runSuite() {
       ]);
       const detRef = refundTxs(ref);
       const balAfterRefund = await custABalance();
-      await testDb.reserveCredits(custA.user.id, 5, 'det unit a2', 'gen_av_unit_det_a2', { deterministicTxId: true });
+      await testDb.reserveCredits(custA.user.id, 5, 'det unit a2', 'gen_av_unit_det_a2', { deterministicTxId: true, channel: 'WEB' });
       const distinctAttempt = reserveTxs('gen_av_unit_det_a2');
       // legacy callers (FaceSwap / templates / Razorpay style) keep random tx ids and their old dedupe
       const legacyRef = 'legacy_facesw_unit_1';
-      await testDb.reserveCredits(custA.user.id, 3, 'legacy reserve', legacyRef);
-      await testDb.reserveCredits(custA.user.id, 3, 'legacy reserve again', legacyRef);
+      await testDb.reserveCredits(custA.user.id, 3, 'legacy reserve', legacyRef, { channel: 'WEB' });
+      await testDb.reserveCredits(custA.user.id, 3, 'legacy reserve again', legacyRef, { channel: 'WEB' });
       const legacyTxs = reserveTxs(legacyRef);
       await testDb.refundCredits(custA.user.id, 3, 'legacy refund', legacyRef);
       await testDb.refundCredits(custA.user.id, 3, 'legacy refund again', legacyRef);
@@ -2340,7 +2343,7 @@ async function runSuite() {
 
       // O4: read-only, admin-only orphan-debit monitor
       const orphanRef = 'gen_av_unit_orphan_a1';
-      await testDb.reserveCredits(custA.user.id, 12, 'orphan debit', orphanRef, { deterministicTxId: true });
+      await testDb.reserveCredits(custA.user.id, 12, 'orphan debit', orphanRef, { deterministicTxId: true, channel: 'WEB' });
       const snap = async () =>
         JSON.stringify({
           bal: await custABalance(),
@@ -2396,7 +2399,7 @@ async function runSuite() {
       const key = 'w1_t17a';
       const c = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: key, leaseMs: 50 });
       if (c.outcome !== 'LEADER') throw new Error('expected LEADER');
-      await testDb.reserveCredits(custA.user.id, 7, 'mismatch', c.plannedGenerationId, { deterministicTxId: true });
+      await testDb.reserveCredits(custA.user.id, 7, 'mismatch', c.plannedGenerationId, { deterministicTxId: true, channel: 'WEB' });
       await testDb.markAvatarAttemptReserved({ lockId: c.lockId, lockToken: c.lockToken, leaderEpoch: c.leaderEpoch, attempt: c.attempt }, 12);
       const balHeld = await custABalance();
       advanceClock(11 * MIN);
@@ -2406,7 +2409,7 @@ async function runSuite() {
       // (b) a foreign transaction sharing the reference -> start refused, nothing charged
       const keyB = 'w1_t17b';
       const plannedB = plannedId(keyB);
-      await testDb.reserveCredits(custB.user.id, 12, 'foreign tx', plannedB, { deterministicTxId: true });
+      await testDb.reserveCredits(custB.user.id, 12, 'foreign tx', plannedB, { deterministicTxId: true, channel: 'WEB' });
       const balAbefore = await custABalance();
       const refused = await genReq(keyB);
       assert(
@@ -2550,7 +2553,7 @@ async function runSuite() {
       const keyH = 'w1_t21h';
       const c = await testDb.claimOrJoinAvatarIdempotency({ userId: custA.user.id, idempotencyKey: keyH, leaseMs: 50 });
       if (c.outcome !== 'LEADER') throw new Error('expected LEADER');
-      await testDb.reserveCredits(custA.user.id, 7, 'tampered', c.plannedGenerationId, { deterministicTxId: true });
+      await testDb.reserveCredits(custA.user.id, 7, 'tampered', c.plannedGenerationId, { deterministicTxId: true, channel: 'WEB' });
       await testDb.markAvatarAttemptReserved({ lockId: c.lockId, lockToken: c.lockToken, leaderEpoch: c.leaderEpoch, attempt: c.attempt }, 12);
       advanceClock(5 * MIN);
       const balH = await custABalance();
@@ -2676,10 +2679,10 @@ async function runSuite() {
       fresh();
       const N = 30;
       for (let i = 0; i < N; i++) {
-        await testDb.reserveCredits(custA.user.id, 1, `pg debit ${i}`, `gen_av_pg_${String(i).padStart(2, '0')}_a1`, { deterministicTxId: true });
+        await testDb.reserveCredits(custA.user.id, 1, `pg debit ${i}`, `gen_av_pg_${String(i).padStart(2, '0')}_a1`, { deterministicTxId: true, channel: 'WEB' });
       }
       // 40 newer non-avatar noise transactions must not hide the old avatar debits
-      for (let i = 0; i < 40; i++) await testDb.reserveCredits(custA.user.id, 1, `noise ${i}`, `noise_pg_${i}`);
+      for (let i = 0; i < 40; i++) await testDb.reserveCredits(custA.user.id, 1, `noise ${i}`, `noise_pg_${i}`, { channel: 'WEB' });
       const snap = async () =>
         JSON.stringify({
           bal: await custABalance(),
@@ -3464,7 +3467,7 @@ async function runSuite() {
         '17.1 Gate reports modeBPresetReady=true and modeBMyVoiceReady=true when WaveSpeed + Gemini TTS are ready'
       );
 
-      await testDb.creditWallet(custB.user.id, 300, 'Mode B E2E test credits', 'ref_modeb_seed', 'topup');
+      await testDb.creditWallet(custB.user.id, 300, 'Mode B E2E test credits', 'ref_modeb_seed', 'topup', undefined, { channel: 'WEB' });
       const balModeBStart = (await testDb.getWalletAuthoritative(custB.user.id)).balance;
 
       // Profile without voice sample vs profile with voice sample (on custB which has headroom)
@@ -3893,6 +3896,7 @@ async function runSuite() {
     else process.env.WAVESPEED_API_KEY = prevWsKey;
     if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGeminiKey;
+    setAttestAv(null);
     __setServerTestDeps();
     for (const fid of createdMediaIdsToCleanup) {
       await mediaStorage.deleteMedia(fid).catch(() => {});

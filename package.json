@@ -25,7 +25,8 @@
     "test:android-avatar": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_android_avatar_mode_a.ts",
     "test:customer-polish": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_customer_polish.ts",
     "test:perf-notify": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_perf_background_notifications.ts",
-    "test:avatar-voice-samples": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_voice_samples.ts"
+    "test:avatar-voice-samples": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_voice_samples.ts",
+    "test:wallet-channel": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_wallet_channel_isolation.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1146.0",
