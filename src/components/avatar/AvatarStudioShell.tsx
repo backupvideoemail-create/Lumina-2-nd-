@@ -8,7 +8,7 @@ import { SpeakScriptScreen } from './SpeakScriptScreen';
 import { LipSyncScreen } from './LipSyncScreen';
 import { CustomLookAvatarScreen } from './CustomLookAvatarScreen';
 import { AvatarResultScreen } from './AvatarResultScreen';
-import previewHeroImage from '../../assets/images/avatar_studio_preview_1796656568819.jpg';
+import previewHeroImage from '../../assets/images/avatar_studio_preview_1796656568819.webp';
 
 const PREVIEW_HERO_IMAGE = previewHeroImage;
 

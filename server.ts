@@ -3,6 +3,12 @@ import http from 'http';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import fs from 'fs';
+import { RateLimitStore } from './src/services/http/rateLimiter.ts';
+import { createBodyParsers } from './src/services/http/requestLimits.ts';
+import { compressionMiddleware } from './src/services/http/compression.ts';
+import { requestMetricsMiddleware, getRequestMetricsSnapshot } from './src/services/http/requestMetrics.ts';
+import { idempotentFetch, timeoutFetch } from './src/services/http/idempotentFetch.ts';
+import { decodeCursor, pageDescending } from './src/services/http/cursor.ts';
 import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
@@ -782,11 +788,11 @@ export function __setServerTestDeps(overrides?: {
     testAvatarGeminiTtsOverride = null;
     testAvatarGuardMode = 'full';
     __setAvatarTestClockOffsetMs(0);
-    for (const k of Object.keys(rateLimitMap)) delete rateLimitMap[k];
+    rateLimitStore.clear();
     return;
   }
   if (overrides.resetRateLimits) {
-    for (const k of Object.keys(rateLimitMap)) delete rateLimitMap[k];
+    rateLimitStore.clear();
   }
   if (overrides.db !== undefined) {
     prodDb = overrides.db;
@@ -850,8 +856,11 @@ function getActiveRecentApiErrors(): RecentApiErrorEntry[] {
   return recentApiErrorsBuffer;
 }
 
+// Safe request-completion metrics: route template + method + status + duration + correlationId (no PII/query/body).
+app.use('/api', requestMetricsMiddleware());
+
 app.use('/api', (req, res, next) => {
-  const incomingCorrId = typeof req.headers['x-correlation-id'] === 'string' && req.headers['x-correlation-id'].trim()
+  const incomingCorrId =typeof req.headers['x-correlation-id'] === 'string' && req.headers['x-correlation-id'].trim()
     ? req.headers['x-correlation-id'].trim().slice(0, 80)
     : `req_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
   res.locals.correlationId = incomingCorrId;
@@ -1039,16 +1048,16 @@ app.use((req, res, next) => {
   next();
 });
 
+// Brotli/Gzip for text, JSON, CSS and JS (Node built-in zlib; never media, Range, private media or auth/payment routes).
+// Production only (Vite dev middleware / HMR is left untouched); set HTTP_COMPRESSION=off to disable.
+if (process.env.NODE_ENV === 'production' && (process.env.HTTP_COMPRESSION || '').toLowerCase() !== 'off') {
+  app.use(compressionMiddleware());
+}
+
 // JSON Body Parser with Raw Body Preservation for Webhook HMAC Signature Check
-app.use(
-  express.json({
-    limit: '150mb',
-    verify: (req: any, _res, buf) => {
-      req.rawBody = buf;
-    }
-  })
-);
-app.use(express.urlencoded({ extended: true, limit: '150mb' }));
+// Route-aware limits: 2 MB for ordinary API payloads; the previous 150 MB ceiling only for media-carrying routes
+// (which also require an Authorization header before the body is read). Webhooks keep `req.rawBody` for HMAC.
+app.use(...createBodyParsers());
 
 /* =========================================================================
    1. AUTHENTICATION & USER ISOLATION MIDDLEWARE
@@ -1134,24 +1143,18 @@ async function withAdminAuth(req: express.Request, res: express.Response, next: 
 const requireAdmin = withAdminAuth;
 
 // Rate Limiter
-const rateLimitMap: Record<string, { count: number; resetTime: number }> = {};
+// PER-INSTANCE limiter (bounded memory, periodic expiry sweep). Not a global/distributed limiter: with N Cloud Run
+// instances the effective ceiling is N x the configured value. See src/services/http/rateLimiter.ts.
+const rateLimitStore = new RateLimitStore();
 function rateLimit(windowMs: number, maxRequests: number) {
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const key = `${ip}_${req.path}`;
-    const now = Date.now();
-    const entry = rateLimitMap[key];
-
-    if (!entry || now > entry.resetTime) {
-      rateLimitMap[key] = { count: 1, resetTime: now + windowMs };
-      return next();
-    }
-
-    if (entry.count >= maxRequests) {
+    const decision = rateLimitStore.hit(key, windowMs, maxRequests);
+    if (!decision.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000))));
       return res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
     }
-
-    entry.count += 1;
     next();
   };
 }
@@ -1784,13 +1787,15 @@ async function verifyFirebaseToken(idToken: string): Promise<{
       return null;
     }
 
-    const response = await fetch(
+    // accounts:lookup is a read-only token lookup (idempotent): bounded timeout + at most 1 retry on transient failure.
+    const response = await idempotentFetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken })
-      }
+      },
+      { timeoutMs: 8000, retries: 1, backoffMs: 250 }
     );
 
     if (!response.ok) {
@@ -2697,14 +2702,28 @@ app.get('/api/admin/system-health', requireAdmin, async (_req, res) => {
 app.get('/api/admin/logs', requireAdmin, async (req, res) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 50));
   const offset = Math.max(0, parseInt(req.query.offset as string) || 0);
+  const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+  if (cursor !== undefined && cursor.length > 0 && !/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) {
+    return res.status(400).json({ error: 'Invalid cursor.', code: 'INVALID_CURSOR' });
+  }
 
-  const result = await prodDb.getAdminLogsAuthoritative(limit, offset);
+  const result = await prodDb.getAdminLogsAuthoritative(limit, offset, cursor);
   res.json({
     logs: result.logs,
     total: result.total,
     source: result.source,
     limit,
-    offset
+    offset,
+    nextCursor: result.nextCursor
+  });
+});
+
+// Per-instance request timing histogram (route templates only; no PII). Production P95 comes from Cloud Monitoring.
+app.get('/api/admin/perf/request-metrics', requireAdmin, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    scope: 'per_instance_since_boot',
+    routes: getRequestMetricsSnapshot().slice(0, 100)
   });
 });
 
@@ -13020,9 +13039,9 @@ app.get('/api/admin/provider-catalog', requireAdmin, async (_req, res) => {
 
     if (apiKey) {
       try {
-        const hfRes = await fetch('https://api.higgsfield.ai/models', {
+        const hfRes = await timeoutFetch('https://api.higgsfield.ai/models', {
           headers: { Authorization: apiKey.startsWith('Key ') ? apiKey : `Key ${apiKey}` }
-        });
+        }, 10000);
         if (hfRes.ok) {
           const hfData = await hfRes.json();
           if (hfData && Array.isArray(hfData.items)) {
@@ -21248,7 +21267,22 @@ app.get('/api/generations', requireAuth, async (req, res) => {
     );
   }
 
-  const results = await prodDb.getUserGenerationsAuthoritative(user.id);
+  // Re-read only when a provider poll may have changed state (previously ALWAYS a second full per-user query).
+  const results = activeProviderGens.length > 0 ? await prodDb.getUserGenerationsAuthoritative(user.id) : userGens;
+
+  // Optional keyset paging of the response (backward compatible: no `limit` => full list exactly as before).
+  const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : NaN;
+  if (Number.isFinite(rawLimit) && rawLimit > 0) {
+    const pageLimit = Math.min(100, rawLimit);
+    const after = decodeCursor(typeof req.query.cursor === 'string' ? req.query.cursor : undefined);
+    const page = pageDescending(
+      results,
+      (g) => ({ c: String(g.createdAt || ''), i: String(g.id) }),
+      pageLimit,
+      after
+    );
+    return res.json({ generations: page.items, nextCursor: page.nextCursor });
+  }
   res.json({ generations: results });
 });
 
@@ -23218,7 +23252,19 @@ async function startServer() {
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      // Long immutable caching ONLY for Vite hash-named build assets; index.html and other files revalidate.
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            const rel = path.relative(distPath, filePath).split(path.sep).join('/');
+            if (/^assets\/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i.test(rel)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (rel === 'index.html' || rel.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          }
+        })
+      );
       // SEO: only real app routes answer 200 with the SPA shell. Unknown paths still render the
       // Home UI but return 404 + noindex (no soft 404). Exact extensionless -> .html redirects only.
       const spaShellRoutes = new Set([

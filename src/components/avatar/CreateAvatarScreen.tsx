@@ -28,8 +28,8 @@ import {
   AvatarLookCategory,
   AvatarLookTemplateItem
 } from '../../types';
-import readyLookCardImg from '../../assets/images/avatar_ready_look_card_1797753757279.jpg';
-import designAiCardImg from '../../assets/images/avatar_design_ai_card_1797753754978.jpg';
+import readyLookCardImg from '../../assets/images/avatar_ready_look_card_1797753757279.webp';
+import designAiCardImg from '../../assets/images/avatar_design_ai_card_1797753754978.webp';
 import { AuthorizedAvatarImage, AuthorizedAvatarAudio } from './AuthorizedAvatarMedia';
 import { AvatarAudioRecorderCard } from './AvatarAudioRecorderCard';
 import { AvatarFrontCameraModal } from './AvatarFrontCameraModal';

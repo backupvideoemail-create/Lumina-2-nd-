@@ -228,8 +228,8 @@ async function run() {
   assert.ok(createUi.includes('Skip this step to use your uploaded photo as-is.'));
   assert.ok(createUi.includes('Upload a Ready Look'));
   assert.ok(createUi.includes('Design with AI'));
-  assert.ok(createUi.includes('avatar_ready_look_card_1797753757279.jpg'));
-  assert.ok(createUi.includes('avatar_design_ai_card_1797753754978.jpg'));
+  assert.ok(createUi.includes('avatar_ready_look_card_1797753757279.webp'));
+  assert.ok(createUi.includes('avatar_design_ai_card_1797753754978.webp'));
   assert.ok(createUi.includes('Preview My Look'));
   assert.ok(createUi.includes('Save Without Preview'));
   assert.ok(createUi.includes('How does it work?'));
