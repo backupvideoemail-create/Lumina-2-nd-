@@ -33,10 +33,18 @@ import {
   disableNetwork,
   enableNetwork
 } from 'firebase/firestore';
+import {
+  initializeAppCheck,
+  getToken as getAppCheckToken,
+  ReCaptchaEnterpriseProvider,
+  ReCaptchaV3Provider,
+  type AppCheck
+} from 'firebase/app-check';
 import firebaseConfig from '../../../firebase-applet-config.json';
 
 export const CANONICAL_FIREBASE_PROJECT_ID = 'ai-prime-studio';
 export const CANONICAL_FIRESTORE_DATABASE_ID = '(default)';
+export const APP_CHECK_HEADER_NAME = 'X-Firebase-AppCheck';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const configuredDbId = ((firebaseConfig as any).firestoreDatabaseId || '(default)').trim();
@@ -91,6 +99,108 @@ export const db = getFirestore(app);
 export function getCanonicalDb() {
   assertCanonicalFirestoreClient();
   return db;
+}
+
+export type WebAppCheckProviderKind = 'enterprise' | 'v3';
+export type WebAppCheckStatus = 'active' | 'unconfigured' | 'failed';
+
+let webAppCheckInstance: AppCheck | null = null;
+let webAppCheckStatus: WebAppCheckStatus = 'unconfigured';
+let webAppCheckProviderKind: WebAppCheckProviderKind | null = null;
+let webAppCheckInitError: string | null = null;
+
+function resolveWebAppCheckConfig(): { siteKey: string; provider: WebAppCheckProviderKind } {
+  const env = (typeof import.meta !== 'undefined' ? (import.meta as any).env : undefined) || {};
+  const envSiteKey = typeof env.VITE_FIREBASE_APP_CHECK_SITE_KEY === 'string' ? env.VITE_FIREBASE_APP_CHECK_SITE_KEY.trim() : '';
+  const cfgSiteKey = typeof (firebaseConfig as any)?.recaptchaSiteKey === 'string' ? (firebaseConfig as any).recaptchaSiteKey.trim() : '';
+  const siteKey = envSiteKey || cfgSiteKey;
+  const rawProvider = typeof env.VITE_FIREBASE_APP_CHECK_PROVIDER === 'string' ? env.VITE_FIREBASE_APP_CHECK_PROVIDER.trim().toLowerCase() : '';
+  const provider: WebAppCheckProviderKind = rawProvider === 'enterprise' ? 'enterprise' : 'v3';
+  return { siteKey, provider };
+}
+
+/**
+ * Initializes Firebase App Check on Web using the configured production reCAPTCHA provider.
+ * Security invariants:
+ * - Never embeds hardcoded site keys or debug tokens.
+ * - Enables automatic token refresh (`isTokenAutoRefreshEnabled: true`).
+ * - Leaves status as 'unconfigured' when no site key is configured so backend fails closed.
+ */
+export function initializeWebAppCheck(): AppCheck | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  if (webAppCheckInstance) {
+    return webAppCheckInstance;
+  }
+  if (firestoreClientLockError) {
+    webAppCheckStatus = 'failed';
+    webAppCheckInitError = firestoreClientLockError.message;
+    return null;
+  }
+
+  const { siteKey, provider } = resolveWebAppCheckConfig();
+  if (!siteKey) {
+    webAppCheckStatus = 'unconfigured';
+    return null;
+  }
+
+  try {
+    const appCheckProvider =
+      provider === 'enterprise'
+        ? new ReCaptchaEnterpriseProvider(siteKey)
+        : new ReCaptchaV3Provider(siteKey);
+    webAppCheckInstance = initializeAppCheck(app, {
+      provider: appCheckProvider,
+      isTokenAutoRefreshEnabled: true
+    });
+    webAppCheckProviderKind = provider;
+    webAppCheckStatus = 'active';
+    webAppCheckInitError = null;
+    return webAppCheckInstance;
+  } catch (err: any) {
+    webAppCheckStatus = 'failed';
+    webAppCheckInitError = err?.message || String(err || 'App Check initialization failed');
+    console.warn('[Firebase App Check] Initialization notice:', webAppCheckInitError);
+    return null;
+  }
+}
+
+// Initialize Web App Check early before Firebase Auth or protected API requests
+initializeWebAppCheck();
+
+/**
+ * Acquires a genuine Firebase App Check token (using SDK cache/auto-refresh unless forceRefresh=true).
+ * Returns null if App Check is not configured or unavailable so the backend enforces fail-closed 403.
+ */
+export async function getWebAppCheckToken(forceRefresh: boolean = false): Promise<string | null> {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const instance = webAppCheckInstance || initializeWebAppCheck();
+  if (!instance) {
+    return null;
+  }
+  try {
+    const result = await getAppCheckToken(instance, forceRefresh);
+    const token = result?.token?.trim();
+    return token ? token : null;
+  } catch (err: any) {
+    console.warn('[Firebase App Check] Token acquisition failed:', err?.message || String(err));
+    return null;
+  }
+}
+
+export function getWebAppCheckStatus(): {
+  status: WebAppCheckStatus;
+  provider: WebAppCheckProviderKind | null;
+  error: string | null;
+} {
+  return {
+    status: webAppCheckStatus,
+    provider: webAppCheckProviderKind,
+    error: webAppCheckInitError
+  };
 }
 
 /**

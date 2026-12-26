@@ -25,6 +25,8 @@ type TestAttestationVerifier = (
 ) => Promise<PlatformAttestationResult> | PlatformAttestationResult;
 
 let testAttestationVerifier: TestAttestationVerifier | null = null;
+type TestAppCheckTokenVerifier = (token: string) => Promise<{ appId: string }>;
+let testAppCheckTokenVerifier: TestAppCheckTokenVerifier | null = null;
 
 /**
  * Isolated test hook only. Refuses to install when NODE_ENV === 'production'.
@@ -34,6 +36,18 @@ export function __setPlatformAttestationVerifierForTest(verifier: TestAttestatio
     throw new Error('SECURITY: Test attestation verifier cannot be installed in production.');
   }
   testAttestationVerifier = verifier;
+}
+
+/**
+ * Isolated test hook replacing only the remote Firebase Admin verifyToken() call
+ * so tests execute the REAL header extraction, appId allowlist lookup, PLAY/WEB derivation,
+ * ALLOW_PLAY_CHANNEL_SPEND gate, and fail-closed error paths.
+ */
+export function __setAppCheckTokenVerifierForTest(verifier: TestAppCheckTokenVerifier | null): void {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SECURITY: Test App Check token verifier cannot be installed in production.');
+  }
+  testAppCheckTokenVerifier = verifier;
 }
 
 function parseAppIdList(raw: string | undefined): Set<string> {
@@ -95,7 +109,8 @@ export async function resolveAuthorizedSpendChannel(
       };
     }
 
-    if (getApps().length === 0) {
+    const useTestTokenVerifier = Boolean(testAppCheckTokenVerifier && process.env.NODE_ENV !== 'production');
+    if (!useTestTokenVerifier && getApps().length === 0) {
       return {
         verified: false,
         channel: null,
@@ -106,7 +121,9 @@ export async function resolveAuthorizedSpendChannel(
     }
 
     try {
-      const verifiedToken = await getAppCheck().verifyToken(token);
+      const verifiedToken = useTestTokenVerifier
+        ? await testAppCheckTokenVerifier!(token)
+        : await getAppCheck().verifyToken(token);
       const appId = String(verifiedToken?.appId || '').trim();
       const androidAppIds = getAllowedAndroidAppIds();
       const webAppIds = getAllowedWebAppIds();

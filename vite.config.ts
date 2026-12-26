@@ -25,6 +25,7 @@ export default defineConfig(() => {
         'lucide-react',
         'motion/react',
         'firebase/app',
+        'firebase/app-check',
         'firebase/auth',
         'firebase/firestore',
       ],

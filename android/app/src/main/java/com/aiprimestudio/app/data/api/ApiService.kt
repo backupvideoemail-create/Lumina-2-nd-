@@ -2,6 +2,7 @@ package com.aiprimestudio.app.data.api
 
 import com.aiprimestudio.app.BuildConfig
 import com.aiprimestudio.app.data.model.*
+import com.aiprimestudio.app.data.security.AppCheckManager
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response as OkResponse
@@ -182,12 +183,60 @@ interface ApiService {
                 response
             }
 
+            // Central Firebase App Check (Play Integrity) interceptor for custom backend requests.
+            // Never injects hardcoded/debug tokens or client platform-spoofing headers.
+            val appCheckInterceptor = Interceptor { chain ->
+                val originalRequest = chain.request()
+                val path = originalRequest.url.encodedPath
+                val isProtectedBackendCall =
+                    originalRequest.header("Authorization") != null ||
+                        path == "/api/auth/firebase-session"
+
+                if (!isProtectedBackendCall) {
+                    return@Interceptor chain.proceed(originalRequest)
+                }
+
+                val token = AppCheckManager.getTokenBlocking(forceRefresh = false)
+                val attestedRequest = if (!token.isNullOrBlank()) {
+                    originalRequest.newBuilder()
+                        .header(AppCheckManager.HEADER_NAME, token)
+                        .build()
+                } else {
+                    originalRequest
+                }
+
+                val response = chain.proceed(attestedRequest)
+
+                // If server explicitly rejects a stale/expired token before debiting credits,
+                // force-refresh once through the official Firebase App Check SDK and retry.
+                if (response.code == 403 && !token.isNullOrBlank()) {
+                    val peek = try {
+                        response.peekBody(2048).string()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (peek.contains("PLATFORM_ATTESTATION_INVALID")) {
+                        val refreshedToken = AppCheckManager.getTokenBlocking(forceRefresh = true)
+                        if (!refreshedToken.isNullOrBlank() && refreshedToken != token) {
+                            response.close()
+                            val retryRequest = originalRequest.newBuilder()
+                                .header(AppCheckManager.HEADER_NAME, refreshedToken)
+                                .build()
+                            return@Interceptor chain.proceed(retryRequest)
+                        }
+                    }
+                }
+
+                response
+            }
+
             val client = OkHttpClient.Builder()
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .writeTimeout(60, TimeUnit.SECONDS)
+                .addInterceptor(appCheckInterceptor)
                 .addInterceptor(responseValidationInterceptor)
                 .addInterceptor(logging)
                 .build()

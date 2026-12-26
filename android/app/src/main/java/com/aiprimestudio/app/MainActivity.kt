@@ -16,6 +16,7 @@ import androidx.navigation.compose.*
 import com.aiprimestudio.app.auth.AuthManager
 import com.aiprimestudio.app.billing.BillingManager
 import com.aiprimestudio.app.data.repository.AppRepository
+import com.aiprimestudio.app.data.security.AppCheckManager
 import com.aiprimestudio.app.ui.navigation.Screen
 import com.aiprimestudio.app.ui.screens.*
 import com.aiprimestudio.app.ui.theme.AIPrimeStudioTheme
@@ -33,6 +34,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Ensure Firebase App Check (Play Integrity) is initialized before Firebase Auth or API calls
+        AppCheckManager.initialize(applicationContext)
 
         repository = AppRepository(applicationContext)
         billingManager = BillingManager(this, repository, lifecycleScope)

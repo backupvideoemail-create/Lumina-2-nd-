@@ -12,7 +12,11 @@ async function runWalletChannelIsolationTests() {
   const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
   const { googlePlayService } = await import('../src/services/billing/googlePlayService.ts');
   const { CENTRAL_SUBSCRIPTION_PLANS, CENTRAL_TOP_UP_PACKS } = await import('../src/config/subscriptionConfig.ts');
-  const { __setPlatformAttestationVerifierForTest } = await import('../src/services/security/platformAttestation.ts');
+  const {
+    __setPlatformAttestationVerifierForTest,
+    __setAppCheckTokenVerifierForTest,
+    resolveAuthorizedSpendChannel
+  } = await import('../src/services/security/platformAttestation.ts');
   const { setFxTestState, resetFxCacheForTest } = await import('../src/services/pricing/pricingService.ts');
   const { ensureCanonicalFirebaseConfig } = await import('./ensure_canonical_firebase_config.mjs');
   const { app: prodServerApp, __setServerTestDeps } = await import('../server.ts');
@@ -267,8 +271,86 @@ async function runWalletChannelIsolationTests() {
     });
     const meBody = await meUnattested.json();
     assert(meBody?.wallet?.activeChannel === null && meBody?.wallet?.spendableBalance === 0, '/api/auth/me exposes activeChannel=null and spendableBalance=0 when unattested');
+
+    // 3d. Real resolveAuthorizedSpendChannel path (using test verifier ONLY for remote verifyToken call)
+    const prevAndroidIds = process.env.FIREBASE_ANDROID_APP_IDS;
+    const prevWebIds = process.env.FIREBASE_WEB_APP_IDS;
+    process.env.FIREBASE_ANDROID_APP_IDS = '1:855598524398:android:testplayappid';
+    process.env.FIREBASE_WEB_APP_IDS = '1:855598524398:web:9b76fc4b5bb396c0e990ff';
+
+    try {
+      // (i) Firebase Admin unavailable => fail closed 403 PLATFORM_ATTESTATION_INVALID
+      __setAppCheckTokenVerifierForTest(null);
+      const unavail = await resolveAuthorizedSpendChannel({ headers: { 'x-firebase-appcheck': 'tok_some_value' } } as any);
+      assert(unavail.verified === false && unavail.code === 'PLATFORM_ATTESTATION_INVALID', 'Firebase Admin App Check unavailable fails closed (PLATFORM_ATTESTATION_INVALID)');
+
+      // (ii) Invalid / expired token => 403 PLATFORM_ATTESTATION_INVALID via HTTP
+      __setAppCheckTokenVerifierForTest(async () => {
+        throw new Error('app-check-token-expired');
+      });
+      const invalidRes = await fetch(`${baseUrl}/api/generations/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+          'X-Firebase-AppCheck': 'expired_or_invalid_tok',
+          'X-Platform': 'web'
+        },
+        body: JSON.stringify({ templateId: 'tpl_attest_photo', inputMediaUrl: tinyPngDataUrl, likenessConsentAccepted: true, channel: 'WEB' })
+      });
+      const invalidBody = await invalidRes.json();
+      assert(invalidRes.status === 403 && invalidBody.code === 'PLATFORM_ATTESTATION_INVALID', `Invalid/expired App Check token rejected HTTP 403 (status=${invalidRes.status}, code=${invalidBody.code})`);
+
+      // (iii) Unregistered appId => PLATFORM_APP_ID_UNRECOGNIZED
+      __setAppCheckTokenVerifierForTest(async () => ({ appId: '1:999999999999:android:rogueapp' }));
+      const rogueRes = await fetch(`${baseUrl}/api/generations/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+          'X-Firebase-AppCheck': 'rogue_tok'
+        },
+        body: JSON.stringify({ templateId: 'tpl_attest_photo', inputMediaUrl: tinyPngDataUrl, likenessConsentAccepted: true })
+      });
+      const rogueBody = await rogueRes.json();
+      assert(rogueRes.status === 403 && rogueBody.code === 'PLATFORM_APP_ID_UNRECOGNIZED', `Unregistered appId rejected HTTP 403 (status=${rogueRes.status}, code=${rogueBody.code})`);
+
+      // (iv) Valid Web App Check token => derived strictly as WEB (ignores spoofed headers)
+      __setAppCheckTokenVerifierForTest(async () => ({ appId: '1:855598524398:web:9b76fc4b5bb396c0e990ff' }));
+      const webDerived = await resolveAuthorizedSpendChannel({
+        headers: { 'x-firebase-appcheck': 'valid_web_tok', 'x-platform': 'android', 'user-agent': 'okhttp/4.12.0' }
+      } as any);
+      assert(webDerived.verified === true && webDerived.channel === 'WEB' && webDerived.source === 'firebase_app_check_web', 'Valid Web App Check token derives strictly WEB (ignores spoofed Android header/UA)');
+
+      // (v) Valid Android Play Integrity token with ALLOW_PLAY_CHANNEL_SPEND OFF => PLAY_SPEND_DISABLED
+      delete process.env.ALLOW_PLAY_CHANNEL_SPEND;
+      __setAppCheckTokenVerifierForTest(async () => ({ appId: '1:855598524398:android:testplayappid' }));
+      const playLocked = await resolveAuthorizedSpendChannel({
+        headers: { 'x-firebase-appcheck': 'valid_play_tok', 'x-platform': 'web', origin: 'https://aiprimestudio.in' }
+      } as any);
+      assert(playLocked.verified === false && playLocked.code === 'PLAY_SPEND_DISABLED', 'Valid Android Play Integrity token blocked while ALLOW_PLAY_CHANNEL_SPEND is OFF');
+
+      // (vi) Valid Android Play Integrity token with ALLOW_PLAY_CHANNEL_SPEND=true => derived strictly as PLAY
+      process.env.ALLOW_PLAY_CHANNEL_SPEND = 'true';
+      const playUnlocked = await resolveAuthorizedSpendChannel({
+        headers: { 'x-firebase-appcheck': 'valid_play_tok', 'x-platform': 'web', origin: 'https://aiprimestudio.in' }
+      } as any);
+      assert(playUnlocked.verified === true && playUnlocked.channel === 'PLAY' && playUnlocked.source === 'firebase_app_check_play_integrity', 'Valid Android Play Integrity token derives strictly PLAY when gate enabled (ignores spoofed Web origin)');
+      delete process.env.ALLOW_PLAY_CHANNEL_SPEND;
+
+      // Wallet remains completely untouched after all rejected HTTP tests
+      const srvWalletFinal = await srvDb.getWalletAuthoritative(srvUser.id);
+      assert(srvWalletFinal.webBalance === 30 && srvWalletFinal.playBalance === 50, 'All rejected App Check HTTP calls leave wallet untouched (web=30, play=50)');
+    } finally {
+      __setAppCheckTokenVerifierForTest(null);
+      if (prevAndroidIds !== undefined) process.env.FIREBASE_ANDROID_APP_IDS = prevAndroidIds;
+      else delete process.env.FIREBASE_ANDROID_APP_IDS;
+      if (prevWebIds !== undefined) process.env.FIREBASE_WEB_APP_IDS = prevWebIds;
+      else delete process.env.FIREBASE_WEB_APP_IDS;
+    }
   } finally {
     __setPlatformAttestationVerifierForTest(null);
+    __setAppCheckTokenVerifierForTest(null);
     resetFxCacheForTest();
     __setServerTestDeps();
     if (prevPlaySpendFlag !== undefined) process.env.ALLOW_PLAY_CHANNEL_SPEND = prevPlaySpendFlag;
@@ -366,6 +448,86 @@ async function runWalletChannelIsolationTests() {
 
   const topupMap = Object.fromEntries(CENTRAL_TOP_UP_PACKS.map((t: any) => [t.id, `${t.price}:${t.credits}`]));
   assert(topupMap['topup_49'] === '49:45' && topupMap['topup_99'] === '99:95' && topupMap['topup_199'] === '199:200' && topupMap['topup_399'] === '399:420', 'All 4 locked top-up packs intact (49:45, 99:95, 199:200, 399:420)');
+
+  // ---------------------------------------------------------------------------
+  // 6. Android & Web Real App Check Client Wiring + Firebase CLI 15.39.0 Selector Check
+  // ---------------------------------------------------------------------------
+  const gradleSrc = fs.readFileSync(path.resolve(process.cwd(), 'android/app/build.gradle.kts'), 'utf-8');
+  const manifestSrc = fs.readFileSync(path.resolve(process.cwd(), 'android/app/src/main/AndroidManifest.xml'), 'utf-8');
+  const appClassSrc = fs.readFileSync(path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/AIPrimeApplication.kt'), 'utf-8');
+  const appCheckMgrSrc = fs.readFileSync(path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/data/security/AppCheckManager.kt'), 'utf-8');
+  const mainActSrc = fs.readFileSync(path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/MainActivity.kt'), 'utf-8');
+  const apiSvcSrc = fs.readFileSync(path.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/data/api/ApiService.kt'), 'utf-8');
+
+  const gradleNoComments = gradleSrc.replace(/\/\/.*$/gm, '');
+  assert(
+    gradleNoComments.includes('firebase-appcheck-playintegrity') &&
+      gradleNoComments.includes('firebase-appcheck-ktx') &&
+      !gradleNoComments.includes('firebase-appcheck-debug'),
+    'Android Gradle includes Play Integrity App Check SDK with NO debug provider'
+  );
+  assert(
+    manifestSrc.includes('android:name=".AIPrimeApplication"') &&
+      appClassSrc.includes('AppCheckManager.initialize(this)') &&
+      appCheckMgrSrc.includes('PlayIntegrityAppCheckProviderFactory.getInstance()') &&
+      mainActSrc.indexOf('AppCheckManager.initialize') < mainActSrc.indexOf('AuthManager('),
+    'Android initializes Play Integrity App Check before AuthManager/API usage'
+  );
+  assert(
+    apiSvcSrc.includes('appCheckInterceptor') &&
+      apiSvcSrc.includes('AppCheckManager.HEADER_NAME') &&
+      apiSvcSrc.includes('PLATFORM_ATTESTATION_INVALID') &&
+      !appCheckMgrSrc.includes('DebugAppCheckProviderFactory'),
+    'Android ApiService attaches X-Firebase-AppCheck via central OkHttp interceptor (zero debug tokens)'
+  );
+
+  const webFbSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firebase/firebaseClient.ts'), 'utf-8');
+  const webApiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/apiClient.ts'), 'utf-8');
+  const webCtxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AppContext.tsx'), 'utf-8');
+  const webAuthSessSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/authSession.ts'), 'utf-8');
+
+  assert(
+    webFbSrc.includes('initializeAppCheck') &&
+      webFbSrc.includes('ReCaptchaEnterpriseProvider') &&
+      webFbSrc.includes('ReCaptchaV3Provider') &&
+      webFbSrc.includes('isTokenAutoRefreshEnabled: true') &&
+      !webFbSrc.includes('FIREBASE_APPCHECK_DEBUG_TOKEN'),
+    'Web firebaseClient initializes real App Check (reCAPTCHA v3/Enterprise) with auto-refresh & no debug token'
+  );
+  assert(
+    webApiSrc.includes('protectedApiFetch') &&
+      webApiSrc.includes('APP_CHECK_HEADER_NAME') &&
+      webAuthSessSrc.includes("protectedApiFetch('/api/auth/firebase-session'") &&
+      webCtxSrc.includes("protectedApiFetch('/api/generations/create'") &&
+      webCtxSrc.includes("protectedApiFetch('/api/faceswap/generate'") &&
+      webCtxSrc.includes("protectedApiFetch('/api/ai-avatar/generate'") &&
+      webCtxSrc.includes("protectedApiFetch('/api/ai-avatar/custom-look/generate'") &&
+      webCtxSrc.includes("protectedApiFetch('/api/ai-avatar/custom-look/retry-video'"),
+    'Web routes protected auth & all generation calls through central protectedApiFetch'
+  );
+
+  // Verify exact installed firebase-tools fsConfig selector parser if globally installed
+  const fsConfigPath = '/usr/local/lib/node_modules/firebase-tools/lib/firestore/fsConfig.js';
+  if (fs.existsSync(fsConfigPath)) {
+    const { createRequire } = await import('module');
+    const req = createRequire(import.meta.url);
+    const { getFirestoreConfig } = req(fsConfigPath);
+    const parsedDeploy = getFirestoreConfig('ai-prime-studio', {
+      only: 'firestore:(default):rules',
+      config: { src: firebaseJson },
+      rc: {}
+    });
+    assert(
+      Array.isArray(parsedDeploy) &&
+        parsedDeploy.length === 1 &&
+        parsedDeploy[0].database === '(default)' &&
+        parsedDeploy[0].rules === 'firestore.rules' &&
+        parsedDeploy[0].indexes === undefined,
+      'firebase-tools parser confirms --only firestore:(default):rules targets exclusively (default) -> root firestore.rules'
+    );
+  } else {
+    console.log('[SKIP] firebase-tools global path not present for selector unit check');
+  }
 
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);

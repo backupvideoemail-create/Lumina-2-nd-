@@ -154,9 +154,12 @@ dependencies {
     // Google Play Billing Library (v8.0.0 official stable PBL)
     implementation("com.android.billingclient:billing-ktx:8.0.0")
 
-    // Firebase Auth BOM & SDK (For Google ID Token -> Firebase ID Token exchange)
+    // Firebase Auth & App Check (Play Integrity) BOM & SDKs
+    // Note: No firebase-appcheck-debug dependency or hardcoded debug tokens in Release builds.
     implementation(platform("com.google.firebase:firebase-bom:33.1.0"))
     implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.firebase:firebase-appcheck-ktx")
+    implementation("com.google.firebase:firebase-appcheck-playintegrity")
 
     // Google Sign-In & Credential Manager
     implementation("androidx.credentials:credentials:1.3.0")

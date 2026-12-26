@@ -180,6 +180,7 @@ import {
 } from '../utils/authSession';
 import { isSubscriptionEntitled } from '../utils/subscriptionEntitlement';
 import { readCashfreeReturnParams, clearCashfreeReturnParams } from '../utils/cashfreeCheckout';
+import { protectedApiFetch } from '../utils/apiClient';
 
 export type PendingAction =
   | {
@@ -1654,7 +1655,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       let activeToken = token;
-      let res = await fetch('/api/auth/me', {
+      let res = await protectedApiFetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${activeToken}` }
       });
 
@@ -1665,7 +1666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const recoveredToken = await attemptFirebaseSessionRecovery(stage, { allowRetryForSameUid: true });
         if (recoveredToken) {
           activeToken = recoveredToken;
-          return await fetch('/api/auth/me', {
+          return await protectedApiFetch('/api/auth/me', {
             headers: { Authorization: `Bearer ${recoveredToken}` }
           });
         }
@@ -1698,7 +1699,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let parsedMe = await safeParseJsonResponse<any>(res);
       for (let retryIdx = 0; retryIdx < 4 && parsedMe.isRetryable; retryIdx++) {
         await new Promise((r) => setTimeout(r, parsedMe.isStartupHtml ? 1400 * (retryIdx + 1) : 900));
-        res = await fetch('/api/auth/me', {
+        res = await protectedApiFetch('/api/auth/me', {
           headers: { Authorization: `Bearer ${activeToken}` }
         });
         if (res.status === 401) {
@@ -2519,7 +2520,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const res = await fetch('/api/generations/create', {
+      const res = await protectedApiFetch('/api/generations/create', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2673,7 +2674,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requestBody = payloadOrSceneId;
       }
 
-      const res = await fetch('/api/faceswap/generate', {
+      const res = await protectedApiFetch('/api/faceswap/generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3366,7 +3367,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Please sign in to create a Custom Look Avatar.' };
     }
     try {
-      const res = await fetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look`, {
+      const res = await protectedApiFetch(`/api/ai-avatar/profiles/${encodeURIComponent(profileId)}/prepare-custom-look`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3496,7 +3497,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Please sign in to generate AI Avatar video.' };
     }
     try {
-      const res = await fetch('/api/ai-avatar/generate', {
+      const res = await protectedApiFetch('/api/ai-avatar/generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3618,7 +3619,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Please sign in to generate AI Avatar video.' };
     }
     try {
-      const res = await fetch('/api/ai-avatar/generate', {
+      const res = await protectedApiFetch('/api/ai-avatar/generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3845,7 +3846,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Please sign in to create your AI Avatar.' };
     }
     try {
-      const res = await fetch('/api/ai-avatar/custom-look/generate', {
+      const res = await protectedApiFetch('/api/ai-avatar/custom-look/generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3930,7 +3931,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Please sign in to retry video.' };
     }
     try {
-      const res = await fetch('/api/ai-avatar/custom-look/retry-video', {
+      const res = await protectedApiFetch('/api/ai-avatar/custom-look/retry-video', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

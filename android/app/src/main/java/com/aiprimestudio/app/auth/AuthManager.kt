@@ -10,6 +10,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.aiprimestudio.app.data.model.UserProfile
 import com.aiprimestudio.app.data.repository.AppRepository
+import com.aiprimestudio.app.data.security.AppCheckManager
 import kotlinx.coroutines.tasks.await
 
 class AuthManager(
@@ -17,7 +18,10 @@ class AuthManager(
     private val repository: AppRepository
 ) {
     private val credentialManager = CredentialManager.create(context)
-    private val firebaseAuth = FirebaseAuth.getInstance()
+    private val firebaseAuth: FirebaseAuth by lazy {
+        AppCheckManager.initialize(context.applicationContext ?: context)
+        FirebaseAuth.getInstance()
+    }
 
     // Web Client ID from Google Cloud Console / Firebase Console (ai-prime-studio / 855598524398)
     private val serverClientId = "855598524398-ljcakleqr4dgknkkhskp4kr9oph8o1a9.apps.googleusercontent.com"
