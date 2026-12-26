@@ -115,6 +115,10 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           <img
             src={previewImageUrl}
             alt="AI Avatar Studio preview"
+            width={1376}
+            height={768}
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgError(true)}
             className="absolute inset-0 h-full w-full object-cover object-[50%_20%]"
@@ -153,6 +157,8 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
                 <img
                   src={lipSyncPreviewImg}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setLipSyncImgError(true)}
                   className="absolute inset-0 h-full w-full object-cover"
@@ -176,6 +182,8 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
                 <img
                   src={speakScriptPreviewImg}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setSpeakImgError(true)}
                   className="absolute inset-0 h-full w-full object-cover"
@@ -194,7 +202,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
         </button>
 
         <div aria-disabled="true" role="img" aria-label="Cinematic Avatar Reels, coming soon" className="cursor-not-allowed">
-          <img src={reelsSoonImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
+          <img src={reelsSoonImg} alt="" width={960} height={177} loading="lazy" decoding="async" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </div>
       </div>
       </div>
@@ -207,7 +215,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           aria-label="My Avatar Profiles"
           className={`block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] ${FOCUS}`}
         >
-          <img src={profilesBtnImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
+          <img src={profilesBtnImg} alt="" width={440} height={388} loading="lazy" decoding="async" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </button>
         <button
           type="button"
@@ -215,7 +223,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           aria-label="My Creations"
           className={`block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] ${FOCUS}`}
         >
-          <img src={creationsBtnImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
+          <img src={creationsBtnImg} alt="" width={440} height={394} loading="lazy" decoding="async" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </button>
         <button
           type="button"
@@ -223,7 +231,7 @@ export const AvatarHomeScreen: React.FC<AvatarHomeScreenProps> = ({
           aria-label="How It Works"
           className={`block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] ${FOCUS}`}
         >
-          <img src={howItWorksBtnImg} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
+          <img src={howItWorksBtnImg} alt="" width={440} height={390} loading="lazy" decoding="async" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
         </button>
       </nav>
 

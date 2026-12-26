@@ -677,6 +677,10 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           <img
             src={speakScriptPreviewImg}
             alt="A presenter speaking naturally"
+            width={1400}
+            height={700}
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className="absolute inset-0 h-full w-full object-cover object-[50%_30%]"

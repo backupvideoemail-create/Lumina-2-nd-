@@ -280,6 +280,7 @@ export const PlansModal: React.FC = () => {
               <motion.img
                 src={pricingBanner.mediaUrl}
                 alt="AI Prime Studio Visual Hero"
+                decoding="async"
                 initial={{ scale: 1.02 }}
                 animate={{ scale: 1 }}
                 transition={{ duration: 0.6, ease: 'easeOut' }}
@@ -290,6 +291,7 @@ export const PlansModal: React.FC = () => {
             <motion.img
               src={creatorModelImg}
               alt="AI Prime Studio Visual Hero"
+              decoding="async"
               initial={{ scale: 1.02 }}
               animate={{ scale: 1 }}
               transition={{ duration: 0.6, ease: 'easeOut' }}

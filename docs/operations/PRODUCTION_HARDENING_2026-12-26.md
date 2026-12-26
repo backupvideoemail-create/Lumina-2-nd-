@@ -57,3 +57,31 @@ One-time: Rs 0. Monthly fixed: Rs 0. No new dependency, service, queue, CDN or p
 4. After deploy: confirm `content-encoding: br` on `/assets/*.js` and `/index.html`, `cache-control: immutable` on hashed assets, and `server-timing` on `/api/*`; watch Cloud Logging for `slow_request` lines; compare real P95 in Cloud Monitoring.
 5. Deploy `firestore.rules` from the previous FACE-SAFE release if not yet done; consider the composite index for per-user generations.
 6. Do not change Cloud Run concurrency/instances/CPU/memory based on this PR.
+
+
+## Image loading & CLS follow-up (PR #38)
+
+Scope: native lazy loading for genuine below-the-fold images, `fetchpriority="high"` only on first-screen hero images, intrinsic `width`/`height` on avatar/studio artwork, and one reserved-space fix on Home. The six WebP conversions are unchanged. Home video autoplay/mute/loop, the preview scheduler and TemplateCard loading are untouched.
+
+| Component | Change |
+|---|---|
+| AvatarHomeScreen | hero: eager + `fetchPriority=high` + 1376x768; lip-sync/speak cards, Reels strip, 3 shortcut buttons: `loading=lazy`, `decoding=async`, intrinsic sizes |
+| SpeakScriptScreen | hero: eager + `fetchPriority=high` + 1400x700 |
+| CreateAvatarScreen | mode cards eager (first screen) + 1200x896; look-grid thumbnails lazy; preview modal `decoding=async` |
+| StudioView | FaceSwap art eager + high priority; bottom three buttons lazy; intrinsic sizes on all |
+| CreationsView | grid images lazy + async decode |
+| PlansModal | `decoding=async` (modal content only mounts when opened) |
+| HomeView | 34 px placeholder row reserved until the catalogue arrives, so the category pill row no longer pushes cards down |
+
+Measured with headless Chrome against a static build, mocked `/api/templates` (38 posters ~300 KB each) and one image banner. Same probe, before vs after:
+
+| Width | Initial img requests / bytes | After full scroll | CLS before | CLS after |
+|---|---|---|---|---|
+| 360 | 11 / 2.81 MB | 41 / 11.8 MB | 0.094 | 0.064 |
+| 390 | 11 / 2.81 MB | 41 / 11.8 MB | 0.087 | 0.058 |
+| 768 | 9 / 2.21 MB | 41 / 11.8 MB | 0.137 | 0.080 |
+| 1280 | 11 / 2.81 MB | 41 / 11.8 MB | 0.038 | 0.038 |
+
+Home: no duplicate downloads, no broken images, no horizontal overflow. 38 of 43 images were already lazy. LCP is the hero banner `<img>` (already `fetchpriority=high`). Remaining ~0.06 comes from the hero card's entrance transition, left alone on purpose.
+
+Not measured in a browser: Avatar, Studio, Create Avatar, Plans and Creations screens (sign-in gated) and Android WebView. Those changes are verified by tsc, build and the test suites only.

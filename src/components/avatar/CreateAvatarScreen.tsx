@@ -1194,6 +1194,9 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                     <img
                       src={readyLookCardImg}
                       alt="Upload a Ready Look"
+                      width={1200}
+                      height={896}
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => setReadyCardImgErr(true)}
                       className="h-full w-full object-cover object-top"
@@ -1250,6 +1253,9 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                     <img
                       src={designAiCardImg}
                       alt="Design with AI three-step flow"
+                      width={1200}
+                      height={896}
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => setDesignCardImgErr(true)}
                       className="h-full w-full object-cover"
@@ -1538,6 +1544,8 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
                           <img
                             src={item.coverUrl || item.imageUrl}
                             alt={item.title}
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="h-full w-full object-cover object-top"
                           />
@@ -1879,6 +1887,7 @@ export const CreateAvatarScreen: React.FC<CreateAvatarScreenProps> = ({
               <img
                 src={previewLookItem.coverUrl || previewLookItem.imageUrl}
                 alt={previewLookItem.title}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover object-top"
               />

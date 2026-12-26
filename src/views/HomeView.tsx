@@ -1245,6 +1245,14 @@ export const HomeView: React.FC = () => {
         </section>
       )}
 
+      {/* CLS: while the catalogue has not arrived yet, reserve the pill row's height so the cards below do not jump down when categories appear */}
+      {sortedCategories.length <= 1 && templates.length === 0 && (
+        <section
+          aria-hidden="true"
+          className="h-[34px] px-3 lg:px-0 pt-1 pb-0.5 w-full lg:col-span-12 lg:order-6"
+        />
+      )}
+
       {/* PRIORITY 1: TOP FEATURED FACE SWAP VIDEO */}
       <div className="px-2 sm:px-3 lg:px-0 pt-1 lg:pt-0 lg:col-span-7 lg:order-2">
         <FaceSwapFeaturedCard />

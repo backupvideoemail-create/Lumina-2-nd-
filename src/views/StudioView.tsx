@@ -173,6 +173,9 @@ export const StudioView: React.FC = () => {
             {!brokenImages.faceswap && (
               <img
                 src={faceSwapArtImg}
+                width={944}
+                height={458}
+                fetchPriority="high"
                 alt="A creator in sunglasses beside a cinematic film strip that reads Face Swap Video"
                 loading="eager"
                 decoding="async"
@@ -209,6 +212,8 @@ export const StudioView: React.FC = () => {
               {!brokenImages.avatar && (
                 <img
                   src={avatarArtImg}
+                width={944}
+                height={506}
                   alt="A woman speaking, with a face-detection scan, three avatar profiles and a sound waveform"
                   loading="eager"
                   decoding="async"
@@ -249,6 +254,8 @@ export const StudioView: React.FC = () => {
               {!brokenImages.avatar && (
                 <img
                   src={avatarArtImg}
+                width={944}
+                height={506}
                   alt="AI Avatar Studio preview"
                   loading="eager"
                   decoding="async"
@@ -293,7 +300,7 @@ export const StudioView: React.FC = () => {
               aria-label={b.label}
               className="block cursor-pointer rounded-2xl transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5d77f]"
             >
-              <img src={b.src} alt="" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
+              <img src={b.src} alt="" width={440} height={398} loading="lazy" decoding="async" draggable={false} className="block h-auto w-full select-none mix-blend-lighten" />
             </button>
           ))}
         </div>
