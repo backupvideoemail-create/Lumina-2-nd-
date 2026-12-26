@@ -24,6 +24,8 @@
     "test:googleplay": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_google_play_billing.ts",
     "test:android-avatar": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_android_avatar_mode_a.ts",
     "test:customer-polish": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_customer_polish.ts",
+    "test:hardening": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_production_hardening.ts",
+    "test:hardening-server": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_hardening_server_integration.ts",
     "test:perf-notify": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_perf_background_notifications.ts",
     "test:avatar-voice-samples": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_voice_samples.ts"
   },

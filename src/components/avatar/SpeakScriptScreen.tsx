@@ -35,7 +35,7 @@ import {
   DEFAULT_PRESET_VOICE_ID,
   type GeminiPresetVoiceId
 } from '../../config/avatarVoiceCatalog';
-import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
+import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.webp';
 import {
   AvatarPageHeader,
   AvatarScreenShell,

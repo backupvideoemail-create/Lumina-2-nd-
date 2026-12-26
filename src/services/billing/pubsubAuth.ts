@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { idempotentFetch } from '../http/idempotentFetch.ts';
 
 interface GoogleJwk {
   kty: string;
@@ -23,7 +24,7 @@ async function getGooglePublicKeys(): Promise<GoogleJwk[]> {
     return cachedKeys;
   }
   try {
-    const res = await fetch('https://www.googleapis.com/oauth2/v3/certs');
+    const res = await idempotentFetch('https://www.googleapis.com/oauth2/v3/certs', {}, { timeoutMs: 8000, retries: 2 });
     if (!res.ok) {
       throw new Error(`Failed to fetch Google public certs: HTTP ${res.status}`);
     }

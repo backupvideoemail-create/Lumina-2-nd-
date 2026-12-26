@@ -15,7 +15,7 @@ import { useApp } from '../context/AppContext';
 import {
   CENTRAL_SUBSCRIPTION_PLANS
 } from '../config/subscriptionConfig';
-import creatorModelImg from '../assets/images/nikhil_creator_hero_1791103631854.jpg';
+import creatorModelImg from '../assets/images/nikhil_creator_hero_1791103631854.webp';
 import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901426.jpg';
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
 import { openCashfreeSubscriptionCheckout } from '../utils/cashfreeCheckout';

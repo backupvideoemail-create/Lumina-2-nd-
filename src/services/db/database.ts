@@ -58,6 +58,7 @@ import type {
 } from '../../types/index.ts';
 import { AVATAR_LOOK_CATEGORIES } from '../../types/index.ts';
 import { canTransitionReportStatus, normalizeReportStatus } from '../../utils/contentGuard.ts';
+import { decodeCursor, encodeCursor, pageDescending, type KeysetCursor } from '../http/cursor.ts';
 import { initializeApp as initAdminApp, cert } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -7576,26 +7577,48 @@ export class ProductionDatabase {
     return { logs, total };
   }
 
-  public async getAdminLogsAuthoritative(limit = 50, offset = 0): Promise<{
+  /**
+   * Admin activity log page. Stable keyset pagination: `orderBy(timestamp desc, documentId desc)` + `startAfter(ts, id)`
+   * (identical timestamps can neither hide nor repeat a row; page cost is O(limit), not O(offset+limit)).
+   * `cursor` (opaque, from the previous response `nextCursor`) is preferred. Legacy `offset` is still honoured for
+   * response compatibility (reads offset+limit docs). `nextCursor` is null when there is no further page.
+   */
+  public async getAdminLogsAuthoritative(
+    limit = 50,
+    offset = 0,
+    cursor?: string | null
+  ): Promise<{
     logs: AdminActivityLog[];
     total: number;
     source: 'firestore_authoritative' | 'process_local_cache';
+    nextCursor: string | null;
   }> {
     const fsDb = this.firestoreDb;
+    const after = decodeCursor(cursor);
+    const keyOf = (l: AdminActivityLog, id?: string): KeysetCursor => ({ c: String((l as any).timestamp || ''), i: String(id || l.id || '') });
     if (fsDb && !isIsolatedTestEnv) {
       try {
         const colRef = fsDb.collection('admin_logs');
-        const snap = await colRef.orderBy('timestamp', 'desc').limit(offset + limit).get();
-        const docs: AdminActivityLog[] = [];
+        const useKeyset = !!after || offset === 0;
+        let q = colRef.orderBy('timestamp', 'desc').orderBy(FieldPath.documentId(), 'desc');
+        if (after) q = q.startAfter(after.c, after.i);
+        const fetchN = useKeyset ? limit + 1 : offset + limit;
+        const snap = await q.limit(fetchN).get();
+        const rows: Array<{ item: AdminActivityLog; id: string }> = [];
         snap.forEach((d: any) => {
           const item = d.data() as AdminActivityLog;
           if (item) {
-            docs.push({
-              ...item,
-              details: this.sanitizeLogDetails(item.details || '')
+            rows.push({
+              item: { ...item, details: this.sanitizeLogDetails(item.details || '') },
+              id: String(d.id)
             });
           }
         });
+        const pageRows = useKeyset ? rows.slice(0, limit) : rows.slice(offset, offset + limit);
+        const docs: AdminActivityLog[] = pageRows.map((r) => r.item);
+        const hasMore = useKeyset ? rows.length > limit : pageRows.length === limit;
+        const last = pageRows[pageRows.length - 1];
+        const nextCursor = hasMore && last ? encodeCursor(keyOf(last.item, last.id)) : null;
         let totalCount = docs.length;
         try {
           if (typeof colRef.count === 'function') {
@@ -7610,19 +7633,31 @@ export class ProductionDatabase {
           totalCount = Math.max(docs.length, (this.db.adminLogs || []).length);
         }
         return {
-          logs: docs.slice(offset, offset + limit),
+          logs: docs,
           total: totalCount,
-          source: 'firestore_authoritative'
+          source: 'firestore_authoritative',
+          nextCursor
         };
       } catch (err: any) {
         console.warn('[Database] Authoritative admin_logs query fallback:', err.message);
       }
     }
-    const local = this.getAdminLogs(limit, offset);
+    // Local fallback: same deterministic (timestamp desc, id desc) order as the Firestore keyset query.
+    const sortedLocal = [...(this.db.adminLogs || [])];
+    const page = pageDescending(sortedLocal, (l) => keyOf(l), limit, after);
+    let items = page.items;
+    let nextCursorLocal = page.nextCursor;
+    if (!after && offset > 0) {
+      const ordered = pageDescending(sortedLocal, (l) => keyOf(l), sortedLocal.length || 1, null).items;
+      items = ordered.slice(offset, offset + limit);
+      const lastItem = items[items.length - 1];
+      nextCursorLocal = lastItem && offset + items.length < ordered.length ? encodeCursor(keyOf(lastItem)) : null;
+    }
     return {
-      logs: local.logs.map((l) => ({ ...l, details: this.sanitizeLogDetails(l.details || '') })),
-      total: local.total,
-      source: 'process_local_cache'
+      logs: items.map((l) => ({ ...l, details: this.sanitizeLogDetails(l.details || '') })),
+      total: sortedLocal.length,
+      source: 'process_local_cache',
+      nextCursor: nextCursorLocal
     };
   }
 
@@ -10509,6 +10544,7 @@ export class ProductionDatabase {
     };
 
     const items: Array<{ transaction: CreditTransaction; lockPhase?: string; attempt?: number }> = [];
+    const lockCache = new Map<string, AiAvatarIdempotencyLock[]>();
     let scanned = 0;
     let exhausted = false;
     let lastSeen: { c: string; i: string } | null = cur;
@@ -10519,19 +10555,29 @@ export class ProductionDatabase {
         exhausted = true;
         break;
       }
+      // N+1 fix: resolve every eligible generation of the page in ONE batched read (getAll, chunks of 100) and fetch each
+      // user's locks at most once per call, instead of one generation read + one lock query per transaction.
+      const isEligible = (tx: CreditTransaction): boolean =>
+        tx.type === 'generation' &&
+        tx.amount < 0 &&
+        typeof tx.referenceId === 'string' &&
+        tx.referenceId.startsWith('gen_av_') &&
+        nowMs - Date.parse(tx.createdAt) >= p.minAgeMs;
+      const existingGenIds = await this.findExistingGenerationIds(
+        rows.filter((r) => isEligible(r.tx)).map((r) => r.tx.referenceId as string)
+      );
       for (const { tx, docId } of rows) {
         scanned++;
         lastSeen = { c: tx.createdAt, i: docId };
-        const eligible =
-          tx.type === 'generation' &&
-          tx.amount < 0 &&
-          typeof tx.referenceId === 'string' &&
-          tx.referenceId.startsWith('gen_av_') &&
-          nowMs - Date.parse(tx.createdAt) >= p.minAgeMs;
+        const eligible = isEligible(tx);
         if (eligible) {
-          const gen = await this.getGenerationAuthoritative(tx.referenceId!);
+          const gen = existingGenIds.has(tx.referenceId as string);
           if (!gen) {
-            const userLocks = await this.listAvatarLocksForUser(tx.userId);
+            let userLocks = lockCache.get(tx.userId);
+            if (!userLocks) {
+              userLocks = await this.listAvatarLocksForUser(tx.userId);
+              lockCache.set(tx.userId, userLocks);
+            }
             const match = userLocks.find((l) => l.plannedGenerationId === tx.referenceId);
             items.push({ transaction: tx, lockPhase: match?.phase, attempt: match?.attempt });
           }
@@ -10547,6 +10593,46 @@ export class ProductionDatabase {
     const nextCursor =
       !exhausted && resumeAfter ? Buffer.from(JSON.stringify(resumeAfter), 'utf8').toString('base64url') : null;
     return { items, nextCursor, scanned, exhausted };
+  }
+
+  /**
+   * Which of these generation IDs exist? Batched Firestore reads (`getAll`, chunks of 100) instead of one `get()` per ID.
+   * IDs not found remotely fall back to the exact same authoritative lookup as before (local cache / disk), so the
+   * result is identical to calling getGenerationAuthoritative per ID. Read-only; does not mutate the local cache.
+   */
+  public async findExistingGenerationIds(ids: string[]): Promise<Set<string>> {
+    const unique = Array.from(new Set(ids.filter((x) => typeof x === 'string' && x.length > 0)));
+    const found = new Set<string>();
+    if (unique.length === 0) return found;
+    const fsDb: any = this.firestoreDb;
+    let needFullLookup: string[] = unique; // no usable batch read -> exact legacy per-ID lookup
+    const notFoundRemotely: string[] = [];
+    if (fsDb && typeof fsDb.getAll === 'function') {
+      needFullLookup = [];
+      for (let i = 0; i < unique.length; i += 100) {
+        const chunk = unique.slice(i, i + 100);
+        try {
+          const refs = chunk.map((id) => fsDb.collection('generations').doc(id));
+          const snaps = await fsDb.getAll(...refs);
+          snaps.forEach((snap: any, idx: number) => {
+            if (snap?.exists) found.add(chunk[idx]);
+            else notFoundRemotely.push(chunk[idx]);
+          });
+        } catch (err: any) {
+          console.warn('[Firestore] findExistingGenerationIds batch note:', err?.message || err);
+          needFullLookup.push(...chunk);
+        }
+      }
+    }
+    // Remote said "absent": only the local cache (and disk snapshot, when persisted) can still know it. No second remote read.
+    for (const id of notFoundRemotely) {
+      if (this.getGeneration(id)) found.add(id);
+      else if (this.persistToDisk && (await this.getGenerationAuthoritative(id))) found.add(id);
+    }
+    for (const id of needFullLookup) {
+      if (await this.getGenerationAuthoritative(id)) found.add(id);
+    }
+    return found;
   }
 
   private async listAvatarLocksForUser(userId: string): Promise<AiAvatarIdempotencyLock[]> {

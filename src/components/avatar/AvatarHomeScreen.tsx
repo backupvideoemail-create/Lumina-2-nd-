@@ -22,8 +22,8 @@ import {
   INNER,
   SoonPill
 } from './avatarUi';
-import lipSyncPreviewImg from '../../assets/images/avatar_mode_lipsync_1796661329858.jpg';
-import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
+import lipSyncPreviewImg from '../../assets/images/avatar_mode_lipsync_1796661329858.webp';
+import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.webp';
 import reelsSoonImg from '../../assets/images/avatar_reels_soon.webp';
 import profilesBtnImg from '../../assets/images/avatar_btn_profiles.webp';
 import creationsBtnImg from '../../assets/images/avatar_btn_creations.webp';
