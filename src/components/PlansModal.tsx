@@ -15,7 +15,7 @@ import { useApp } from '../context/AppContext';
 import {
   CENTRAL_SUBSCRIPTION_PLANS
 } from '../config/subscriptionConfig';
-import creatorModelImg from '../assets/images/nikhil_creator_hero_1791103631854.jpg';
+import creatorModelImg from '../assets/images/nikhil_creator_hero_1791103631854.webp';
 import officialStudioLogo from '../assets/images/ai_prime_studio_logo_1791382901426.jpg';
 import { isPlayStoreTWA } from '../utils/twaDetection.ts';
 import { openCashfreeSubscriptionCheckout } from '../utils/cashfreeCheckout';
@@ -280,6 +280,7 @@ export const PlansModal: React.FC = () => {
               <motion.img
                 src={pricingBanner.mediaUrl}
                 alt="AI Prime Studio Visual Hero"
+                decoding="async"
                 initial={{ scale: 1.02 }}
                 animate={{ scale: 1 }}
                 transition={{ duration: 0.6, ease: 'easeOut' }}
@@ -290,6 +291,7 @@ export const PlansModal: React.FC = () => {
             <motion.img
               src={creatorModelImg}
               alt="AI Prime Studio Visual Hero"
+              decoding="async"
               initial={{ scale: 1.02 }}
               animate={{ scale: 1 }}
               transition={{ duration: 0.6, ease: 'easeOut' }}

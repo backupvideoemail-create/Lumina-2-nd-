@@ -35,7 +35,7 @@ import {
   DEFAULT_PRESET_VOICE_ID,
   type GeminiPresetVoiceId
 } from '../../config/avatarVoiceCatalog';
-import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.jpg';
+import speakScriptPreviewImg from '../../assets/images/avatar_mode_speak_script_1796661330416.webp';
 import {
   AvatarPageHeader,
   AvatarScreenShell,
@@ -677,6 +677,10 @@ export const SpeakScriptScreen: React.FC<SpeakScriptScreenProps> = ({
           <img
             src={speakScriptPreviewImg}
             alt="A presenter speaking naturally"
+            width={1400}
+            height={700}
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className="absolute inset-0 h-full w-full object-cover object-[50%_30%]"

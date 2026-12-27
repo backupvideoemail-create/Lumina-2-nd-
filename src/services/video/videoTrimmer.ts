@@ -1266,12 +1266,22 @@ export class VideoTrimmerService {
       return { filePath: outPath, mimeType };
     }
 
+    // Optional persisted derivative (private R2 `derived/` namespace). OFF unless the Owner enables it.
+    const derivedName = variant === 'poster' ? 'poster.webp' : variant === '480p' ? 'preview_480p.mp4' : 'playback_720p.mp4';
+    const derivedObjectKey = `derived/${safeFileId}/${derivedName}`;
     const flightKey = `${safeFileId}:${variant}`;
     let pending = this.renditionInFlight.get(flightKey);
     if (!pending) {
       pending = (async () => {
         if (fs.existsSync(outPath) && fs.statSync(outPath).size > 256) {
           return outPath;
+        }
+        if (process.env.VIDEO_DERIVATIVES_R2_READ === 'true' && mediaStorage.isR2DerivedStoreAvailable()) {
+          const persisted = await mediaStorage.getDerivedObject(derivedObjectKey);
+          if (persisted && persisted.length > 256) {
+            fs.writeFileSync(outPath, persisted);
+            return outPath;
+          }
         }
         const resolved = await this.resolvePublicSourceFile(safeFileId);
         if (!resolved) {
@@ -1379,6 +1389,13 @@ export class VideoTrimmerService {
             throw new Error(`FFmpeg produced empty ${variant} rendition`);
           }
           fs.renameSync(tmpOut, outPath);
+          if (process.env.VIDEO_DERIVATIVES_R2_WRITE === 'true' && mediaStorage.isR2DerivedStoreAvailable()) {
+            // Write-through, never blocks playback, never overwrites an existing derivative.
+            const body = fs.readFileSync(outPath);
+            mediaStorage
+              .putDerivedObject(derivedObjectKey, body, variant === 'poster' ? 'image/webp' : 'video/mp4')
+              .catch((e: any) => console.warn('[VideoDerivatives] R2 write-through failed:', e?.message || e));
+          }
           return outPath;
         } finally {
           try {

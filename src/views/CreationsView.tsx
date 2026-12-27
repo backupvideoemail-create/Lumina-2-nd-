@@ -143,6 +143,8 @@ const CreationMediaThumbnail: React.FC<{
     <img
       src={resolvedUrl}
       alt={gen.templateTitle}
+      loading="lazy"
+      decoding="async"
       onError={() => {
         handleMediaLoadError();
       }}

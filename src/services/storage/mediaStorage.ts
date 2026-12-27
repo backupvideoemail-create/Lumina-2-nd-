@@ -1743,6 +1743,61 @@ export class MediaStorageService {
    * Scans all objects currently in the R2 bucket with optional key prefix.
    * Handles multi-page pagination with ContinuationToken and resolves durable URLs.
    */
+  /**
+   * Additive, non-destructive helpers for DERIVED video renditions only (poster/480p/720p/HLS/driving copy).
+   * Keys are confined to the `derived/` namespace, objects are PRIVATE (no public ACL / URL is produced here),
+   * existing keys are never overwritten unless `overwrite` is explicitly requested, and nothing is ever deleted.
+   */
+  public isDerivedKey(key: string): boolean {
+    return /^derived\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(String(key || ''));
+  }
+
+  public isR2DerivedStoreAvailable(): boolean {
+    return Boolean(this.s3Client && this.r2Config.bucketName);
+  }
+
+  public async getDerivedObject(key: string): Promise<Buffer | null> {
+    if (!this.isDerivedKey(key) || !this.s3Client || !this.r2Config.bucketName) return null;
+    try {
+      const out = await this.s3Client.send(new GetObjectCommand({ Bucket: this.r2Config.bucketName, Key: key }));
+      const body: any = out.Body;
+      if (!body) return null;
+      const chunks: Buffer[] = [];
+      for await (const c of body as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(c));
+      return Buffer.concat(chunks);
+    } catch {
+      return null;
+    }
+  }
+
+  public async putDerivedObject(
+    key: string,
+    body: Buffer,
+    contentType: string,
+    options?: { overwrite?: boolean }
+  ): Promise<{ status: 'created' | 'exists' | 'skipped'; bytes: number }> {
+    if (!this.isDerivedKey(key)) throw new Error(`Refusing to write outside the derived/ namespace: ${key}`);
+    if (!this.s3Client || !this.r2Config.bucketName) return { status: 'skipped', bytes: 0 };
+    if (!options?.overwrite) {
+      try {
+        await this.s3Client.send(new HeadObjectCommand({ Bucket: this.r2Config.bucketName, Key: key }));
+        return { status: 'exists', bytes: 0 };
+      } catch {
+        // not found -> create
+      }
+    }
+    await this.s3Client.send(
+      new PutObjectCommand({
+        Bucket: this.r2Config.bucketName,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+        CacheControl: 'private, max-age=31536000, immutable'
+      })
+    );
+    return { status: 'created', bytes: body.length };
+  }
+
   public async listR2Objects(prefix: string = ''): Promise<Array<{
     key: string;
     filename: string;
