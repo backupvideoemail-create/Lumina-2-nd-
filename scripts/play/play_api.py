@@ -65,6 +65,7 @@ class Edit:
 
 def require_internal_track(edit):
     tracks = edit.edits.tracks().list(**edit.args).execute().get("tracks", [])
+    print(f"tracks reported by Play: {sorted(t.get('track', '?') for t in tracks)}")
     for track in tracks:
         if track.get("track") == INTERNAL_TRACK:
             return track

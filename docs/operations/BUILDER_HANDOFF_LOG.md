@@ -1,3 +1,6 @@
+> **HISTORICAL (marked 28 Dec 2026).** Do not use this log for current status or takeover.
+> The current handoff record is `BUILDER_HANDOFF.md` in the repository root.
+
 # AI PRIME STUDIO LUMINA — BUILDER HANDOFF & COORDINATION LOG
 **Repository:** `backupvideoemail-create/Lumina-2-nd-`  
 **Current Approved Main Baseline (HEAD):** `6c2761dadef4e80a73066aaed01453b0dce9b1a8`  

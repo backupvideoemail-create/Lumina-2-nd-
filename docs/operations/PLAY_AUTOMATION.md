@@ -18,6 +18,13 @@ Login: GitHub OIDC -> Workload Identity Federation -> short-lived token. No key 
 
 Listing text lives in `play/listing/default/`. Approved SKUs for read-back live in `play/approved_products.json`.
 
+## Track ID and versionCode
+- Google's docs give `qa` as the API name of Internal testing. The upload reads `edits.tracks.list` first, prints
+  the tracks and stops if `qa` is missing. NOT TESTED against this app yet.
+- Release `versionCode` = the `Android CI Build` run number, so each new run is higher. To upload again, start a new
+  run (Re-run keeps the same number). Do not rename or recreate that workflow file: its run number would restart.
+  If Play already holds a higher code, raise it in `android-build.yml` with a fixed offset.
+
 ## Not automated
 - Creating or activating products, subscriptions, base plans, offers (base plan and offer IDs are not decided; never invent them).
 - Production or open testing, purchases, refunds, wallet or credit changes.
