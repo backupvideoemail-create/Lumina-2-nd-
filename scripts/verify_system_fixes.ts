@@ -5474,6 +5474,11 @@ async function runSystemVerification() {
 
     // 52.2 POST /api/admin/tutorials idempotency (published + draft) & GET /api/tutorials published filter
     const idemKey52 = `tut_idem_52_${Date.now()}`;
+    const tutUploadsDir52 = path51.join(process.cwd(), '.data', 'uploads');
+    const tutIdemFile52 = path51.join(tutUploadsDir52, 'tut_idem_52.mp4');
+    const tutIdemCache52 = path51.join(process.cwd(), '.data', 'renditions', 'tut_idem_52.mp4');
+    fs51.mkdirSync(tutUploadsDir52, { recursive: true });
+    await execAsync52(`ffmpeg -y -f lavfi -i testsrc=size=320x240:rate=24:duration=1 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "${tutIdemFile52}"`);
     const origGetMeta52 = mediaStorage.getMetadata.bind(mediaStorage);
     (mediaStorage as any).getMetadata = async (fileId: string) => {
       if (fileId === 'tut_idem_52.mp4' || fileId === 'tut_draft_52.mp4') {
@@ -5482,7 +5487,8 @@ async function runSystemVerification() {
           provider: 'cloudflare_r2',
           r2Key: `tutorials/${fileId}`,
           mimeType: 'video/mp4',
-          sizeBytes: 2048
+          isPublic: true,
+          sizeBytes: fileId === 'tut_idem_52.mp4' ? fs51.statSync(tutIdemFile52).size : 2048
         };
       }
       return origGetMeta52(fileId);
@@ -5549,6 +5555,8 @@ async function runSystemVerification() {
       pubVideoList = publicTutsBody?.tutorials?.video_generation || [];
     } finally {
       (mediaStorage as any).getMetadata = origGetMeta52;
+      try { if (fs51.existsSync(tutIdemFile52)) fs51.unlinkSync(tutIdemFile52); } catch {}
+      try { if (fs51.existsSync(tutIdemCache52)) fs51.rmSync(tutIdemCache52, { recursive: true, force: true }); } catch {}
     }
 
     assert(

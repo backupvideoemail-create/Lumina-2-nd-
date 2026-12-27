@@ -1448,6 +1448,16 @@ export class VideoTrimmerService {
       return { filePath: targetAssetPath, mimeType };
     }
 
+    // Optional persisted HLS derivative (private R2 `derived/` namespace). OFF unless the Owner enables it.
+    if (process.env.VIDEO_DERIVATIVES_R2_READ === 'true' && mediaStorage.isR2DerivedStoreAvailable()) {
+      const persistedHls = await mediaStorage.getDerivedObject(`derived/${safeFileId}/${safeAsset}`);
+      if (persistedHls && persistedHls.length > 0) {
+        fs.writeFileSync(targetAssetPath, persistedHls);
+        const mimeType = safeAsset.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
+        return { filePath: targetAssetPath, mimeType };
+      }
+    }
+
     const flightKey = `${safeFileId}:hls`;
     let pending = this.renditionInFlight.get(flightKey);
     if (!pending) {

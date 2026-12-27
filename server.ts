@@ -105,6 +105,13 @@ import {
 import { MAX_FACESWAP_VIDEO_BYTES } from './src/services/video/videoTrimmer.ts';
 import { getFfprobePath, getMediaBinaryDiagnostics } from './src/services/video/ffmpegBinary.ts';
 import {
+  DERIVATIVE_NAMES,
+  derivativeSizeSummary,
+  generateDerivativesLocal,
+  persistDerivatives,
+  probeSource
+} from './src/services/video/videoDerivatives.ts';
+import {
   prodDb as defaultProdDb,
   adminFirestoreDb,
   adminAuthInstance,
@@ -13804,6 +13811,204 @@ async function resolveStrictR2TutorialVideoUrl(rawVideoUrl: string): Promise<
   };
 }
 
+function normalizeTutorialItemForResponse(item: TutorialVideoItem): TutorialVideoItem {
+  const originalUrl = (item.originalUrl || item.videoUrl || '').trim();
+  const hasOptimizedUrls = Boolean(item.preview480Url || item.playback720Url || item.hlsManifestUrl || item.posterWebpUrl);
+  const optimizationStatus =
+    item.optimizationStatus ||
+    (hasOptimizedUrls ? 'ready' : 'legacy_fallback');
+  return {
+    ...item,
+    ...(originalUrl ? { originalUrl } : {}),
+    optimizationStatus
+  };
+}
+
+function normalizeTutorialsMapForResponse(map: TutorialsByPlacement): TutorialsByPlacement {
+  const out = {} as TutorialsByPlacement;
+  for (const placement of TUTORIAL_PLACEMENTS) {
+    out[placement] = (map?.[placement] || []).map(normalizeTutorialItemForResponse);
+  }
+  return out;
+}
+
+type TutorialDerivativePatch = Partial<Pick<
+  TutorialVideoItem,
+  | 'originalUrl'
+  | 'posterWebpUrl'
+  | 'preview480Url'
+  | 'playback720Url'
+  | 'playbackMasterUrl'
+  | 'hlsManifestUrl'
+  | 'optimizationStatus'
+  | 'optimizationError'
+  | 'optimizedAt'
+  | 'derivatives'
+>>;
+
+function sanitizeTutorialOptimizationError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Derivative generation failed');
+  return raw.replace(/https?:\/\/[^\s?]+\?[^\s]+/g, '[redacted-url]').replace(/[\r\n]+/g, ' ').trim().slice(0, 220);
+}
+
+/**
+ * Generates adaptive tutorial video derivatives reusing the existing template pipeline
+ * (`videoDerivatives` -> `videoTrimmer` -> `mediaStorage` private R2 `derived/<fileId>/` namespace).
+ * Never touches customer/private media, never overwrites/deletes the original source, and never
+ * reports `optimizationStatus: 'ready'` if poster or 480p preview generation fails.
+ */
+async function generateAndAttachTutorialDerivatives(
+  fileId: string | undefined,
+  originalUrl: string,
+  opts?: { persistToR2?: boolean }
+): Promise<{ ok: boolean; patch: TutorialDerivativePatch; warning?: string }> {
+  const safeOriginal = String(originalUrl || '').trim();
+  const candidateFileId = path.basename(
+    String(fileId || extractPublicMediaFileId(safeOriginal) || '').trim()
+  );
+
+  if (!candidateFileId || !/^[a-zA-Z0-9._-]+$/.test(candidateFileId)) {
+    const errMsg = 'No valid tutorial media fileId found for adaptive derivative generation.';
+    return {
+      ok: false,
+      warning: errMsg,
+      patch: {
+        originalUrl: safeOriginal,
+        posterWebpUrl: undefined,
+        preview480Url: undefined,
+        playback720Url: undefined,
+        playbackMasterUrl: undefined,
+        hlsManifestUrl: undefined,
+        optimizationStatus: 'failed',
+        optimizationError: errMsg,
+        optimizedAt: undefined,
+        derivatives: undefined
+      }
+    };
+  }
+
+  // Fail-closed privacy guard: tutorials must never expose customer or private media files.
+  if (isPrivateMediaFilename(candidateFileId) || candidateFileId.includes('customer_')) {
+    const errMsg = 'Refused derivative generation: private or customer media is not allowed for tutorials.';
+    return {
+      ok: false,
+      warning: errMsg,
+      patch: {
+        originalUrl: safeOriginal,
+        optimizationStatus: 'failed',
+        optimizationError: errMsg
+      }
+    };
+  }
+
+  try {
+    const meta = await mediaStorage.getMetadata(candidateFileId).catch(() => null);
+    if (meta && meta.isPublic !== true) {
+      const errMsg = 'Refused derivative generation: source tutorial object is not marked public.';
+      return {
+        ok: false,
+        warning: errMsg,
+        patch: {
+          originalUrl: safeOriginal,
+          optimizationStatus: 'failed',
+          optimizationError: errMsg
+        }
+      };
+    }
+
+    const files = await generateDerivativesLocal(candidateFileId);
+    const posterFile = files.find((f) => f.name === DERIVATIVE_NAMES.poster);
+    const preview480File = files.find((f) => f.name === DERIVATIVE_NAMES.preview480);
+    const playback720File = files.find((f) => f.name === DERIVATIVE_NAMES.playback720);
+    const masterHlsFile = files.find((f) => f.name === DERIVATIVE_NAMES.hlsMaster);
+
+    if (!posterFile || posterFile.bytes <= 256 || !preview480File || preview480File.bytes <= 256) {
+      throw new Error('INCOMPLETE_DERIVATIVES: poster.webp and preview_480p.mp4 are required.');
+    }
+
+    const localSourcePath = path.resolve(process.cwd(), '.data', 'uploads', candidateFileId);
+    let sourceProbe: Awaited<ReturnType<typeof probeSource>> | null = null;
+    if (fs.existsSync(localSourcePath)) {
+      sourceProbe = await probeSource(localSourcePath, candidateFileId).catch(() => null);
+    }
+
+    const sourceBytes = sourceProbe?.sizeBytes || meta?.sizeBytes || 0;
+    const sizeSummary = derivativeSizeSummary(sourceBytes, files);
+
+    const shouldPersistR2 =
+      opts?.persistToR2 !== false &&
+      process.env.VIDEO_DERIVATIVES_R2_WRITE !== 'false' &&
+      mediaStorage.isR2DerivedStoreAvailable();
+
+    let r2Persisted = false;
+    if (shouldPersistR2) {
+      const persistReport = await persistDerivatives(candidateFileId, files, {
+        apply: true,
+        store: { put: (k, b, ct) => mediaStorage.putDerivedObject(k, b, ct) }
+      });
+      r2Persisted = persistReport.mode === 'applied' && (persistReport.created > 0 || persistReport.existing > 0);
+    }
+
+    const encodedId = encodeURIComponent(candidateFileId);
+    const has720p = Boolean(playback720File && playback720File.bytes > 256);
+    const hasHls = Boolean(masterHlsFile && masterHlsFile.bytes > 32);
+    const posterWebpUrl = `/api/media/stream/poster/${encodedId}`;
+    const preview480Url = `/api/media/stream/480p/${encodedId}`;
+    const playback720Url = has720p ? `/api/media/stream/720p/${encodedId}` : undefined;
+    const hlsManifestUrl = hasHls ? `/api/media/hls/${encodedId}/master.m3u8` : undefined;
+    const playbackMasterUrl = hlsManifestUrl || playback720Url || undefined;
+
+    return {
+      ok: true,
+      patch: {
+        originalUrl: safeOriginal,
+        posterWebpUrl,
+        preview480Url,
+        playback720Url,
+        playbackMasterUrl,
+        hlsManifestUrl,
+        optimizationStatus: 'ready',
+        optimizationError: undefined,
+        optimizedAt: new Date().toISOString(),
+        derivatives: {
+          sourceBytes: sizeSummary.sourceBytes || undefined,
+          sourceCodec: sourceProbe?.codec || undefined,
+          sourceWidth: sourceProbe?.width || undefined,
+          sourceHeight: sourceProbe?.height || undefined,
+          sourceFps: sourceProbe?.fps || undefined,
+          posterBytes: sizeSummary.posterBytes || undefined,
+          preview480Bytes: sizeSummary.preview480Bytes || undefined,
+          playback720Bytes: sizeSummary.playback720Bytes || undefined,
+          hlsBytes: sizeSummary.hlsBytes || undefined,
+          previewVsSourcePct: sizeSummary.previewVsSourcePct || undefined,
+          hasHls,
+          has720p,
+          r2Persisted
+        }
+      }
+    };
+  } catch (err) {
+    const cleanError = sanitizeTutorialOptimizationError(err);
+    console.warn(`[TutorialDerivatives] Failed for ${candidateFileId}: ${cleanError}`);
+    return {
+      ok: false,
+      warning: `Video saved in Draft because optimization failed: ${cleanError}`,
+      patch: {
+        originalUrl: safeOriginal,
+        posterWebpUrl: undefined,
+        preview480Url: undefined,
+        playback720Url: undefined,
+        playbackMasterUrl: undefined,
+        hlsManifestUrl: undefined,
+        optimizationStatus: 'failed',
+        optimizationError: cleanError,
+        optimizedAt: undefined,
+        derivatives: undefined
+      }
+    };
+  }
+}
+
 app.get('/api/tutorials', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const requestedPlacement = typeof req.query.placement === 'string' ? req.query.placement.trim() : '';
@@ -13817,23 +14022,24 @@ app.get('/api/tutorials', async (req, res) => {
   } else {
     allPublished = prodDb.getTutorialsByPlacement(true);
   }
+  const normalizedPublished = normalizeTutorialsMapForResponse(allPublished);
   const allGuides = prodDb.getTutorialGuidesByPlacement();
   if (requestedPlacement) {
     if (!TUTORIAL_PLACEMENTS.includes(requestedPlacement as TutorialPlacementId)) {
       return res.status(400).json({ error: 'Invalid tutorial placement ID', code: 'INVALID_PLACEMENT' });
     }
-    const items = allPublished[requestedPlacement as TutorialPlacementId] || [];
+    const items = normalizedPublished[requestedPlacement as TutorialPlacementId] || [];
     const guide = allGuides[requestedPlacement as TutorialPlacementId];
     return res.json({
       success: true,
       placement: requestedPlacement,
       items,
       guide,
-      tutorials: allPublished,
+      tutorials: normalizedPublished,
       guides: allGuides
     });
   }
-  return res.json({ success: true, tutorials: allPublished, guides: allGuides });
+  return res.json({ success: true, tutorials: normalizedPublished, guides: allGuides });
 });
 
 app.get('/api/admin/tutorials', requireAdmin, async (_req, res) => {
@@ -13842,7 +14048,7 @@ app.get('/api/admin/tutorials', requireAdmin, async (_req, res) => {
     const guides = prodDb.getTutorialGuidesByPlacement();
     return res.json({
       success: true,
-      tutorials,
+      tutorials: normalizeTutorialsMapForResponse(tutorials),
       guides,
       placements: TUTORIAL_PLACEMENTS,
       r2Configured: mediaStorage.isR2Configured()
@@ -13901,7 +14107,7 @@ app.post('/api/admin/tutorials', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Tutorial title is required.', code: 'MISSING_TITLE' });
     }
     const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 300) : undefined;
-    const isPublished = req.body?.isPublished !== false;
+    const requestedIsPublished = req.body?.isPublished !== false;
     const order = typeof req.body?.order === 'number' && Number.isFinite(req.body.order) ? req.body.order : undefined;
     const rawVideoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
     const requestedSizeBytes = typeof req.body?.sizeBytes === 'number' ? req.body.sizeBytes : undefined;
@@ -13923,12 +14129,18 @@ app.post('/api/admin/tutorials', requireAdmin, async (req, res) => {
       return res.status(r2Res.status).json({ error: r2Res.error, code: r2Res.code });
     }
 
+    // Automatically generate adaptive derivatives using the existing template video pipeline.
+    // On failure, preserve original videoUrl and keep the clip in Draft (never claim `ready`).
+    const optResult = await generateAndAttachTutorialDerivatives(r2Res.fileId, r2Res.videoUrl);
+    const effectiveIsPublished = optResult.ok ? requestedIsPublished : false;
+
     const saved = await prodDb.addTutorialItemAuthoritative({
       placement: placement as TutorialPlacementId,
       title,
       ...(description ? { description } : {}),
       videoUrl: r2Res.videoUrl,
-      isPublished,
+      ...optResult.patch,
+      isPublished: effectiveIsPublished,
       order: order ?? 0,
       storageProvider: r2Res.storageProvider,
       ...(r2Res.r2Key ? { r2Key: r2Res.r2Key } : {}),
@@ -13941,8 +14153,10 @@ app.post('/api/admin/tutorials', requireAdmin, async (req, res) => {
     return res.status(saved.deduplicated ? 200 : 201).json({
       success: true,
       deduplicated: Boolean(saved.deduplicated),
-      item: saved.item,
-      tutorials: saved.tutorials,
+      item: normalizeTutorialItemForResponse(saved.item),
+      tutorials: normalizeTutorialsMapForResponse(saved.tutorials),
+      optimizationStatus: saved.item.optimizationStatus || (optResult.ok ? 'ready' : 'failed'),
+      ...(optResult.warning ? { optimizationWarning: optResult.warning } : {}),
       r2Configured: mediaStorage.isR2Configured()
     });
   } catch (err: any) {
@@ -13972,6 +14186,7 @@ app.put('/api/admin/tutorials/:placement/:id', requireAdmin, async (req, res) =>
     if (typeof req.body?.description === 'string') patch.description = req.body.description;
     if (typeof req.body?.isPublished === 'boolean') patch.isPublished = req.body.isPublished;
     if (typeof req.body?.order === 'number' && Number.isFinite(req.body.order)) patch.order = req.body.order;
+    let optimizationWarning: string | undefined;
     if (typeof req.body?.videoUrl === 'string' && req.body.videoUrl.trim()) {
       const r2Res = await resolveStrictR2TutorialVideoUrl(req.body.videoUrl);
       if (!r2Res.ok) {
@@ -13982,6 +14197,25 @@ app.put('/api/admin/tutorials/:placement/:id', requireAdmin, async (req, res) =>
       patch.r2Key = r2Res.r2Key;
       patch.fileId = r2Res.fileId;
       patch.sizeBytes = r2Res.sizeBytes;
+
+      const optResult = await generateAndAttachTutorialDerivatives(r2Res.fileId, r2Res.videoUrl);
+      Object.assign(patch, optResult.patch);
+      if (!optResult.ok) {
+        // Never silently publish a replacement video whose derivatives failed.
+        patch.isPublished = false;
+        optimizationWarning = optResult.warning;
+      }
+    } else if (patch.isPublished === true && req.body?.allowLegacyFallback !== true) {
+      const existingMap = await prodDb.getTutorialsByPlacementAuthoritative(false);
+      const existingItem = (existingMap[placement as TutorialPlacementId] || []).find((t) => t.id === id);
+      if (existingItem && existingItem.optimizationStatus === 'failed') {
+        return res.status(409).json({
+          error: 'Cannot publish tutorial while video optimization is failed. Retry optimization first or keep in Draft.',
+          code: 'OPTIMIZATION_FAILED',
+          optimizationStatus: 'failed',
+          optimizationError: existingItem.optimizationError
+        });
+      }
     }
 
     const result = await prodDb.updateTutorialItemAuthoritative(
@@ -13994,8 +14228,9 @@ app.put('/api/admin/tutorials/:placement/:id', requireAdmin, async (req, res) =>
     }
     return res.json({
       success: true,
-      item: result.item,
-      tutorials: result.tutorials,
+      item: normalizeTutorialItemForResponse(result.item),
+      tutorials: normalizeTutorialsMapForResponse(result.tutorials),
+      ...(optimizationWarning ? { optimizationWarning } : {}),
       r2Configured: mediaStorage.isR2Configured()
     });
   } catch (err: any) {
@@ -14003,6 +14238,54 @@ app.put('/api/admin/tutorials/:placement/:id', requireAdmin, async (req, res) =>
       return res.status(503).json({ error: err.message, code: err.code });
     }
     return res.status(500).json({ error: err?.message || 'Failed to update tutorial item' });
+  }
+});
+
+// Single-item admin optimization endpoint (never runs bulk migration)
+app.post('/api/admin/tutorials/:placement/:id/optimize', requireAdmin, async (req, res) => {
+  try {
+    const adminUser = (req as any).user as UserProfile | undefined;
+    const { placement, id } = req.params;
+    if (!TUTORIAL_PLACEMENTS.includes(placement as TutorialPlacementId)) {
+      return res.status(400).json({ error: 'Invalid tutorial placement ID', code: 'INVALID_PLACEMENT' });
+    }
+    const existingMap = await prodDb.getTutorialsByPlacementAuthoritative(false);
+    const existing = (existingMap[placement as TutorialPlacementId] || []).find((t) => t.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Tutorial item not found', code: 'NOT_FOUND' });
+    }
+
+    const optResult = await generateAndAttachTutorialDerivatives(
+      existing.fileId,
+      existing.originalUrl || existing.videoUrl
+    );
+    const patch: any = {
+      ...optResult.patch,
+      updatedBy: adminUser?.email || 'authorized_admin'
+    };
+    if (!optResult.ok) {
+      // Keep clip in Draft on failure; never claim ready.
+      patch.isPublished = false;
+    }
+
+    const result = await prodDb.updateTutorialItemAuthoritative(
+      placement as TutorialPlacementId,
+      id,
+      patch
+    );
+    return res.status(optResult.ok ? 200 : 422).json({
+      success: optResult.ok,
+      item: result.item ? normalizeTutorialItemForResponse(result.item) : null,
+      tutorials: normalizeTutorialsMapForResponse(result.tutorials),
+      optimizationStatus: optResult.ok ? 'ready' : 'failed',
+      ...(optResult.warning ? { optimizationWarning: optResult.warning } : {}),
+      r2Configured: mediaStorage.isR2Configured()
+    });
+  } catch (err: any) {
+    if (err instanceof AuthoritativeDatabaseError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to optimize tutorial item' });
   }
 });
 

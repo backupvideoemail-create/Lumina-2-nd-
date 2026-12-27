@@ -6065,6 +6065,7 @@ export class ProductionDatabase {
       id: item.id && item.id.trim() ? item.id.trim() : `tut_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       title: cleanTitle,
       description: item.description ? item.description.trim().slice(0, 300) : undefined,
+      originalUrl: (item.originalUrl || item.videoUrl || '').trim() || undefined,
       order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : list.length,
       isPublished: Boolean(item.isPublished && item.videoUrl),
       ...(cleanIdem ? { idempotencyKey: cleanIdem } : {}),
@@ -6080,7 +6081,7 @@ export class ProductionDatabase {
   public async updateTutorialItemAuthoritative(
     placement: TutorialPlacementId,
     id: string,
-    patch: Partial<Pick<TutorialVideoItem, 'title' | 'description' | 'videoUrl' | 'isPublished' | 'order' | 'storageProvider' | 'r2Key' | 'fileId' | 'sizeBytes' | 'durationSeconds' | 'updatedBy'>>
+    patch: Partial<Pick<TutorialVideoItem, 'title' | 'description' | 'videoUrl' | 'originalUrl' | 'posterWebpUrl' | 'preview480Url' | 'playback720Url' | 'playbackMasterUrl' | 'hlsManifestUrl' | 'optimizationStatus' | 'optimizationError' | 'optimizedAt' | 'derivatives' | 'isPublished' | 'order' | 'storageProvider' | 'r2Key' | 'fileId' | 'sizeBytes' | 'durationSeconds' | 'updatedBy'>>
   ): Promise<{ item: TutorialVideoItem | null; tutorials: TutorialsByPlacement }> {
     const current = await this.getTutorialsByPlacementAuthoritative(false);
     const list = [...(current[placement] || [])];
@@ -6097,6 +6098,10 @@ export class ProductionDatabase {
       title: patch.title !== undefined ? patch.title.trim().slice(0, 120) : existing.title,
       description: patch.description !== undefined ? (patch.description.trim().slice(0, 300) || undefined) : existing.description,
       videoUrl: patch.videoUrl !== undefined ? patch.videoUrl.trim() : existing.videoUrl,
+      originalUrl:
+        patch.originalUrl !== undefined
+          ? (patch.originalUrl.trim() || undefined)
+          : (existing.originalUrl || existing.videoUrl || undefined),
       isPublished:
         patch.isPublished !== undefined
           ? Boolean(patch.isPublished && (patch.videoUrl ?? existing.videoUrl))

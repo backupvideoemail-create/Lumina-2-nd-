@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   X,
   CheckCircle2,
@@ -14,6 +14,391 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TutorialPlacementId, TutorialVideoItem } from '../types';
+import {
+  AdaptiveQualityTier,
+  NetworkPlaybackProfile,
+  evaluateAdaptiveQualityDecision,
+  getNetworkPlaybackProfile,
+  reportHtmlVideoError,
+  resolveAdaptiveVideoSources,
+  subscribeNetworkProfileChange
+} from '../services/media/mediaPlaybackManager';
+
+export type TutorialPlaybackStage = 'hls' | '720p' | '480p' | 'legacy';
+
+/**
+ * Tutorial startup policy:
+ * - Always start at 480p on weak ('conserve'), 'standard', or unknown (!hasNetworkSignal) networks.
+ * - Start at 720p only when a real network signal confirms a fast, non-constrained connection.
+ */
+export function resolveTutorialInitialTier(network: NetworkPlaybackProfile): AdaptiveQualityTier {
+  // getNetworkPlaybackProfile() only assigns tier === 'high' when a real fast-4g signal is present;
+  // unknown (!signal -> 'standard'), weak ('conserve'), and save-data connections all start at 480p.
+  if (
+    network.tier === 'high' &&
+    !network.saveData &&
+    !network.isSlowNetwork &&
+    !network.isLowEndDevice
+  ) {
+    return '720p';
+  }
+  return '480p';
+}
+
+function detectNativeHlsSupport(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const probe = document.createElement('video');
+    return Boolean(
+      probe.canPlayType('application/vnd.apple.mpegurl') ||
+      probe.canPlayType('application/x-mpegURL')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getBufferedAheadSeconds(el: HTMLVideoElement): number {
+  try {
+    const ct = el.currentTime;
+    for (let i = 0; i < el.buffered.length; i++) {
+      const start = el.buffered.start(i);
+      const end = el.buffered.end(i);
+      if (ct >= start - 0.25 && ct <= end + 0.25) {
+        return Math.max(0, end - ct);
+      }
+    }
+  } catch {}
+  return 0;
+}
+
+interface AdaptiveTutorialVideoPlayerProps {
+  video: TutorialVideoItem;
+  isHi: boolean;
+}
+
+/**
+ * Dedicated tap-to-play adaptive player for Help / How Do Work tutorials.
+ * Reuses `mediaPlaybackManager` adaptive rules while preserving native controls, fullscreen,
+ * mute, playback position, aspect ratio (`object-contain`), and zero background playback.
+ */
+export const AdaptiveTutorialVideoPlayer: React.FC<AdaptiveTutorialVideoPlayerProps> = ({
+  video,
+  isHi
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingRestoreRef = useRef<{
+    currentTime: number;
+    muted: boolean;
+    volume: number;
+    playbackRate: number;
+    wasPlaying: boolean;
+  } | null>(null);
+  const stallStartedAtRef = useRef<number | null>(null);
+  const stallTimestampsRef = useRef<number[]>([]);
+  const cleanPlayAccumRef = useRef<number>(0);
+  const lastHealthTickMsRef = useRef<number>(0);
+  const lastSwitchAtMsRef = useRef<number>(0);
+
+  const [networkProfile, setNetworkProfile] = useState<NetworkPlaybackProfile>(() =>
+    getNetworkPlaybackProfile()
+  );
+  useEffect(() => subscribeNetworkProfileChange(setNetworkProfile), []);
+
+  const canPlayHls = useMemo(() => detectNativeHlsSupport(), []);
+  const legacyUrl = useMemo(
+    () => String(video.videoUrl || video.originalUrl || '').trim(),
+    [video.videoUrl, video.originalUrl]
+  );
+  const sources = useMemo(
+    () =>
+      resolveAdaptiveVideoSources({
+        sourceUrl: video.originalUrl || video.videoUrl,
+        preview480Url: video.preview480Url,
+        playbackMasterUrl: video.playback720Url || video.playbackMasterUrl,
+        hlsManifestUrl: video.hlsManifestUrl,
+        posterWebpUrl: video.posterWebpUrl
+      }),
+    [
+      video.originalUrl,
+      video.videoUrl,
+      video.preview480Url,
+      video.playback720Url,
+      video.playbackMasterUrl,
+      video.hlsManifestUrl,
+      video.posterWebpUrl
+    ]
+  );
+
+  const adaptiveEligible =
+    video.optimizationStatus !== 'failed' &&
+    sources.isAdaptiveAvailable;
+
+  const [activeTier, setActiveTier] = useState<AdaptiveQualityTier>(() =>
+    resolveTutorialInitialTier(getNetworkPlaybackProfile())
+  );
+  const [stage, setStage] = useState<TutorialPlaybackStage>(() => {
+    if (!adaptiveEligible) return 'legacy';
+    const initialTier = resolveTutorialInitialTier(getNetworkPlaybackProfile());
+    if (initialTier === '720p') {
+      if (canPlayHls && sources.hlsManifestUrl) return 'hls';
+      if (sources.stream720Url) return '720p';
+    }
+    return sources.stream480Url ? '480p' : 'legacy';
+  });
+  const [hlsFailed, setHlsFailed] = useState(false);
+  const [mp4720Failed, setMp4720Failed] = useState(false);
+  const [mp4480Failed, setMp4480Failed] = useState(false);
+
+  // Reset state whenever the user selects a different tutorial clip
+  useEffect(() => {
+    pendingRestoreRef.current = null;
+    stallStartedAtRef.current = null;
+    stallTimestampsRef.current = [];
+    cleanPlayAccumRef.current = 0;
+    lastHealthTickMsRef.current = 0;
+    lastSwitchAtMsRef.current = 0;
+    setHlsFailed(false);
+    setMp4720Failed(false);
+    setMp4480Failed(false);
+    const initialTier = resolveTutorialInitialTier(getNetworkPlaybackProfile());
+    setActiveTier(initialTier);
+    if (!adaptiveEligible) {
+      setStage('legacy');
+      return;
+    }
+    if (initialTier === '720p') {
+      if (canPlayHls && sources.hlsManifestUrl) {
+        setStage('hls');
+        return;
+      }
+      if (sources.stream720Url) {
+        setStage('720p');
+        return;
+      }
+    }
+    setStage(sources.stream480Url ? '480p' : 'legacy');
+  }, [video.id, adaptiveEligible, canPlayHls, sources.hlsManifestUrl, sources.stream720Url, sources.stream480Url]);
+
+  const activeSrc = useMemo(() => {
+    if (stage === 'hls' && sources.hlsManifestUrl && canPlayHls && !hlsFailed) {
+      return sources.hlsManifestUrl;
+    }
+    if (stage === '720p' && sources.stream720Url && !mp4720Failed) {
+      return sources.stream720Url;
+    }
+    if (stage === '480p' && sources.stream480Url && !mp4480Failed) {
+      return sources.stream480Url;
+    }
+    return legacyUrl;
+  }, [stage, sources, canPlayHls, hlsFailed, mp4720Failed, mp4480Failed, legacyUrl]);
+
+  const switchStagePreservingPlayback = useCallback(
+    (nextStage: TutorialPlaybackStage, nextTier: AdaptiveQualityTier) => {
+      const el = videoRef.current;
+      if (el) {
+        pendingRestoreRef.current = {
+          currentTime: Number.isFinite(el.currentTime) ? el.currentTime : 0,
+          muted: el.muted,
+          volume: el.volume,
+          playbackRate: el.playbackRate,
+          wasPlaying: !el.paused && !el.ended
+        };
+      }
+      lastSwitchAtMsRef.current = Date.now();
+      cleanPlayAccumRef.current = 0;
+      stallStartedAtRef.current = null;
+      setActiveTier(nextTier);
+      setStage(nextStage);
+    },
+    []
+  );
+
+  // React to live network drops while watching (downgrade 720p/HLS -> 480p on slow/saveData)
+  useEffect(() => {
+    if (!adaptiveEligible) return;
+    if (
+      activeTier === '720p' &&
+      (stage === 'hls' || stage === '720p') &&
+      !mp4480Failed &&
+      (networkProfile.saveData || networkProfile.isSlowNetwork)
+    ) {
+      switchStagePreservingPlayback('480p', '480p');
+    }
+  }, [adaptiveEligible, activeTier, stage, mp4480Failed, networkProfile.saveData, networkProfile.isSlowNetwork, switchStagePreservingPlayback]);
+
+  // Periodic adaptive health check (only runs while playing; never initiates playback)
+  useEffect(() => {
+    if (!adaptiveEligible) return;
+    const timer = window.setInterval(() => {
+      const el = videoRef.current;
+      if (!el || el.paused || el.ended) return;
+      const nowMs = Date.now();
+      if (lastHealthTickMsRef.current > 0) {
+        const dtSec = Math.min(5, Math.max(0, (nowMs - lastHealthTickMsRef.current) / 1000));
+        if (stallStartedAtRef.current === null) {
+          cleanPlayAccumRef.current += dtSec;
+        }
+      }
+      lastHealthTickMsRef.current = nowMs;
+
+      // Keep only stalls in the last 30s window
+      stallTimestampsRef.current = stallTimestampsRef.current.filter((t) => nowMs - t <= 30_000);
+      const currentStallMs = stallStartedAtRef.current !== null ? Math.max(0, nowMs - stallStartedAtRef.current) : 0;
+      const bufferedAheadSeconds = getBufferedAheadSeconds(el);
+
+      const decision = evaluateAdaptiveQualityDecision({
+        mode: 'auto',
+        currentTier: activeTier,
+        bufferedAheadSeconds,
+        stallCountInWindow: stallTimestampsRef.current.length,
+        currentStallMs,
+        cleanPlaySeconds: cleanPlayAccumRef.current,
+        network: networkProfile,
+        lastSwitchAtMs: lastSwitchAtMsRef.current,
+        nowMs
+      });
+
+      if (!decision.switched) return;
+
+      if (decision.nextTier === '720p') {
+        if (canPlayHls && sources.hlsManifestUrl && !hlsFailed) {
+          switchStagePreservingPlayback('hls', '720p');
+        } else if (sources.stream720Url && !mp4720Failed) {
+          switchStagePreservingPlayback('720p', '720p');
+        }
+      } else if (decision.nextTier === '480p' && sources.stream480Url && !mp4480Failed) {
+        switchStagePreservingPlayback('480p', '480p');
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [
+    adaptiveEligible,
+    activeTier,
+    canPlayHls,
+    hlsFailed,
+    mp4720Failed,
+    mp4480Failed,
+    networkProfile,
+    sources.hlsManifestUrl,
+    sources.stream720Url,
+    sources.stream480Url,
+    switchStagePreservingPlayback
+  ]);
+
+  const handleLoadedMetadata = () => {
+    const el = videoRef.current;
+    const restore = pendingRestoreRef.current;
+    if (!el || !restore) return;
+    pendingRestoreRef.current = null;
+    try {
+      el.muted = restore.muted;
+      el.volume = restore.volume;
+      el.playbackRate = restore.playbackRate;
+      if (restore.currentTime > 0 && Number.isFinite(el.duration) && restore.currentTime < el.duration) {
+        el.currentTime = restore.currentTime;
+      } else if (restore.currentTime > 0) {
+        el.currentTime = restore.currentTime;
+      }
+      if (restore.wasPlaying) {
+        el.play().catch(() => {});
+      }
+    } catch {}
+  };
+
+  const handleWaiting = () => {
+    const nowMs = Date.now();
+    if (stallStartedAtRef.current === null) {
+      stallStartedAtRef.current = nowMs;
+      stallTimestampsRef.current.push(nowMs);
+    }
+    cleanPlayAccumRef.current = 0;
+  };
+
+  const handlePlaying = () => {
+    stallStartedAtRef.current = null;
+    lastHealthTickMsRef.current = Date.now();
+  };
+
+  const handleError = () => {
+    const el = videoRef.current;
+    if (stage === 'hls') {
+      setHlsFailed(true);
+      if (sources.stream720Url && !mp4720Failed) {
+        switchStagePreservingPlayback('720p', '720p');
+        return;
+      }
+      if (sources.stream480Url && !mp4480Failed) {
+        switchStagePreservingPlayback('480p', '480p');
+        return;
+      }
+      switchStagePreservingPlayback('legacy', activeTier);
+      return;
+    }
+    if (stage === '720p') {
+      setMp4720Failed(true);
+      if (sources.stream480Url && !mp4480Failed) {
+        switchStagePreservingPlayback('480p', '480p');
+        return;
+      }
+      switchStagePreservingPlayback('legacy', activeTier);
+      return;
+    }
+    if (stage === '480p') {
+      setMp4480Failed(true);
+      if (legacyUrl && legacyUrl !== activeSrc) {
+        switchStagePreservingPlayback('legacy', '480p');
+        return;
+      }
+    }
+    reportHtmlVideoError({
+      videoEl: el,
+      contextLabel: `tutorial_help_modal_${video.placement}_${video.id}`,
+      errorStage: `tutorial_player_${stage}`,
+      endpoint: activeSrc
+    });
+  };
+
+  const posterUrl =
+    video.optimizationStatus !== 'failed'
+      ? (video.posterWebpUrl || sources.posterWebpUrl || undefined)
+      : undefined;
+
+  const badgeLabel =
+    stage === 'hls'
+      ? 'HLS'
+      : stage === '720p'
+        ? '720p'
+        : stage === '480p'
+          ? '480p'
+          : (isHi ? 'ओरिजिनल' : 'Original');
+
+  return (
+    <>
+      <video
+        ref={videoRef}
+        key={`${video.id}_${stage}`}
+        src={activeSrc}
+        poster={posterUrl}
+        controls
+        playsInline
+        preload="metadata"
+        onLoadedMetadata={handleLoadedMetadata}
+        onWaiting={handleWaiting}
+        onStalled={handleWaiting}
+        onPlaying={handlePlaying}
+        onError={handleError}
+        className="w-full h-full object-contain"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/65 border border-white/15 text-[10px] font-mono text-stone-200 backdrop-blur-sm"
+      >
+        {badgeLabel}
+      </span>
+    </>
+  );
+};
 
 interface PlacementGuideCopy {
   titleEn: string;
@@ -331,14 +716,7 @@ export const TutorialPlayerModal: React.FC<TutorialPlayerModalProps> = ({
         {activeVideo && (
           <div className="px-4 pt-3 pb-2 sm:px-5 bg-[#0a090e] border-b border-white/10 shrink-0 space-y-2">
             <div className="relative rounded-2xl overflow-hidden bg-black border border-[#d4af37]/35 w-full h-[38vh] sm:h-[44vh] max-h-[380px] flex items-center justify-center">
-              <video
-                key={activeVideo.id}
-                src={activeVideo.videoUrl}
-                controls
-                playsInline
-                preload="metadata"
-                className="w-full h-full object-contain"
-              />
+              <AdaptiveTutorialVideoPlayer video={activeVideo} isHi={isHi} />
             </div>
 
             <div className="flex items-center justify-between gap-2 flex-wrap px-1">
@@ -759,14 +1137,7 @@ export const FaceSwapHelpModal: React.FC<FaceSwapHelpModalProps> = ({
                 </div>
 
                 <div className="relative rounded-xl overflow-hidden bg-black border border-[#d4af37]/30 aspect-[9/14] max-h-[400px] w-full flex items-center justify-center">
-                  <video
-                    key={activeVideo.id}
-                    src={activeVideo.videoUrl}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    className="w-full h-full object-contain"
-                  />
+                  <AdaptiveTutorialVideoPlayer video={activeVideo} isHi={isHi} />
                 </div>
 
                 {activeVideo.description && (

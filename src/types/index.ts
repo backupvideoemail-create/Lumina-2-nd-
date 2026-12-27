@@ -784,12 +784,40 @@ export type TutorialPlacementId =
   | 'ai_avatar_lipsync'
   | 'ai_avatar_speak_script';
 
+export interface TutorialVideoDerivativesMeta {
+  sourceBytes?: number;
+  sourceCodec?: string;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  sourceFps?: number;
+  posterBytes?: number;
+  preview480Bytes?: number;
+  playback720Bytes?: number;
+  hlsBytes?: number;
+  previewVsSourcePct?: number;
+  hasHls?: boolean;
+  has720p?: boolean;
+  r2Persisted?: boolean;
+}
+
+export type TutorialOptimizationStatus = 'ready' | 'pending' | 'failed' | 'legacy_fallback';
+
 export interface TutorialVideoItem {
   id: string;
   placement: TutorialPlacementId;
   title: string;
   description?: string;
   videoUrl: string;
+  originalUrl?: string;
+  posterWebpUrl?: string;
+  preview480Url?: string;
+  playback720Url?: string;
+  playbackMasterUrl?: string;
+  hlsManifestUrl?: string;
+  optimizationStatus?: TutorialOptimizationStatus;
+  optimizationError?: string;
+  optimizedAt?: string;
+  derivatives?: TutorialVideoDerivativesMeta;
   isPublished: boolean;
   order: number;
   durationLabel?: string;

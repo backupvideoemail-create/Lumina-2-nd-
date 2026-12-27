@@ -4232,7 +4232,12 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       setTutorialSizeBytes(undefined);
       setTutorialIdempotencyKey('');
       await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
-      showNotification(`Tutorial clip added to "${activeTutorialPlacement}"!`);
+      if (data.optimizationWarning) {
+        setTutorialError(data.optimizationWarning);
+        showNotification(data.optimizationWarning, 'error');
+      } else {
+        showNotification(`Tutorial clip added & optimized for "${activeTutorialPlacement}"!`);
+      }
     } catch (err: any) {
       const msg = err?.message || 'Failed to add tutorial clip.';
       setTutorialError(msg);
@@ -4312,6 +4317,36 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
       showNotification('Tutorial clip deleted.');
     } catch (err: any) {
       const msg = err?.message || 'Failed to delete tutorial clip.';
+      setTutorialError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setIsSavingTutorial(false);
+    }
+  };
+
+  const handleOptimizeTutorialItem = async (item: TutorialVideoItem) => {
+    setTutorialError(null);
+    setIsSavingTutorial(true);
+    try {
+      const res = await fetch(
+        `/api/admin/tutorials/${encodeURIComponent(item.placement)}/${encodeURIComponent(item.id)}/optimize`,
+        {
+          method: 'POST',
+          headers: getAdminHeaders()
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (data?.tutorials) setTutorialsMap(data.tutorials);
+      await Promise.all([refreshTutorials?.(), refreshFaceSwapConfig?.()]);
+      if (!res.ok || !data?.success) {
+        const msg = data?.optimizationWarning || data?.error || `Optimization failed (HTTP ${res.status})`;
+        setTutorialError(msg);
+        showNotification(msg, 'error');
+        return;
+      }
+      showNotification('Tutorial video optimized (Poster, 480p, 720p & HLS ready)!');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to optimize tutorial clip.';
       setTutorialError(msg);
       showNotification(msg, 'error');
     } finally {
@@ -11228,6 +11263,23 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                 >
                                   {clip.isPublished ? 'Published' : 'Draft'}
                                 </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold border ${
+                                    clip.optimizationStatus === 'ready'
+                                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                                      : clip.optimizationStatus === 'failed'
+                                        ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                  }`}
+                                >
+                                  {clip.optimizationStatus === 'ready'
+                                    ? (clip.hlsManifestUrl ? 'Optimized · HLS' : 'Optimized')
+                                    : clip.optimizationStatus === 'failed'
+                                      ? 'Opt Failed'
+                                      : clip.optimizationStatus === 'pending'
+                                        ? 'Optimizing'
+                                        : 'Legacy URL'}
+                                </span>
                                 {clip.sizeBytes ? (
                                   <span className="text-[9.5px] text-stone-400 font-mono">
                                     {(clip.sizeBytes / (1024 * 1024)).toFixed(1)} MB
@@ -11236,6 +11288,11 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                               </div>
                               {clip.description && (
                                 <p className="text-[11px] text-stone-400 line-clamp-2">{clip.description}</p>
+                              )}
+                              {clip.optimizationStatus === 'failed' && clip.optimizationError && (
+                                <p className="text-[10px] text-rose-300/90 line-clamp-2">
+                                  Optimization issue: {clip.optimizationError}
+                                </p>
                               )}
                               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 <button
@@ -11247,6 +11304,16 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                                   {clip.isPublished ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                                   <span>{clip.isPublished ? 'Unpublish' : 'Publish'}</span>
                                 </button>
+                                {clip.optimizationStatus !== 'ready' && (
+                                  <button
+                                    type="button"
+                                    disabled={isSavingTutorial}
+                                    onClick={() => handleOptimizeTutorialItem(clip)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                                  >
+                                    <span>{clip.optimizationStatus === 'failed' ? 'Retry Optimize' : 'Optimize'}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={isSavingTutorial || idx === 0}
