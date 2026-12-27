@@ -97,11 +97,11 @@ A later GitHub read on 27 Dec 2026 showed these open PRs:
 | Active branch | `cloud-ai/play-internal-upload-on-2885552` |
 | Base branch | `main` |
 | Base SHA at start of current Cloud 2 task | `2885552071c472a3413241ef94f9036832bf23cf` |
-| Current task branch HEAD SHA | `9d2a5ee0d7b4fc2e455b4007da7e85c8322366be` (last code commit; the commit adding this file follows it) |
+| Current task branch HEAD SHA | `4fec47dacd2782559186a99db5cd012cef660db3` (last code commit; handoff-only commit follows it) |
 | Workspace diff / unsaved files | None after the push of this file |
-| Related open PR | None. PR creation by the builder returned 403; Owner opens it |
-| Last successful CI run / SHA | Prior recorded run #52108198833 on SHA `2885552071c472a3413241ef94f9036832bf23cf` (from Notion; not re-read). No CI run for this branch |
-| Current implementation status | **Code pushed; waiting for Owner PR review. Live parts NOT TESTED** |
+| Related open PR | PR #41 (open, mergeable, not merged) |
+| Last successful CI run / SHA | Branch: Android CI Build 52163316061 (run 299) and Play Tools Tests 52163316059 on `4fec47d`. `main`: Android CI Build 52108198833 (run 296) on `2885552` |
+| Current implementation status | **PR CI green; waiting for Owner merge. Live parts NOT TESTED** |
 
 ---
 
@@ -197,27 +197,27 @@ The active builder must update this section at each meaningful handoff, before s
 
 ### Latest handoff checkpoint
 
-- Timestamp (Asia/Kolkata): 28 Dec 2026 00:52
+- Timestamp (Asia/Kolkata): 28 Dec 2026 01:40
 - Builder handing off: Cloud AI Account 2 (checkpoint only; still active)
 - Builder receiving: None. Cloud 1 stays on standby
 - Owner activation phrase received (if Cloud 1 takeover): NO
-- Task status: Code complete for this batch; PR, CI and live checks pending
+- Task status: PR open, CI green on the last code commit; live checks pending
 - `main` SHA: `2885552071c472a3413241ef94f9036832bf23cf`
 - Task branch: `cloud-ai/play-internal-upload-on-2885552`
 - Branch base SHA: `2885552071c472a3413241ef94f9036832bf23cf`
-- Branch head SHA: `9d2a5ee0d7b4fc2e455b4007da7e85c8322366be` plus the commit that adds this file
+- Branch head SHA: `4fec47dacd2782559186a99db5cd012cef660db3` plus the handoff-only commit (see PR #41 for the exact head)
 - Workspace diff / unsaved changes: None after push
 - Files changed: see list below
-- Commits created: `a8a29f3`, `0eb492b`, `9d2a5ee`, plus this handoff commit
-- PR URL / number: Not opened. https://github.com/backupvideoemail-create/Lumina-2-nd-/pull/new/cloud-ai/play-internal-upload-on-2885552
-- CI workflow/run URL and result: NOT RUN (starts when the PR is opened)
-- Tests PASS: 12 mocked tests in `scripts/play/test_play_api.py` (local); YAML parse
+- PR: https://github.com/backupvideoemail-create/Lumina-2-nd-/pull/41
+- CI on `4fec47d`: Android CI Build 52163316061 (run 299) PASS, including release AAB signature/upload-key check and the upload guard (AAB SHA-256, manifest, versionCode = 299). Play Tools Tests 52163316059 PASS
+- Tests PASS: 14 mocked tests in `scripts/play/test_play_api.py`
 - Tests FAIL: None
-- Tests NOT RUN: Gradle build with the new `versionCode`; all GitHub Actions runs; app test suites
-- Live API / Console evidence: NOT TESTED (including `edits.tracks.list`)
-- Completed work: WIF workflows, read-only check, draft-only upload, listing/testers dry run, `versionCode` from CI run number, old handoff log marked historical
-- Remaining work / exact next step: Owner opens PR and reviews CI; after merge run `scripts/play/setup_wif.sh`, then `Play Read-only Check`. Product creation and live RTDN are not implemented
-- Blockers / Owner-only action: PR creation; WIF setup; narrow Play permissions; developer-account Website field; screenshots and feature graphic
+- Tests NOT RUN: WIF login, any live Play API call, upload, listing apply, RTDN
+- Live API / Console evidence: NOT TESTED
+- Completed work: WIF workflows, read-only check (tracks, products, base plan/offer IDs), draft-only upload, listing/testers dry run, `versionCode` from CI run number, release verification in CI, RTDN setup script (not run), policy drafts (not submitted), old handoff log marked historical
+- Remaining work / exact next step: Owner merges PR #41; waits for a green `main` CI; runs `scripts/play/setup_wif.sh`, then `Play Read-only Check`. Then a draft upload needs separate approval. Product creation is not implemented
+- Open issue: the backend (`src/services/billing/googlePlayService.ts`) still reads `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` for purchase verification. Moving it off a JSON key is a production security change and needs Owner approval
+- Blockers / Owner-only action: merge; WIF setup; narrow Play permissions; developer-account Website field; screenshots and feature graphic
 - Confirmation no merge/deploy/live spend occurred: Confirmed for this builder: no merge, deploy, live upload or spend
 
 Files changed against `main`:
@@ -227,9 +227,11 @@ Files changed against `main`:
 - `A .github/workflows/play-internal-upload.yml`
 - `A .github/workflows/play-manage.yml`
 - `A .github/workflows/play-tools-test.yml`
+- `A BUILDER_HANDOFF.md`
 - `M android/app/build.gradle.kts`
 - `M docs/operations/BUILDER_HANDOFF_LOG.md`
 - `A docs/operations/PLAY_AUTOMATION.md`
+- `A docs/operations/PLAY_POLICY_DRAFTS.md`
 - `A play/approved_products.json`
 - `A play/listing/default/full_description.txt`
 - `A play/listing/default/images/README.md`
@@ -237,9 +239,9 @@ Files changed against `main`:
 - `A play/listing/default/title.txt`
 - `A scripts/play/play_api.py`
 - `A scripts/play/requirements.txt`
+- `A scripts/play/setup_rtdn.sh`
 - `A scripts/play/setup_wif.sh`
 - `A scripts/play/test_play_api.py`
-- `A BUILDER_HANDOFF.md`
 
 ### Builder report template
 
