@@ -37,7 +37,6 @@ import {
   initializeAppCheck,
   getToken as getAppCheckToken,
   ReCaptchaEnterpriseProvider,
-  ReCaptchaV3Provider,
   type AppCheck
 } from 'firebase/app-check';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -101,7 +100,7 @@ export function getCanonicalDb() {
   return db;
 }
 
-export type WebAppCheckProviderKind = 'enterprise' | 'v3';
+export type WebAppCheckProviderKind = 'enterprise';
 export type WebAppCheckStatus = 'active' | 'unconfigured' | 'failed';
 
 let webAppCheckInstance: AppCheck | null = null;
@@ -109,22 +108,23 @@ let webAppCheckStatus: WebAppCheckStatus = 'unconfigured';
 let webAppCheckProviderKind: WebAppCheckProviderKind | null = null;
 let webAppCheckInitError: string | null = null;
 
-function resolveWebAppCheckConfig(): { siteKey: string; provider: WebAppCheckProviderKind } {
+function resolveWebAppCheckConfig(): { siteKey: string; provider: string } {
   const env = (typeof import.meta !== 'undefined' ? (import.meta as any).env : undefined) || {};
   const envSiteKey = typeof env.VITE_FIREBASE_APP_CHECK_SITE_KEY === 'string' ? env.VITE_FIREBASE_APP_CHECK_SITE_KEY.trim() : '';
   const cfgSiteKey = typeof (firebaseConfig as any)?.recaptchaSiteKey === 'string' ? (firebaseConfig as any).recaptchaSiteKey.trim() : '';
   const siteKey = envSiteKey || cfgSiteKey;
   const rawProvider = typeof env.VITE_FIREBASE_APP_CHECK_PROVIDER === 'string' ? env.VITE_FIREBASE_APP_CHECK_PROVIDER.trim().toLowerCase() : '';
-  const provider: WebAppCheckProviderKind = rawProvider === 'enterprise' ? 'enterprise' : 'v3';
+  const provider = rawProvider || 'enterprise';
   return { siteKey, provider };
 }
 
 /**
- * Initializes Firebase App Check on Web using the configured production reCAPTCHA provider.
+ * Initializes Firebase App Check on Web strictly with Fraud Defense / reCAPTCHA Enterprise.
  * Security invariants:
- * - Never embeds hardcoded site keys or debug tokens.
+ * - Never falls back to legacy reCAPTCHA v3.
+ * - Never embeds debug tokens.
  * - Enables automatic token refresh (`isTokenAutoRefreshEnabled: true`).
- * - Leaves status as 'unconfigured' when no site key is configured so backend fails closed.
+ * - Leaves status as 'unconfigured' / 'failed' when misconfigured so backend fails closed with HTTP 403.
  */
 export function initializeWebAppCheck(): AppCheck | null {
   if (typeof window === 'undefined') {
@@ -145,16 +145,19 @@ export function initializeWebAppCheck(): AppCheck | null {
     return null;
   }
 
+  if (provider !== 'enterprise') {
+    webAppCheckStatus = 'failed';
+    webAppCheckInitError = `Unsupported App Check provider '${provider}'. Web app is registered strictly with reCAPTCHA Enterprise ('enterprise').`;
+    console.warn(`[Firebase App Check] ${webAppCheckInitError}`);
+    return null;
+  }
+
   try {
-    const appCheckProvider =
-      provider === 'enterprise'
-        ? new ReCaptchaEnterpriseProvider(siteKey)
-        : new ReCaptchaV3Provider(siteKey);
     webAppCheckInstance = initializeAppCheck(app, {
-      provider: appCheckProvider,
+      provider: new ReCaptchaEnterpriseProvider(siteKey),
       isTokenAutoRefreshEnabled: true
     });
-    webAppCheckProviderKind = provider;
+    webAppCheckProviderKind = 'enterprise';
     webAppCheckStatus = 'active';
     webAppCheckInitError = null;
     return webAppCheckInstance;

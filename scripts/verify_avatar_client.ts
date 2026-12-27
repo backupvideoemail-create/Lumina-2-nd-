@@ -621,6 +621,7 @@ async function runSuite() {
 
   const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
   const { app, __setServerTestDeps } = await import('../server.ts');
+  const { __setPlatformAttestationVerifierForTest } = await import('../src/services/security/platformAttestation.ts');
   const { setFxTestState } = await import('../src/services/pricing/pricingService.ts');
   const { mediaStorage } = await import('../src/services/storage/mediaStorage.ts');
 
@@ -824,7 +825,7 @@ async function runSuite() {
     );
 
     // Non-admin user: /api/admin/verify -> 403, /api/auth/me -> isAdmin=false, forged client admin flags ignored
-    await testDb.creditWallet(normalUserId, 5, 'Client audit seed 5 credits', 'seed_client_audit_nonadmin');
+    await testDb.creditWallet(normalUserId, 5, 'Client audit seed 5 credits', 'seed_client_audit_nonadmin', 'purchase', undefined, { channel: 'WEB' });
     const normalAdminVerify = await fetch(`${baseUrl}/api/admin/verify`, {
       headers: { Authorization: `Bearer ${authToken}` }
     });
@@ -854,6 +855,42 @@ async function runSuite() {
       })
     });
     const normalQuote = (await normalQuoteRes.json())?.quote;
+
+    // Preserve fail-closed App Check security check: missing token -> 403, zero wallet debit, zero provider calls
+    __setPlatformAttestationVerifierForTest(null);
+    const wsPredBeforeUnattested = wsPredSeq;
+    const unattestedGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        mode: 'lip_sync',
+        profileId: normalProfileId,
+        jobSessionId: 'job_nonadmin_forged_1',
+        quoteId: normalQuote.quoteId,
+        audioFileId: normalQuote.audioFileId,
+        audioRightsAcknowledged: true,
+        confirmedCreditCost: normalQuote.creditsRequired,
+        idempotencyKey: 'idem_nonadmin_missing_appcheck'
+      })
+    });
+    const unattestedGenBody = (await unattestedGenRes.json()) as { code?: string };
+    const walletAfterUnattested = (await testDb.getWalletAuthoritative(normalUserId)).balance;
+    assert(
+      unattestedGenRes.status === 403 &&
+        unattestedGenBody.code === 'PLATFORM_ATTESTATION_REQUIRED' &&
+        walletAfterUnattested === 5 &&
+        wsPredSeq === wsPredBeforeUnattested,
+      'Item 16 (App Check Guard): Missing X-Firebase-AppCheck returns 403 PLATFORM_ATTESTATION_REQUIRED with zero wallet debit and zero provider calls'
+    );
+
+    // Install test-only WEB attestation verifier (isolated test fixture only; never active in production)
+    __setPlatformAttestationVerifierForTest(() => ({
+      verified: true,
+      channel: 'WEB',
+      source: 'test_override',
+      reason: 'Isolated test WEB attestation for Item 16 RBAC credit check'
+    }));
+
     const normalForgedGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
@@ -892,7 +929,7 @@ async function runSuite() {
     const adminLoginJson = (await adminLoginRes.json()) as { token?: string; user?: { id: string } };
     const adminToken = adminLoginJson.token || '';
     const adminUserId = adminLoginJson.user?.id || '';
-    await testDb.creditWallet(adminUserId, 25, 'Admin audit wallet sentinel', 'seed_client_audit_admin_25');
+    await testDb.creditWallet(adminUserId, 25, 'Admin audit wallet sentinel', 'seed_client_audit_admin_25', 'purchase', undefined, { channel: 'WEB' });
 
     const adminVerifyRes = await fetch(`${baseUrl}/api/admin/verify`, {
       headers: { Authorization: `Bearer ${adminToken}` }
@@ -1093,6 +1130,7 @@ async function runSuite() {
       'Item 16 (FaceSwap Quote): /api/faceswap/calculate-cost returns customer credits and provider costUsd cleanly'
     );
   } finally {
+    __setPlatformAttestationVerifierForTest(null);
     await new Promise<void>((resolve) => srv.close(() => resolve()));
     __setServerTestDeps();
     for (const fid of createdMediaIds) {

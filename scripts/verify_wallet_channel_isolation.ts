@@ -486,13 +486,26 @@ async function runWalletChannelIsolationTests() {
   const webCtxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AppContext.tsx'), 'utf-8');
   const webAuthSessSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/authSession.ts'), 'utf-8');
 
+  const fbAppletCfg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf-8'));
+  const envExampleSrc = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf-8');
   assert(
     webFbSrc.includes('initializeAppCheck') &&
       webFbSrc.includes('ReCaptchaEnterpriseProvider') &&
-      webFbSrc.includes('ReCaptchaV3Provider') &&
+      !webFbSrc.includes('ReCaptchaV3Provider') &&
+      webFbSrc.includes("provider !== 'enterprise'") &&
       webFbSrc.includes('isTokenAutoRefreshEnabled: true') &&
       !webFbSrc.includes('FIREBASE_APPCHECK_DEBUG_TOKEN'),
-    'Web firebaseClient initializes real App Check (reCAPTCHA v3/Enterprise) with auto-refresh & no debug token'
+    'Web firebaseClient strictly enforces reCAPTCHA Enterprise App Check (no v3 fallback, auto-refresh on, zero debug tokens)'
+  );
+  assert(
+    fbAppletCfg.recaptchaSiteKey === '6LdxT1EuAAAAACfag6w-gs0ShTKT_CA3vcxOBj4D' &&
+      fbAppletCfg.firestoreDatabaseId === '(default)' &&
+      envExampleSrc.includes('VITE_FIREBASE_APP_CHECK_PROVIDER=enterprise') &&
+      envExampleSrc.includes('VITE_FIREBASE_APP_CHECK_SITE_KEY=6LdxT1EuAAAAACfag6w-gs0ShTKT_CA3vcxOBj4D') &&
+      envExampleSrc.includes('FIREBASE_WEB_APP_IDS=1:855598524398:web:9b76fc4b5bb396c0e990ff') &&
+      envExampleSrc.includes('FIREBASE_ANDROID_APP_IDS=1:855598524398:android:73892f2ceb25bface990ff') &&
+      envExampleSrc.includes('ALLOW_PLAY_CHANNEL_SPEND=false'),
+    'Exact 5 approved App Check Enterprise & Android Release App ID values verified (PLAY spending OFF, no Debug App ID)'
   );
   assert(
     webApiSrc.includes('protectedApiFetch') &&
