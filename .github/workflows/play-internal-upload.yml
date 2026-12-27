@@ -1,0 +1,73 @@
+name: Play Internal Testing Upload
+
+# Manual only. Uploads an already-built, already-verified AAB to Internal Testing.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID of a successful 'Android CI Build' run on main"
+        required: true
+        type: string
+      status:
+        description: "Release status (draft = review and roll out yourself in Play Console)"
+        required: true
+        default: draft
+        type: choice
+        options: [draft, completed]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: play-internal-upload
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: Upload AAB to Internal Testing
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Verify source run (Android CI Build, main, success)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+          INFO=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.path, .head_branch, .event, .conclusion, .head_sha] | join(" ")')
+          read -r WF_PATH BRANCH EVENT CONCLUSION SHA <<< "$INFO"
+          echo "path=$WF_PATH branch=$BRANCH event=$EVENT conclusion=$CONCLUSION sha=$SHA"
+          [[ "$WF_PATH" == ".github/workflows/android-build.yml" ]] || { echo "::error::Not an Android CI Build run"; exit 1; }
+          [[ "$BRANCH" == "main" && ( "$EVENT" == "push" || "$EVENT" == "workflow_dispatch" ) ]] || { echo "::error::Run is not from main"; exit 1; }
+          [[ "$CONCLUSION" == "success" ]] || { echo "::error::Run did not succeed"; exit 1; }
+
+      - name: Download Release AAB from that run
+        uses: actions/download-artifact@v4
+        with:
+          name: app-release-aab
+          path: ${{ runner.temp }}/aab
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Google API client
+        run: pip install "google-api-python-client>=2,<3" "google-auth>=2,<3"
+
+      - name: Upload to Internal Testing
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          AAB_PATH: ${{ runner.temp }}/aab/app-release.aab
+          RELEASE_STATUS: ${{ inputs.status }}
+        run: |
+          sha256sum "$AAB_PATH"
+          python scripts/play_upload_internal.py "$AAB_PATH" "$RELEASE_STATUS"
