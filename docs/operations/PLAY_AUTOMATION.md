@@ -1,0 +1,39 @@
+# Google Play automation (package com.aiprimestudio.app)
+
+Login: GitHub OIDC -> Workload Identity Federation -> short-lived token. No key files, no secrets.
+
+## One-time setup
+1. Owner, in Google Cloud Shell (project `ai-prime-studio`): run `scripts/play/setup_wif.sh`.
+2. Owner, Play Console -> Users and permissions -> the `github-play-publisher` user -> App permissions, AI Prime Studio only:
+   keep "View app information", "Release apps to testing tracks", "Manage testing tracks and edit tester lists",
+   "Manage store presence", "View financial data" (app level, for product read-back).
+   Remove "Admin (all permissions)", production release, signing, and unneeded account permissions.
+
+## Workflows (GitHub -> Actions; main only, manual only)
+| Workflow | What it does |
+|---|---|
+| Play Read-only Check | App details, tracks, release status, listings, product read-back. Run this first. |
+| Play Internal Testing Upload | Draft on Internal testing (`qa`). Needs the Android CI Build run ID of the current main commit. |
+| Play Listing and Testers | Dry run by default; type `APPLY` to save. Listing text, icon, images, app contact website, or a tester Google Group. |
+
+Listing text lives in `play/listing/default/`. Approved SKUs for read-back live in `play/approved_products.json`.
+
+## Not automated
+- Creating or activating products, subscriptions, base plans, offers (base plan and offer IDs are not decided; never invent them).
+- Production or open testing, purchases, refunds, wallet or credit changes.
+- Email-list testers (API supports Google Groups only).
+- Developer-account Website field (account owner only, in Play Console), Privacy Policy URL, content rating,
+  target audience, ads, app access, payments, bank and tax.
+
+## RTDN preparation (NOT TESTED; run after the server settings are confirmed)
+The server endpoint is `POST /api/billing/googleplay/rtdn` and needs `PUBSUB_AUDIENCE` and `PUBSUB_SERVICE_ACCOUNT_EMAIL`.
+1. Create a Pub/Sub topic `play-rtdn`; grant `roles/pubsub.publisher` on it to
+   `google-play-developer-notifications@system.gserviceaccount.com`.
+2. Create an authenticated push subscription to the confirmed production endpoint, using a dedicated push service account
+   (not the publisher account) and the same audience as `PUBSUB_AUDIENCE`.
+3. Play Console -> Monetize -> Monetization setup: enter the topic, then "Send test notification".
+4. Check the server log for HTTP 200. Keep `ALLOW_PLAY_CHANNEL_SPEND=false`.
+
+## Handoff between builders
+Read the Notion launch folder and this file, verify main SHA, branch and open PR, then continue. Never edit the same
+files at the same time, never push to main, never merge.

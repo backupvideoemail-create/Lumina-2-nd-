@@ -1,0 +1,7 @@
+Create AI photos, AI Avatar videos and lip-sync reels with AI Prime Studio.
+
+Features:
+- AI Avatar Studio: create a private Avatar profile from a gallery photo or a front camera selfie, then add your own song or record with your mic for lip-sync videos.
+- AI photo and video templates: pick a template and see the credit price before you generate.
+- Wallet: check credit costs up front. If a generation fails, reserved credits are returned to your wallet.
+- Privacy and control: delete your creations or your account at any time.

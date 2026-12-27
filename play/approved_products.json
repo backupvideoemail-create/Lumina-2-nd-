@@ -1,0 +1,13 @@
+{
+  "subscriptions": [
+    {"productId": "sub_double_bonanza_weekly", "period": "P1W", "priceInr": 499},
+    {"productId": "sub_weekly_creator", "period": "P1W", "priceInr": 199},
+    {"productId": "sub_monthly_creator", "period": "P1M", "priceInr": 998}
+  ],
+  "oneTime": [
+    {"productId": "topup_49", "priceInr": 49},
+    {"productId": "topup_99", "priceInr": 99},
+    {"productId": "topup_199", "priceInr": 199},
+    {"productId": "topup_399", "priceInr": 399}
+  ]
+}
