@@ -1,11 +1,11 @@
 # AI Prime Studio brand assets
 
-OFFICIAL (canonical): `AI-Prime-Studio-Official-Logo-Master-v2.png`
+OFFICIAL (canonical): `docs/brand/AI-Prime-Studio-Official-Logo-Master-v2.png` (moved out of `public/brand/` so the 2.2 MB 5016x5016 master is not copied into `dist/`).
 Golden filmstrip play icon, 5016x5016 RGB PNG, unchanged Owner-supplied bytes. Never redraw, crop, stretch or recolour it.
 Browser/PWA derivatives are generated from it by `node scripts/generate_icons.mjs`.
 
-LEGACY / DEPRECATED (kept, not deleted):
-- `legacy/AI-Prime-Studio-Official-Logo-Master-LEGACY-2026-12-21.webp` - previous master.
+LEGACY / DEPRECATED:
+- `legacy/AI-Prime-Studio-Official-Logo-Master-LEGACY-2026-12-21.webp` - removed from public build bundle.
 - `../icons/logo-icon.svg` - old badge artwork, no longer used by the generator.
 - `../icons/playstore-512.png` and Android launcher resources are untouched by the public web asset rollout.
 

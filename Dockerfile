@@ -22,8 +22,10 @@ COPY . .
 ENV NODE_ENV=production
 ENV PORT=8080
 
-# Run canonical Firebase lock guard + Vite frontend build + build provenance
-RUN npm run build
+# Run canonical Firebase lock guard + Vite frontend build + server bundle + build provenance, then prune dev-only packages and unused source maps
+RUN npm run build \
+  && npm prune --omit=dev --legacy-peer-deps \
+  && find node_modules -name '*.map' -type f -delete
 
 EXPOSE 8080
 

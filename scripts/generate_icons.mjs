@@ -26,7 +26,7 @@ import { Resvg } from '@resvg/resvg-js';
 const rootDir = process.cwd();
 const publicDir = path.join(rootDir, 'public');
 const iconsDir = path.join(publicDir, 'icons');
-const MASTER = path.join(publicDir, 'brand', 'AI-Prime-Studio-Official-Logo-Master-v2.png');
+const MASTER = path.join(rootDir, 'docs', 'brand', 'AI-Prime-Studio-Official-Logo-Master-v2.png');
 fs.mkdirSync(iconsDir, { recursive: true });
 
 if (!fs.existsSync(MASTER)) {

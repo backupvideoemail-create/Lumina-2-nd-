@@ -1,6 +1,5 @@
 import express from 'express';
 import http from 'http';
-import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import { RateLimitStore } from './src/services/http/rateLimiter.ts';
@@ -23766,14 +23765,16 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== 'production') {
     const isHmrDisabled = process.env.DISABLE_HMR === 'true';
-    const vitePromise = createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: isHmrDisabled ? false : true,
-        ws: isHmrDisabled ? false : { server: httpServer }
-      },
-      appType: 'spa'
-    });
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: isHmrDisabled ? false : true,
+          ws: isHmrDisabled ? false : { server: httpServer }
+        },
+        appType: 'spa'
+      })
+    );
     vitePromise.catch((viteErr: any) => {
       console.error('[Server] Vite dev middleware startup error:', viteErr?.message || viteErr);
     });
