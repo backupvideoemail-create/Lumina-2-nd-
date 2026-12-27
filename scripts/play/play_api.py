@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 PACKAGE = "com.aiprimestudio.app"
@@ -73,7 +74,21 @@ def require_internal_track(edit):
     raise GuardError(f"Internal testing track '{INTERNAL_TRACK}' not found. Tracks: {names}")
 
 
-def verify_release(aab_path, manifest_path, expected_sha):
+def aab_version_code(aab_path):
+    """Read android:versionCode from the bundle's protobuf manifest."""
+    with zipfile.ZipFile(aab_path) as bundle:
+        data = bundle.read("base/manifest/AndroidManifest.xml")
+    # XmlAttribute: name (field 2) = "versionCode", then value (field 3) as text.
+    match = re.search(rb"\x12\x0bversionCode\x1a(.)", data, re.S)
+    if not match:
+        raise GuardError("versionCode not found in the AAB manifest.")
+    value = data[match.end():match.end() + match.group(1)[0]]
+    if not value.isdigit():
+        raise GuardError("versionCode in the AAB manifest is not a number.")
+    return int(value)
+
+
+def verify_release(aab_path, manifest_path, expected_sha, branch="main"):
     """Fail closed unless the AAB is the verified, signed build of exactly expected_sha."""
     if not re.fullmatch(r"[0-9a-f]{40}", expected_sha or ""):
         raise GuardError("Expected commit SHA must be 40 hex characters.")
@@ -84,7 +99,7 @@ def verify_release(aab_path, manifest_path, expected_sha):
     release = manifest.get("releaseVerification") or {}
     checks = {
         "commitSha matches": manifest.get("commitSha") == expected_sha,
-        "built from main": manifest.get("gitBranch") == "main",
+        "branch matches": manifest.get("gitBranch") == branch,
         "Firebase config verified": manifest.get("androidFirebaseConfigVerified") is True,
         "release built": release.get("built") is True,
         "jarsigner verified": release.get("jarsignerVerified") is True,
@@ -299,8 +314,18 @@ def main(argv=None):
     testers = sub.add_parser("testers")
     testers.add_argument("--group", required=True)
     testers.add_argument("--apply", action="store_true")
+    build_check = sub.add_parser("verify-build")
+    for name in ("--aab", "--manifest", "--sha", "--branch", "--version-code"):
+        build_check.add_argument(name, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "verify-build":
+            verify_release(args.aab, args.manifest, args.sha, args.branch)
+            code = aab_version_code(args.aab)
+            if str(code) != args.version_code:
+                raise GuardError(f"AAB versionCode is {code}, expected {args.version_code}.")
+            print(f"Release files verified: versionCode={code}, manifest and AAB SHA-256 match.")
+            return 0
         if args.command == "upload":
             verify_release(args.aab, args.manifest, args.sha)
         service = build_service()

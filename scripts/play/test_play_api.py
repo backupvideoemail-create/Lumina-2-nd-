@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -83,6 +84,16 @@ class ManifestTests(unittest.TestCase):
             self.run_verify(sha="")
         with self.assertRaises(p.GuardError):
             p.verify_release(__file__, "/nonexistent", SHA)
+
+
+class VersionCodeTests(unittest.TestCase):
+    def test_reads_version_code_from_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "a.aab")
+            with zipfile.ZipFile(path, "w") as bundle:
+                bundle.writestr("base/manifest/AndroidManifest.xml",
+                                b"\x0a\x03uri\x12\x0bversionCode\x1a\x03297(\x01")
+            self.assertEqual(p.aab_version_code(path), 297)
 
 
 class ListingAndTesterTests(unittest.TestCase):

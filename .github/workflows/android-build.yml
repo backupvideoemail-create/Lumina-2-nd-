@@ -413,6 +413,14 @@ jobs:
           echo "PROD_SERVER_URL=$SECRET_STATUS_PROD_SERVER_URL"
           node scripts/write_build_provenance.mjs --release-manifest
 
+      - name: Verify Release files with the Play upload guard
+        if: env.RELEASE_AAB_BUILT == 'true'
+        run: |
+          python3 scripts/play/play_api.py verify-build \
+            --aab android/app/build/outputs/bundle/release/app-release.aab \
+            --manifest release-verification-manifest.json \
+            --sha "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" --version-code "$GITHUB_RUN_NUMBER"
+
       - name: Upload Release AAB Artifact
         if: env.RELEASE_AAB_BUILT == 'true'
         uses: actions/upload-artifact@v4
