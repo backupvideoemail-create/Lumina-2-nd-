@@ -15915,6 +15915,111 @@ app.post('/api/billing/googleplay/verify', requireAuth, rateLimit(60000, 30), as
   }
 });
 
+// Read-only Google Play Developer API query for one-time products in RTDN.
+// Never calls :consume so uncredited purchases remain safely claimable by authenticated client /verify.
+let playRtdnAccessTokenCache: { email: string; token: string; expiresAt: number } | null = null;
+async function queryGooglePlayOneTimeProductState(
+  packageName: string,
+  productId: string,
+  purchaseToken: string
+): Promise<{
+  queried: boolean;
+  purchaseState?: number;
+  consumptionState?: number;
+  acknowledgementState?: number;
+  orderId?: string;
+  reason?: string;
+}> {
+  if (packageName !== 'com.aiprimestudio.app') {
+    return { queried: false, reason: 'package_mismatch' };
+  }
+  if (!productId || !getTopUpPackById(productId)) {
+    return { queried: false, reason: 'unsupported_sku' };
+  }
+  const rawCreds = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+  if (!rawCreds) {
+    return { queried: false, reason: 'missing_credentials' };
+  }
+  let creds: { client_email: string; private_key: string } | null = null;
+  try {
+    const parsed = JSON.parse(rawCreds);
+    if (parsed?.client_email && parsed?.private_key) {
+      creds = { client_email: String(parsed.client_email), private_key: String(parsed.private_key) };
+    }
+  } catch {
+    return { queried: false, reason: 'invalid_credentials' };
+  }
+  if (!creds) {
+    return { queried: false, reason: 'invalid_credentials' };
+  }
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    let accessToken = '';
+    if (
+      playRtdnAccessTokenCache &&
+      playRtdnAccessTokenCache.email === creds.client_email &&
+      playRtdnAccessTokenCache.expiresAt > nowSec + 60
+    ) {
+      accessToken = playRtdnAccessTokenCache.token;
+    } else {
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const claim = Buffer.from(
+        JSON.stringify({
+          iss: creds.client_email,
+          scope: 'https://www.googleapis.com/auth/androidpublisher',
+          aud: 'https://oauth2.googleapis.com/token',
+          exp: nowSec + 3600,
+          iat: nowSec
+        })
+      ).toString('base64url');
+      const signature = crypto
+        .createSign('RSA-SHA256')
+        .update(`${header}.${claim}`)
+        .sign(creds.private_key, 'base64url');
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${header}.${claim}.${signature}`
+        })
+      });
+      if (!tokenRes.ok) {
+        return { queried: false, reason: 'oauth_token_error' };
+      }
+      const tokenData = await tokenRes.json();
+      if (!tokenData?.access_token) {
+        return { queried: false, reason: 'oauth_token_missing' };
+      }
+      accessToken = String(tokenData.access_token);
+      playRtdnAccessTokenCache = {
+        email: creds.client_email,
+        token: accessToken,
+        expiresAt: nowSec + (Number(tokenData.expires_in) || 3600)
+      };
+    }
+
+    const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/products/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(purchaseToken)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!res.ok) {
+      return { queried: false, reason: 'play_api_http_error' };
+    }
+    const prodData = await res.json();
+    return {
+      queried: true,
+      purchaseState: typeof prodData?.purchaseState === 'number' ? prodData.purchaseState : undefined,
+      consumptionState: typeof prodData?.consumptionState === 'number' ? prodData.consumptionState : undefined,
+      acknowledgementState: typeof prodData?.acknowledgementState === 'number' ? prodData.acknowledgementState : undefined,
+      orderId: typeof prodData?.orderId === 'string' ? prodData.orderId : undefined
+    };
+  } catch {
+    return { queried: false, reason: 'play_api_network_error' };
+  }
+}
+
 // Real-Time Developer Notifications (RTDN) Endpoint for Google Cloud Pub/Sub
 app.post('/api/billing/googleplay/rtdn', async (req, res) => {
   try {
@@ -15962,17 +16067,101 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
       const voidedPayment =
         (orderId ? await prodDb.getPaymentAuthoritative(orderId) : null) ||
         (purchaseToken ? await prodDb.getPaymentAuthoritative(purchaseToken) : null);
+      const sub = purchaseToken ? await prodDb.getSubscriptionByMandateOrIdAuthoritative(purchaseToken) : null;
+      const parsedVoidMillis = Number(eventTimeMillis || 0);
+      const lastSubEventMillis = Number((sub as any)?.lastRtdnEventTimeMillis || 0);
+      const isStaleSubVoid = Boolean(sub) && parsedVoidMillis > 0 && lastSubEventMillis > 0 && parsedVoidMillis < lastSubEventMillis;
+
+      if (!voidedPayment && !sub) {
+        emitCloudMonitoringEvent(
+          'PAYMENT_FAILURE',
+          'ERROR',
+          `Google Play voided purchase RTDN unmapped for order ${orderId || 'unknown'}`,
+          { orderId: orderId || 'unknown' }
+        );
+        return res.status(202).json({
+          status: 'reconciliation_required',
+          type: 'voided_purchase',
+          alertEmitted: true,
+          reason: 'unmapped_voided_purchase'
+        });
+      }
+
+      if (purchaseToken) {
+        const isSubVoid = Boolean(sub || voidedPayment?.type === 'subscription');
+        const inferredTopUpSku =
+          !isSubVoid
+            ? (voidedPayment?.planId ||
+                String(voidedPayment?.orderId || orderId || '').match(/topup_\d+/)?.[0] ||
+                '')
+            : '';
+        const targetProductId = isSubVoid
+          ? (sub?.planId || voidedPayment?.planId || '')
+          : inferredTopUpSku;
+        if (!targetProductId) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play voided purchase RTDN missing SKU for API re-verification (order=${orderId || 'unknown'})`,
+            { orderId: orderId || 'unknown' }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'voided_purchase',
+            alertEmitted: true,
+            reason: 'missing_product_id_for_reverification'
+          });
+        }
+        const apiCheck = await googlePlayService.verifyPurchase(
+          'com.aiprimestudio.app',
+          targetProductId,
+          purchaseToken,
+          isSubVoid
+        );
+        if (!apiCheck.rawDetails) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play voided purchase RTDN could not re-verify against Play Developer API (order=${orderId || 'unknown'})`,
+            { orderId: orderId || 'unknown' }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'voided_purchase',
+            alertEmitted: true,
+            reason: 'play_api_reverification_unavailable'
+          });
+        }
+        const stillPurchasedOneTime = !isSubVoid && apiCheck.purchaseState === 0;
+        const stillActiveSub =
+          isSubVoid &&
+          (apiCheck.subscriptionState === 'SUBSCRIPTION_STATE_ACTIVE' || apiCheck.subscriptionState === 1);
+        if (stillPurchasedOneTime || stillActiveSub) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play voided purchase RTDN conflicted with active Play Developer API state (order=${orderId || 'unknown'})`,
+            { orderId: orderId || 'unknown' }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'voided_purchase',
+            alertEmitted: true,
+            reason: 'play_api_state_conflict'
+          });
+        }
+      }
+
       if (voidedPayment) {
         voidedPayment.status = 'refunded';
         voidedPayment.verificationStatus = 'voided';
         voidedPayment.updatedAt = new Date().toISOString();
         await prodDb.recordPayment(voidedPayment);
       }
-      const sub = purchaseToken ? await prodDb.getSubscriptionByMandateOrIdAuthoritative(purchaseToken) : null;
-      if (sub) {
+      if (sub && !isStaleSubVoid) {
         sub.status = 'revoked' as any;
         sub.cancelledAt = new Date().toISOString();
-        (sub as any).lastRtdnEventTimeMillis = Number(eventTimeMillis || Date.now());
+        (sub as any).lastRtdnEventTimeMillis = parsedVoidMillis || Date.now();
         await prodDb.setSubscription(sub);
       }
       emitCloudMonitoringEvent(
@@ -15981,14 +16170,6 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
         `Google Play voided purchase RTDN processed for order ${orderId || 'unknown'}`,
         { orderId: orderId || 'unknown' }
       );
-      if (!voidedPayment && !sub) {
-        return res.status(202).json({
-          status: 'reconciliation_required',
-          type: 'voided_purchase',
-          alertEmitted: true,
-          reason: 'unmapped_voided_purchase'
-        });
-      }
       if (messageId) await prodDb.markWebhookProcessed(`rtdn_${messageId}`);
       return res.status(200).json({ status: 'success', type: 'voided_purchase' });
     }
@@ -15996,8 +16177,50 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
     if (oneTimeProductNotification) {
       const { notificationType: otpType, purchaseToken, sku } = oneTimeProductNotification;
       if (otpType === 2 && purchaseToken) {
-        // ONE_TIME_PRODUCT_CANCELED
+        // ONE_TIME_PRODUCT_CANCELED — re-verify against Play Developer API before failing payment record
         const canceledPayment = await prodDb.getPaymentAuthoritative(purchaseToken);
+        const resolvedSku =
+          sku ||
+          canceledPayment?.planId ||
+          String(canceledPayment?.orderId || '').match(/topup_\d+/)?.[0] ||
+          '';
+        if (!resolvedSku) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            'Google Play ONE_TIME_PRODUCT_CANCELED RTDN missing sku for API re-verification',
+            { notificationType: otpType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'one_time_product',
+            notificationType: otpType,
+            alertEmitted: true,
+            reason: 'missing_sku_for_reverification'
+          });
+        }
+        const apiCheck = await googlePlayService.verifyPurchase(
+          'com.aiprimestudio.app',
+          resolvedSku,
+          purchaseToken,
+          false
+        );
+        if (!apiCheck.rawDetails || apiCheck.purchaseState === 0) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play ONE_TIME_PRODUCT_CANCELED RTDN unconfirmed by Play API for ${resolvedSku}`,
+            { sku: resolvedSku, notificationType: otpType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'one_time_product',
+            sku: resolvedSku,
+            notificationType: otpType,
+            alertEmitted: true,
+            reason: apiCheck.rawDetails ? 'play_api_still_purchased' : 'play_api_reverification_unavailable'
+          });
+        }
         if (canceledPayment) {
           canceledPayment.status = 'failed';
           canceledPayment.verificationStatus = 'canceled_rtdn';
@@ -16005,27 +16228,158 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
           await prodDb.recordPayment(canceledPayment);
         }
         if (messageId) await prodDb.markWebhookProcessed(`rtdn_${messageId}`);
-        return res.status(200).json({ status: 'acknowledged', type: 'one_time_product', sku, notificationType: otpType });
+        return res.status(200).json({ status: 'acknowledged', type: 'one_time_product', sku: resolvedSku, notificationType: otpType });
       }
       if (otpType === 1) {
-        // ONE_TIME_PRODUCT_PURCHASED — verify status safely without modifying existing financial mutation rules
+        // ONE_TIME_PRODUCT_PURCHASED — authoritatively re-query Google Play Developer API (read-only, never consumes).
+        // Zero credits are ever granted from notification contents alone; uncaptured valid purchases wait for client /verify.
         const existingTopUp = purchaseToken ? await prodDb.getPaymentAuthoritative(purchaseToken) : null;
-        if (existingTopUp && existingTopUp.status === 'captured') {
-          if (messageId) await prodDb.markWebhookProcessed(`rtdn_${messageId}`);
-          return res.status(200).json({ status: 'acknowledged', type: 'one_time_product', sku, notificationType: otpType });
+        const resolvedSku =
+          sku ||
+          existingTopUp?.planId ||
+          String(existingTopUp?.orderId || '').match(/topup_\d+/)?.[0] ||
+          '';
+
+        if (!purchaseToken || !resolvedSku || !getTopUpPackById(resolvedSku)) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN missing valid sku/token for API re-verification (${resolvedSku || 'unknown'})`,
+            { sku: resolvedSku || 'unknown', notificationType: otpType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'one_time_product',
+            sku: resolvedSku || null,
+            notificationType: otpType,
+            alertEmitted: true,
+            reason: !purchaseToken ? 'missing_purchase_token' : 'missing_or_unsupported_sku'
+          });
         }
+
+        const apiState = await queryGooglePlayOneTimeProductState(
+          'com.aiprimestudio.app',
+          resolvedSku,
+          purchaseToken
+        );
+
+        if (!apiState.queried) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN could not re-verify via Play API for ${resolvedSku} (${apiState.reason || 'unavailable'})`,
+            { sku: resolvedSku, notificationType: otpType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'one_time_product',
+            sku: resolvedSku,
+            notificationType: otpType,
+            alertEmitted: true,
+            reason: 'play_api_reverification_unavailable'
+          });
+        }
+
+        const resolvedTopUp =
+          existingTopUp ||
+          (apiState.orderId ? await prodDb.getPaymentAuthoritative(apiState.orderId) : null);
+
+        // purchaseState: 0 = Purchased, 1 = Canceled/Revoked, 2 = Pending
+        if (apiState.purchaseState === 1) {
+          if (resolvedTopUp) {
+            resolvedTopUp.status =
+              resolvedTopUp.status === 'captured' || resolvedTopUp.status === 'refunded'
+                ? 'refunded'
+                : 'failed';
+            if (resolvedTopUp.verificationStatus !== 'voided') {
+              resolvedTopUp.verificationStatus = 'revoked_rtdn';
+            }
+            resolvedTopUp.updatedAt = new Date().toISOString();
+            await prodDb.recordPayment(resolvedTopUp);
+          }
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN resolved to canceled/revoked state on Play API for ${resolvedSku}`,
+            { sku: resolvedSku, notificationType: otpType }
+          );
+          if (messageId) await prodDb.markWebhookProcessed(`rtdn_${messageId}`);
+          return res.status(200).json({
+            status: 'acknowledged',
+            type: 'one_time_product',
+            sku: resolvedSku,
+            notificationType: otpType,
+            purchaseState: 1,
+            action: 'revoked_no_credits'
+          });
+        }
+
+        if (apiState.purchaseState === 2) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN is still pending on Play API for ${resolvedSku}`,
+            { sku: resolvedSku, notificationType: otpType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'one_time_product',
+            sku: resolvedSku,
+            notificationType: otpType,
+            purchaseState: 2,
+            alertEmitted: true,
+            reason: 'play_api_purchase_pending'
+          });
+        }
+
+        if (apiState.purchaseState !== 0) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN returned unexpected purchaseState=${String(apiState.purchaseState)} for ${resolvedSku}`,
+            { sku: resolvedSku, notificationType: otpType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            type: 'one_time_product',
+            sku: resolvedSku,
+            notificationType: otpType,
+            purchaseState: apiState.purchaseState ?? null,
+            alertEmitted: true,
+            reason: 'unexpected_play_api_purchase_state'
+          });
+        }
+
+        // purchaseState === 0 (authoritatively purchased on Google Play)
+        if (resolvedTopUp && resolvedTopUp.status === 'captured' && resolvedTopUp.verificationStatus === 'verified') {
+          if (messageId) await prodDb.markWebhookProcessed(`rtdn_${messageId}`);
+          return res.status(200).json({
+            status: 'acknowledged',
+            type: 'one_time_product',
+            sku: resolvedSku,
+            notificationType: otpType,
+            purchaseState: 0,
+            alreadyCaptured: true
+          });
+        }
+
+        // Valid purchase not yet captured locally: do NOT grant credits or consume in RTDN; await authenticated client /verify
         emitCloudMonitoringEvent(
           'PAYMENT_FAILURE',
           'WARNING',
-          `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN awaiting client /verify reconciliation for ${sku || 'unknown'}`,
-          { sku: sku || 'unknown', notificationType: otpType }
+          `Google Play ONE_TIME_PRODUCT_PURCHASED RTDN verified purchased on Play API, awaiting client /verify reconciliation for ${resolvedSku}`,
+          { sku: resolvedSku, notificationType: otpType }
         );
         return res.status(202).json({
           status: 'reconciliation_required',
           type: 'one_time_product',
-          sku,
+          sku: resolvedSku,
           notificationType: otpType,
-          alertEmitted: true
+          purchaseState: 0,
+          consumptionState: apiState.consumptionState ?? null,
+          orderId: apiState.orderId || null,
+          alertEmitted: true,
+          reason: 'awaiting_client_verify_reconciliation'
         });
       }
 
@@ -16097,6 +16451,7 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
     const userId = sub.userId;
     const lastEventMillis = Number((sub as any).lastRtdnEventTimeMillis || 0);
     const isStaleEvent = parsedEventMillis > 0 && lastEventMillis > 0 && parsedEventMillis < lastEventMillis;
+    const resolvedSubProductId = subscriptionId || sub.planId;
 
     // Always allow idempotent renewal verification (type 2), even if timestamps arrive close/out-of-order,
     // while blocking older state transitions from overwriting newer subscription status.
@@ -16104,78 +16459,132 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
       // SUBSCRIPTION_RENEWED
       const verifyResult = await googlePlayService.verifyPurchase(
         'com.aiprimestudio.app',
-        subscriptionId || sub.planId,
+        resolvedSubProductId,
         purchaseToken,
         true
       );
 
-      if (verifyResult.verified) {
-        const latestOrderId = verifyResult.orderId || `gplay_renew_${parsedEventMillis || Date.now()}`;
-        const isAlreadyCredited = await prodDb.hasTransactionForReference(latestOrderId);
+      if (!verifyResult.verified || !verifyResult.orderId) {
+        emitCloudMonitoringEvent(
+          'PAYMENT_FAILURE',
+          'WARNING',
+          `Google Play renewal RTDN unverified or missing authoritative orderId for ${resolvedSubProductId}`,
+          { subscriptionId: resolvedSubProductId, notificationType }
+        );
+        return res.status(202).json({
+          status: 'reconciliation_required',
+          notificationType,
+          alertEmitted: true,
+          reason: !verifyResult.verified ? 'renewal_not_verified' : 'missing_authoritative_order_id'
+        });
+      }
 
-        if (!isAlreadyCredited) {
-          const isDoubleBonanza = subscriptionId === 'sub_double_bonanza_weekly' || sub.planId === 'plan_intro_daily';
-          const renewalCredits = isDoubleBonanza ? 400 : (subscriptionId === 'sub_monthly_creator' ? 1200 : 230);
-          const renewalAmount = isDoubleBonanza ? 499 : (subscriptionId === 'sub_monthly_creator' ? 998 : 199);
+      const latestOrderId = verifyResult.orderId;
+      const isAlreadyCredited = await prodDb.hasTransactionForReference(latestOrderId);
 
-          await prodDb.creditWallet(
-            userId,
-            renewalCredits,
-            `${sub.planName} Verified Renewal`,
-            latestOrderId,
-            'renewal' as any,
-            sub.planId,
-            { channel: 'PLAY' }
-          );
+      if (!isAlreadyCredited) {
+        const isDoubleBonanza = subscriptionId === 'sub_double_bonanza_weekly' || sub.planId === 'plan_intro_daily';
+        const renewalCredits = isDoubleBonanza ? 400 : (subscriptionId === 'sub_monthly_creator' ? 1200 : 230);
+        const renewalAmount = isDoubleBonanza ? 499 : (subscriptionId === 'sub_monthly_creator' ? 998 : 199);
 
-          await prodDb.recordPayment({
-            id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-            orderId: latestOrderId,
-            paymentId: purchaseToken,
-            userId,
-            provider: 'google_play',
-            channel: 'PLAY',
-            amount: renewalAmount,
-            currency: 'INR',
-            type: 'subscription',
-            status: 'captured',
-            isAutoPay: true,
-            verificationStatus: 'verified',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          });
-        }
+        await prodDb.creditWallet(
+          userId,
+          renewalCredits,
+          `${sub.planName} Verified Renewal`,
+          latestOrderId,
+          'renewal' as any,
+          sub.planId,
+          { channel: 'PLAY' }
+        );
 
-        if (!isStaleEvent) {
-          sub.status = 'active';
-          sub.cancelledAt = undefined;
-          sub.nextChargeAt = verifyResult.expiryTime || new Date(Date.now() + 7 * 86400000).toISOString();
-          (sub as any).lastRtdnEventTimeMillis = parsedEventMillis || Date.now();
-          await prodDb.setSubscription(sub);
-        }
+        await prodDb.recordPayment({
+          id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          orderId: latestOrderId,
+          paymentId: purchaseToken,
+          userId,
+          provider: 'google_play',
+          channel: 'PLAY',
+          amount: renewalAmount,
+          currency: 'INR',
+          type: 'subscription',
+          status: 'captured',
+          isAutoPay: true,
+          verificationStatus: 'verified',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      if (!isStaleEvent) {
+        sub.status = 'active';
+        sub.cancelledAt = undefined;
+        sub.nextChargeAt = verifyResult.expiryTime || new Date(Date.now() + 7 * 86400000).toISOString();
+        (sub as any).lastRtdnEventTimeMillis = parsedEventMillis || Date.now();
+        await prodDb.setSubscription(sub);
       }
     } else if (!isStaleEvent) {
-      if (notificationType === 1 || notificationType === 7) {
-        // 1 = SUBSCRIPTION_RECOVERED, 7 = SUBSCRIPTION_RESTARTED
-        const verifyResult = await googlePlayService.verifyPurchase(
-          'com.aiprimestudio.app',
-          subscriptionId || sub.planId,
-          purchaseToken,
-          true
+      // Authoritatively re-verify EVERY real subscription RTDN event against Google Play Developer API
+      const verifyResult = await googlePlayService.verifyPurchase(
+        'com.aiprimestudio.app',
+        resolvedSubProductId,
+        purchaseToken,
+        true
+      );
+      const hasApiState = Boolean(verifyResult.rawDetails);
+      const apiSubState = verifyResult.subscriptionState ?? verifyResult.rawDetails?.subscriptionState;
+      const isApiActive = apiSubState === 'SUBSCRIPTION_STATE_ACTIVE' || apiSubState === 1;
+
+      if (!hasApiState) {
+        emitCloudMonitoringEvent(
+          'PAYMENT_FAILURE',
+          'WARNING',
+          `Google Play RTDN notificationType=${notificationType} could not re-verify against Play Developer API for ${resolvedSubProductId}`,
+          { subscriptionId: resolvedSubProductId, notificationType }
         );
-        if (verifyResult.verified && verifyResult.expiryTime) {
+        return res.status(202).json({
+          status: 'reconciliation_required',
+          notificationType,
+          alertEmitted: true,
+          reason: 'play_api_reverification_unavailable'
+        });
+      }
+
+      if (notificationType === 1 || notificationType === 7 || notificationType === 4) {
+        // 1 = RECOVERED, 7 = RESTARTED, 4 = PURCHASED — fail closed unless Play API confirms verified active/grace
+        if (!verifyResult.verified) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play RTDN notificationType=${notificationType} rejected activation (unverified Play API state=${String(apiSubState || 'unknown')})`,
+            { subscriptionId: resolvedSubProductId, notificationType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            notificationType,
+            alertEmitted: true,
+            reason: 'activation_not_verified_by_play_api'
+          });
+        }
+        if (verifyResult.expiryTime) {
           sub.nextChargeAt = verifyResult.expiryTime;
         }
-        sub.status = 'active';
-        if (notificationType === 7) sub.cancelledAt = undefined;
+        if (notificationType === 4) {
+          sub.status =
+            subscriptionId === 'sub_double_bonanza_weekly' && verifyResult.isIntroOffer !== false
+              ? 'trial'
+              : 'active';
+        } else {
+          sub.status = 'active';
+          if (notificationType === 7) sub.cancelledAt = undefined;
+        }
       } else if (notificationType === 3) {
         // 3 = SUBSCRIPTION_CANCELED: Auto-renew disabled; keep access until nextChargeAt
         sub.cancelledAt = new Date().toISOString();
-      } else if (notificationType === 4) {
-        // 4 = SUBSCRIPTION_PURCHASED
-        sub.status = subscriptionId === 'sub_double_bonanza_weekly' ? 'trial' : 'active';
       } else if (notificationType === 5) {
         // 5 = SUBSCRIPTION_ON_HOLD
+        if (isApiActive) {
+          return res.status(202).json({ status: 'reconciliation_required', notificationType, alertEmitted: true, reason: 'play_api_still_active' });
+        }
         sub.status = 'on_hold' as any;
       } else if (notificationType === 6) {
         // 6 = SUBSCRIPTION_IN_GRACE_PERIOD
@@ -16185,20 +16594,31 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
         (sub as any).lastRtdnNotificationType = notificationType;
       } else if (notificationType === 9) {
         // 9 = SUBSCRIPTION_DEFERRED
-        const verifyResult = await googlePlayService.verifyPurchase(
-          'com.aiprimestudio.app',
-          subscriptionId || sub.planId,
-          purchaseToken,
-          true
-        );
         if (verifyResult.verified && verifyResult.expiryTime) {
           sub.nextChargeAt = verifyResult.expiryTime;
         }
       } else if (notificationType === 10) {
         // 10 = SUBSCRIPTION_PAUSED
+        if (isApiActive) {
+          return res.status(202).json({ status: 'reconciliation_required', notificationType, alertEmitted: true, reason: 'play_api_still_active' });
+        }
         sub.status = 'paused' as any;
       } else if (notificationType === 12) {
-        // 12 = SUBSCRIPTION_REVOKED (refunded/revoked by Play)
+        // 12 = SUBSCRIPTION_REVOKED (refunded/revoked by Play — refuse blind revocation if Play API still reports ACTIVE)
+        if (isApiActive) {
+          emitCloudMonitoringEvent(
+            'PAYMENT_FAILURE',
+            'WARNING',
+            `Google Play RTDN revoke conflicted with active Play Developer API state for ${resolvedSubProductId}`,
+            { subscriptionId: resolvedSubProductId, notificationType }
+          );
+          return res.status(202).json({
+            status: 'reconciliation_required',
+            notificationType,
+            alertEmitted: true,
+            reason: 'play_api_still_active'
+          });
+        }
         sub.status = 'revoked' as any;
         sub.cancelledAt = new Date().toISOString();
         const latestPay = prodDb.getPaymentByPaymentId(purchaseToken);
@@ -16211,14 +16631,20 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
         emitCloudMonitoringEvent(
           'PAYMENT_FAILURE',
           'ERROR',
-          `Google Play subscription revoked via RTDN for ${subscriptionId || sub.planId}`,
-          { subscriptionId: subscriptionId || sub.planId }
+          `Google Play subscription revoked via RTDN for ${resolvedSubProductId}`,
+          { subscriptionId: resolvedSubProductId }
         );
       } else if (notificationType === 13) {
         // 13 = SUBSCRIPTION_EXPIRED
+        if (isApiActive) {
+          return res.status(202).json({ status: 'reconciliation_required', notificationType, alertEmitted: true, reason: 'play_api_still_active' });
+        }
         sub.status = 'expired';
       } else if (notificationType === 20) {
         // 20 = SUBSCRIPTION_PENDING_PURCHASE_CANCELED
+        if (isApiActive) {
+          return res.status(202).json({ status: 'reconciliation_required', notificationType, alertEmitted: true, reason: 'play_api_still_active' });
+        }
         sub.status = 'cancelled' as any;
         sub.cancelledAt = new Date().toISOString();
       }

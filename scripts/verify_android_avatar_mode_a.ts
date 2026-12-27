@@ -30,12 +30,43 @@ function makeTinyWavDataUrl(): string {
 
 const WAV_AUDIO_DATA_URL = makeTinyWavDataUrl();
 
+// Reviewed 2-line Subscriptions v2 offerId propagation (commit d3b3a4a216c0; matches Suite 27.13 in verify_system_fixes.ts).
 const EXPECTED_GOOGLE_PLAY_SERVICE_SHA256 =
-  '9a5fa62428df7eac9810718a93467fbef935a225c971d4c7e36bba7773595060';
+  '3004d28d183562d2b23410cf674e34e5bb7cd74d08f5069005241d7fce193675';
+const CANONICAL_WEB_APP_ID = '1:855598524398:web:9b76fc4b5bb396c0e990ff';
+const TEST_WEB_APP_CHECK_TOKEN = 'isolated_test_web_appcheck_token';
+
+function sanitizeForDiag(value: unknown): unknown {
+  if (Array.isArray(value)) return value.slice(0, 5).map(sanitizeForDiag);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/token|secret|key|authorization|signature|signed|url/i.test(k)) {
+        out[k] = typeof v === 'string' && v.startsWith('/api/media/') ? v : '[REDACTED]';
+      } else {
+        out[k] = sanitizeForDiag(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function formatRespDiag(res: Response, body: any): string {
+  const code = body?.code ? ` code=${body.code}` : '';
+  let snippet = '';
+  try {
+    snippet = JSON.stringify(sanitizeForDiag(body)).slice(0, 240);
+  } catch {
+    snippet = '[unserializable]';
+  }
+  return `HTTP ${res.status}${code} body=${snippet}`;
+}
 
 async function runAndroidAvatarVerification() {
   const { ProductionDatabase, InMemoryFirestoreMock } = await import('../src/services/db/database.ts');
   const { app: prodServerApp, __setServerTestDeps } = await import('../server.ts');
+  const { __setAppCheckTokenVerifierForTest } = await import('../src/services/security/platformAttestation.ts');
 
   let passed = 0;
   let failed = 0;
@@ -406,8 +437,21 @@ async function runAndroidAvatarVerification() {
         body: JSON.stringify({ idToken: 'tok_android_avatar' })
       })
     ).json();
+    // Replace ONLY remote Firebase Admin verifyToken() call so real header extraction,
+    // allowlist lookup, WEB derivation, PLAY spend lock, and fail-closed rejection all run.
+    __setAppCheckTokenVerifierForTest(async (token: string) => {
+      if (token !== TEST_WEB_APP_CHECK_TOKEN) {
+        throw new Error('Unexpected isolated test App Check token');
+      }
+      return { appId: CANONICAL_WEB_APP_ID };
+    });
     const bearer = `Bearer ${loginJson.token}`;
-    await db.creditWallet(loginJson.user.id, 100, 'Isolated test seed credits', 'seed_android_avatar_1');
+    const webAppCheckHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: bearer,
+      'X-Firebase-AppCheck': TEST_WEB_APP_CHECK_TOKEN
+    };
+    await db.creditWallet(loginJson.user.id, 100, 'Isolated test seed credits', 'seed_android_avatar_1', 'purchase', undefined, { channel: 'WEB' });
 
     // Create Avatar Profile (requires portrait + photoConsentAccepted=true)
     const missingConsent = await fetch(`${baseUrl}/api/ai-avatar/profiles`, {
@@ -461,7 +505,7 @@ async function runAndroidAvatarVerification() {
 
     const modeBValidationRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      headers: webAppCheckHeaders,
       body: JSON.stringify({
         mode: 'speak_script',
         profileId,
@@ -499,7 +543,7 @@ async function runAndroidAvatarVerification() {
     waveSpeedPriceUsd = 0.6;
     const repriceRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: bearer },
+      headers: webAppCheckHeaders,
       body: JSON.stringify({
         mode: 'lip_sync',
         profileId,
@@ -512,66 +556,106 @@ async function runAndroidAvatarVerification() {
       })
     });
     const repriceBody = await repriceRes.json();
+    const newCredits = repriceBody?.priceIncrease?.newRequiredCredits;
     assert(
       repriceRes.status === 409 &&
-        repriceBody.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' &&
-        repriceBody.priceIncrease?.newRequiredCredits > quote.creditsRequired,
-      'POST /api/ai-avatar/generate returns 409 PRICE_INCREASE_CONFIRMATION_REQUIRED before charging on price increase'
+        repriceBody?.code === 'PRICE_INCREASE_CONFIRMATION_REQUIRED' &&
+        newCredits > quote.creditsRequired,
+      `POST /api/ai-avatar/generate returns 409 PRICE_INCREASE_CONFIRMATION_REQUIRED before charging on price increase (${formatRespDiag(repriceRes, repriceBody)})`
     );
 
-    // Confirm updated price and submit Mode A generation, then poll until completed & inspect My Creations
-    const newCredits = repriceBody.priceIncrease.newRequiredCredits;
-    const genRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+    // Fail-closed App Check negative test: missing X-Firebase-AppCheck header -> 403, zero debit, zero provider call
+    const wsBeforeUnattested = wsSubmitCounter;
+    const walletBeforeUnattested = (await db.getWalletAuthoritative(loginJson.user.id)).webBalance;
+    const missingAppCheckRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: bearer },
       body: JSON.stringify({
         mode: 'lip_sync',
         profileId,
         jobSessionId: 'job_android_1',
-        quoteId: repriceBody.priceIncrease.quote?.quoteId,
+        quoteId: repriceBody?.priceIncrease?.quote?.quoteId,
         audioFileId: quote.audioFileId,
         audioRightsAcknowledged: true,
         confirmedCreditCost: newCredits,
-        idempotencyKey: 'idem_android_generate_1'
+        idempotencyKey: 'idem_android_missing_appcheck_1'
       })
     });
-    const genBody = await genRes.json();
-    const genId = genBody?.generation?.id;
+    const missingAppCheckBody = await missingAppCheckRes.json();
+    const walletAfterUnattested = (await db.getWalletAuthoritative(loginJson.user.id)).webBalance;
     assert(
-      genRes.status === 200 && Boolean(genId) && genBody?.generation?.avatarMode === 'lip_sync',
-      `POST /api/ai-avatar/generate submits Mode A job (${genId}) with verified confirmedCreditCost (${newCredits})`
+      missingAppCheckRes.status === 403 &&
+        missingAppCheckBody?.code === 'PLATFORM_ATTESTATION_REQUIRED' &&
+        walletAfterUnattested === walletBeforeUnattested &&
+        wsSubmitCounter === wsBeforeUnattested,
+      `Missing X-Firebase-AppCheck fails closed with 403 PLATFORM_ATTESTATION_REQUIRED, zero debit, zero WaveSpeed submit (${formatRespDiag(missingAppCheckRes, missingAppCheckBody)})`
     );
 
-    await new Promise((r) => setTimeout(r, 1700));
-    mockWaveSpeedJobState = 'completed';
-    const jobRes = await fetch(`${baseUrl}/api/ai-avatar/jobs/${genId}`, {
-      headers: { Authorization: bearer }
-    });
-    const jobBody = await jobRes.json();
-    const creationsRes = await fetch(`${baseUrl}/api/generations`, { headers: { Authorization: bearer } });
-    const creationsBody = await creationsRes.json();
-    const matchingCreation = (creationsBody?.generations || []).find((g: any) => g.id === genId);
+    // Confirm updated price and submit Mode A generation, then fail early if unsuccessful
+    if (!newCredits || !repriceBody?.priceIncrease?.quote?.quoteId) {
+      assert(false, `Mode A generate skipped early because reprice quote was invalid (${formatRespDiag(repriceRes, repriceBody)})`);
+    } else {
+      const genRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: webAppCheckHeaders,
+        body: JSON.stringify({
+          mode: 'lip_sync',
+          profileId,
+          jobSessionId: 'job_android_1',
+          quoteId: repriceBody.priceIncrease.quote.quoteId,
+          audioFileId: quote.audioFileId,
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: newCredits,
+          idempotencyKey: 'idem_android_generate_1'
+        })
+      });
+      const genBody = await genRes.json();
+      const genId = genBody?.generation?.id;
+      assert(
+        genRes.status === 200 && Boolean(genId) && genBody?.generation?.avatarMode === 'lip_sync',
+        `POST /api/ai-avatar/generate submits Mode A job (${genId ?? 'MISSING'}) with verified confirmedCreditCost (${newCredits}) [${formatRespDiag(genRes, genBody)}]`
+      );
 
-    assert(
-      jobRes.status === 200 &&
-        jobBody?.status === 'completed' &&
-        String(jobBody?.resultMediaUrl || '').startsWith('/api/media/') &&
-        Boolean(matchingCreation) &&
-        matchingCreation.workflow === 'AVATAR_LIP_SYNC',
-      'GET /api/ai-avatar/jobs/:id completes with private /api/media/ output and syncs into GET /api/generations (My Creations)'
-    );
+      if (!genId || genRes.status !== 200) {
+        assert(false, `Mode A polling & signed-url skipped early: generation failed (${formatRespDiag(genRes, genBody)})`);
+      } else {
+        await new Promise((r) => setTimeout(r, 1700));
+        mockWaveSpeedJobState = 'completed';
+        const jobRes = await fetch(`${baseUrl}/api/ai-avatar/jobs/${genId}`, {
+          headers: { Authorization: bearer }
+        });
+        const jobBody = await jobRes.json();
+        const creationsRes = await fetch(`${baseUrl}/api/generations`, { headers: { Authorization: bearer } });
+        const creationsBody = await creationsRes.json();
+        const matchingCreation = (creationsBody?.generations || []).find((g: any) => g.id === genId);
 
-    const signedUrlRes = await fetch(`${baseUrl}${jobBody.resultMediaUrl}/signed-url`, {
-      headers: { Authorization: bearer }
-    });
-    const signedUrlBody = await signedUrlRes.json();
-    assert(
-      signedUrlRes.status === 200 && signedUrlBody.success === true && Boolean(signedUrlBody.url),
-      'GET /api/media/:fileId/signed-url authorizes private Avatar video playback/download for owner'
-    );
+        assert(
+          jobRes.status === 200 &&
+            jobBody?.status === 'completed' &&
+            String(jobBody?.resultMediaUrl || '').startsWith('/api/media/') &&
+            Boolean(matchingCreation) &&
+            matchingCreation.workflow === 'AVATAR_LIP_SYNC',
+          `GET /api/ai-avatar/jobs/:id completes with private /api/media/ output and syncs into GET /api/generations (My Creations) [${formatRespDiag(jobRes, jobBody)}]`
+        );
+
+        const resultMediaUrl = String(jobBody?.resultMediaUrl || '');
+        if (!resultMediaUrl.startsWith('/api/media/')) {
+          assert(false, `Mode A signed-url skipped early: missing valid /api/media/ resultMediaUrl (${formatRespDiag(jobRes, jobBody)})`);
+        } else {
+          const signedUrlRes = await fetch(`${baseUrl}${resultMediaUrl}/signed-url`, {
+            headers: { Authorization: bearer }
+          });
+          const signedUrlBody = await signedUrlRes.json();
+          assert(
+            signedUrlRes.status === 200 && signedUrlBody?.success === true && Boolean(signedUrlBody?.url),
+            `GET /api/media/:fileId/signed-url authorizes private Avatar video playback/download for owner (${formatRespDiag(signedUrlRes, signedUrlBody)})`
+          );
+        }
+      }
+    }
 
     console.log('\n=== SUITE 4: Isolated Express API Contract for Android Mode B (Preset AI + My Voice OmniVoice) ===');
-    await db.creditWallet(loginJson.user.id, 300, 'Android Mode B seed credits', 'seed_android_avatar_modeb');
+    await db.creditWallet(loginJson.user.id, 300, 'Android Mode B seed credits', 'seed_android_avatar_modeb', 'purchase', undefined, { channel: 'WEB' });
 
     const gateB = await (await fetch(`${baseUrl}/api/features/ai-avatar`)).json();
     assert(
@@ -634,56 +718,68 @@ async function runAndroidAvatarVerification() {
     );
 
     mockWaveSpeedJobState = 'completed';
-    const bPresetGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: bearer },
-      body: JSON.stringify({
-        mode: 'speak_script',
-        profileId,
-        jobSessionId: 'job_android_b_preset',
-        quoteId: bPresetQuote.quoteId,
-        voiceMode: 'preset_ai',
-        voiceLanguage: 'hi-IN',
-        presetVoiceId: 'Kore',
-        spokenScript: hindiScript,
-        voiceSpeed: 1.0,
-        visualDirection: visualDir,
-        audioRightsAcknowledged: true,
-        confirmedCreditCost: bPresetQuote.creditsRequired,
-        idempotencyKey: 'idem_android_b_preset_1'
-      })
-    });
-    const bPresetGenBody = await bPresetGenRes.json();
-    const bPresetGenId = bPresetGenBody?.generation?.id;
-    assert(
-      bPresetGenRes.status === 200 &&
-        Boolean(bPresetGenId) &&
-        bPresetGenBody?.generation?.workflow === 'AVATAR_SPEAK_SCRIPT' &&
-        geminiTtsRequests.length === 1 &&
-        geminiTtsRequests[0].spokenScript === hindiScript &&
-        !geminiTtsRequests[0].spokenScript.includes(visualDir) &&
-        infiniteTalkPrompts.includes(visualDir),
-      'Mode B preset_ai synthesizes exact Hindi Devanagari script isolated from visualDirection and submits InfiniteTalk Fast'
-    );
+    if (!bPresetQuote?.quoteId) {
+      assert(false, `Mode B preset_ai generate skipped early because quoteId was missing (${formatRespDiag(bPresetQuoteRes, bPresetQuoteBody)})`);
+    } else {
+      const bPresetGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: webAppCheckHeaders,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId,
+          jobSessionId: 'job_android_b_preset',
+          quoteId: bPresetQuote.quoteId,
+          voiceMode: 'preset_ai',
+          voiceLanguage: 'hi-IN',
+          presetVoiceId: 'Kore',
+          spokenScript: hindiScript,
+          voiceSpeed: 1.0,
+          visualDirection: visualDir,
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: bPresetQuote.creditsRequired,
+          idempotencyKey: 'idem_android_b_preset_1'
+        })
+      });
+      const bPresetGenBody = await bPresetGenRes.json();
+      const bPresetGenId = bPresetGenBody?.generation?.id;
+      assert(
+        bPresetGenRes.status === 200 &&
+          Boolean(bPresetGenId) &&
+          bPresetGenBody?.generation?.workflow === 'AVATAR_SPEAK_SCRIPT' &&
+          geminiTtsRequests.length === 1 &&
+          geminiTtsRequests[0].spokenScript === hindiScript &&
+          !geminiTtsRequests[0].spokenScript.includes(visualDir) &&
+          infiniteTalkPrompts.includes(visualDir),
+        `Mode B preset_ai synthesizes exact Hindi Devanagari script isolated from visualDirection and submits InfiniteTalk Fast (${formatRespDiag(bPresetGenRes, bPresetGenBody)})`
+      );
 
-    await new Promise((r) => setTimeout(r, 1700));
-    const bPresetJobBody = await (
-      await fetch(`${baseUrl}/api/ai-avatar/jobs/${bPresetGenId}`, { headers: { Authorization: bearer } })
-    ).json();
-    const bPresetCreations = await (await fetch(`${baseUrl}/api/generations`, { headers: { Authorization: bearer } })).json();
-    const bPresetCreationMatch = (bPresetCreations?.generations || []).find((g: any) => g.id === bPresetGenId);
-    const bPresetSigned = await (
-      await fetch(`${baseUrl}${bPresetJobBody.resultMediaUrl}/signed-url`, { headers: { Authorization: bearer } })
-    ).json();
-    assert(
-      bPresetJobBody?.status === 'completed' &&
-        String(bPresetJobBody?.resultMediaUrl || '').startsWith('/api/media/') &&
-        Boolean(bPresetCreationMatch) &&
-        bPresetCreationMatch.workflow === 'AVATAR_SPEAK_SCRIPT' &&
-        bPresetSigned?.success === true &&
-        Boolean(bPresetSigned?.url),
-      'Mode B preset_ai completes with private R2 /api/media/ output, signed playback URL, and My Creations persistence'
-    );
+      if (!bPresetGenId || bPresetGenRes.status !== 200) {
+        assert(false, `Mode B preset_ai polling & signed-url skipped early: generation failed (${formatRespDiag(bPresetGenRes, bPresetGenBody)})`);
+      } else {
+        await new Promise((r) => setTimeout(r, 1700));
+        const bPresetJobRes = await fetch(`${baseUrl}/api/ai-avatar/jobs/${bPresetGenId}`, { headers: { Authorization: bearer } });
+        const bPresetJobBody = await bPresetJobRes.json();
+        const bPresetCreations = await (await fetch(`${baseUrl}/api/generations`, { headers: { Authorization: bearer } })).json();
+        const bPresetCreationMatch = (bPresetCreations?.generations || []).find((g: any) => g.id === bPresetGenId);
+        const bPresetMediaUrl = String(bPresetJobBody?.resultMediaUrl || '');
+        if (!bPresetMediaUrl.startsWith('/api/media/')) {
+          assert(false, `Mode B preset_ai signed-url skipped early: missing valid /api/media/ resultMediaUrl (${formatRespDiag(bPresetJobRes, bPresetJobBody)})`);
+        } else {
+          const bPresetSignedRes = await fetch(`${baseUrl}${bPresetMediaUrl}/signed-url`, { headers: { Authorization: bearer } });
+          const bPresetSigned = await bPresetSignedRes.json();
+          assert(
+            bPresetJobRes.status === 200 &&
+              bPresetJobBody?.status === 'completed' &&
+              Boolean(bPresetCreationMatch) &&
+              bPresetCreationMatch.workflow === 'AVATAR_SPEAK_SCRIPT' &&
+              bPresetSignedRes.status === 200 &&
+              bPresetSigned?.success === true &&
+              Boolean(bPresetSigned?.url),
+            'Mode B preset_ai completes with private R2 /api/media/ output, signed playback URL, and My Creations persistence'
+          );
+        }
+      }
+    }
 
     // 4.3 Attach voice sample with consent -> My Voice (OmniVoice Stage 1 -> InfiniteTalk Fast Stage 2 -> completed)
     const addVoiceRes = await fetch(`${baseUrl}/api/ai-avatar/profiles/${profileId}`, {
@@ -717,42 +813,58 @@ async function runAndroidAvatarVerification() {
       `Mode B my_voice live quote succeeded (${bOmniQuote?.creditsRequired} credits reserve)`
     );
 
-    const bOmniGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: bearer },
-      body: JSON.stringify({
-        mode: 'speak_script',
-        profileId,
-        jobSessionId: 'job_android_b_omni',
-        quoteId: bOmniQuote.quoteId,
-        voiceMode: 'my_voice',
-        voiceLanguage: 'hi-IN',
-        spokenScript: 'यह मेरी अपनी आवाज़ का Android टेस्ट है।',
-        voiceSpeed: 1.15,
-        audioRightsAcknowledged: true,
-        confirmedCreditCost: bOmniQuote.creditsRequired,
-        idempotencyKey: 'idem_android_b_omni_1'
-      })
-    });
-    const bOmniGenId = (await bOmniGenRes.json())?.generation?.id;
-    await new Promise((r) => setTimeout(r, 1700));
-    const bOmniJob1 = await (await fetch(`${baseUrl}/api/ai-avatar/jobs/${bOmniGenId}`, { headers: { Authorization: bearer } })).json();
-    await new Promise((r) => setTimeout(r, 1700));
-    const bOmniJob2 = await (await fetch(`${baseUrl}/api/ai-avatar/jobs/${bOmniGenId}`, { headers: { Authorization: bearer } })).json();
-    const bOmniSigned = await (
-      await fetch(`${baseUrl}${bOmniJob2.resultMediaUrl}/signed-url`, { headers: { Authorization: bearer } })
-    ).json();
-    assert(
-      bOmniGenRes.status === 200 &&
-        Boolean(bOmniGenId) &&
-        bOmniJob1?.generation?.speechStatus === 'completed' &&
-        bOmniJob2?.status === 'completed' &&
-        String(bOmniJob2?.resultMediaUrl || '').startsWith('/api/media/') &&
-        bOmniSigned?.success === true &&
-        Boolean(bOmniSigned?.url),
-      'Mode B my_voice transitions Stage 1 OmniVoice -> Stage 2 InfiniteTalk Fast -> completed private R2 MP4 & signed URL'
-    );
+    if (!bOmniQuote?.quoteId) {
+      assert(false, `Mode B my_voice generate skipped early because quoteId was missing (${formatRespDiag(bOmniQuoteRes, { quote: bOmniQuote })})`);
+    } else {
+      const bOmniGenRes = await fetch(`${baseUrl}/api/ai-avatar/generate`, {
+        method: 'POST',
+        headers: webAppCheckHeaders,
+        body: JSON.stringify({
+          mode: 'speak_script',
+          profileId,
+          jobSessionId: 'job_android_b_omni',
+          quoteId: bOmniQuote.quoteId,
+          voiceMode: 'my_voice',
+          voiceLanguage: 'hi-IN',
+          spokenScript: 'यह मेरी अपनी आवाज़ का Android टेस्ट है।',
+          voiceSpeed: 1.15,
+          audioRightsAcknowledged: true,
+          confirmedCreditCost: bOmniQuote.creditsRequired,
+          idempotencyKey: 'idem_android_b_omni_1'
+        })
+      });
+      const bOmniGenBody = await bOmniGenRes.json();
+      const bOmniGenId = bOmniGenBody?.generation?.id;
+      if (!bOmniGenId || bOmniGenRes.status !== 200) {
+        assert(false, `Mode B my_voice polling & signed-url skipped early: generation failed (${formatRespDiag(bOmniGenRes, bOmniGenBody)})`);
+      } else {
+        await new Promise((r) => setTimeout(r, 1700));
+        const bOmniJob1 = await (await fetch(`${baseUrl}/api/ai-avatar/jobs/${bOmniGenId}`, { headers: { Authorization: bearer } })).json();
+        await new Promise((r) => setTimeout(r, 1700));
+        const bOmniJob2Res = await fetch(`${baseUrl}/api/ai-avatar/jobs/${bOmniGenId}`, { headers: { Authorization: bearer } });
+        const bOmniJob2 = await bOmniJob2Res.json();
+        const bOmniMediaUrl = String(bOmniJob2?.resultMediaUrl || '');
+        if (!bOmniMediaUrl.startsWith('/api/media/')) {
+          assert(false, `Mode B my_voice signed-url skipped early: missing valid /api/media/ resultMediaUrl (${formatRespDiag(bOmniJob2Res, bOmniJob2)})`);
+        } else {
+          const bOmniSignedRes = await fetch(`${baseUrl}${bOmniMediaUrl}/signed-url`, { headers: { Authorization: bearer } });
+          const bOmniSigned = await bOmniSignedRes.json();
+          assert(
+            bOmniGenRes.status === 200 &&
+              Boolean(bOmniGenId) &&
+              bOmniJob1?.generation?.speechStatus === 'completed' &&
+              bOmniJob2Res.status === 200 &&
+              bOmniJob2?.status === 'completed' &&
+              bOmniSignedRes.status === 200 &&
+              bOmniSigned?.success === true &&
+              Boolean(bOmniSigned?.url),
+            'Mode B my_voice transitions Stage 1 OmniVoice -> Stage 2 InfiniteTalk Fast -> completed private R2 MP4 & signed URL'
+          );
+        }
+      }
+    }
   } finally {
+    __setAppCheckTokenVerifierForTest(null);
     (mediaStorage as any).saveMedia = origSaveMedia;
     for (const fid of createdMediaIds) {
       await mediaStorage.deleteMedia(fid).catch(() => {});
