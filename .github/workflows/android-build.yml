@@ -59,6 +59,9 @@ jobs:
       - name: Backend & System Tests (npm test)
         run: npm test
 
+      - name: Compression Streaming Regression (large static assets)
+        run: npm run test:compression
+
       - name: Strict PLAY/WEB Wallet Channel Isolation & Attestation Verification
         run: npm run test:wallet-channel
 

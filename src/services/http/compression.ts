@@ -97,7 +97,16 @@ export function compressionMiddleware(): express.RequestHandler {
       const etag = res.getHeader('ETag');
       if (typeof etag === 'string' && !etag.startsWith('W/')) res.setHeader('ETag', `W/${etag}`);
       stream.on('data', (chunk: Buffer) => {
-        origWrite(chunk);
+        // Slow client: hold the compressor until the socket drains.
+        if (!origWrite(chunk)) {
+          stream?.pause();
+          res.once('drain', () => stream?.resume());
+        }
+      });
+      // res.write() below returns the compressor's backpressure flag, so piping sources (express.static)
+      // wait for 'drain' on res. Forward it, otherwise large assets stall forever mid-response.
+      stream.on('drain', () => {
+        res.emit('drain');
       });
       stream.on('end', () => {
         origEnd();
