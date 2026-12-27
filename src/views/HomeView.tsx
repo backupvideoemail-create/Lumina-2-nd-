@@ -747,6 +747,23 @@ export const HomeView: React.FC = () => {
     return a.localeCompare(b);
   });
 
+  // CLS hint: remember whether the category pill row was ever shown so a catalogue that genuinely has <= 1 category
+  // does not keep a blank placeholder for returning visitors. Pure UI hint; failures are ignored.
+  const PILL_HINT_KEY = 'lumina_home_pill_row_v1';
+  const [pillRowKnownEmpty] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PILL_HINT_KEY) === '0';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    if (templates.length === 0) return;
+    try {
+      localStorage.setItem(PILL_HINT_KEY, sortedCategories.length > 1 ? '1' : '0');
+    } catch {}
+  }, [templates.length, sortedCategories.length]);
+
   const searchResults = searchQuery.trim()
     ? activeTemplates.filter(
         (t) =>
@@ -1246,7 +1263,7 @@ export const HomeView: React.FC = () => {
       )}
 
       {/* CLS: while the catalogue has not arrived yet, reserve the pill row's height so the cards below do not jump down when categories appear */}
-      {sortedCategories.length <= 1 && templates.length === 0 && (
+      {sortedCategories.length <= 1 && templates.length === 0 && !pillRowKnownEmpty && (
         <section
           aria-hidden="true"
           className="h-[34px] px-3 lg:px-0 pt-1 pb-0.5 w-full lg:col-span-12 lg:order-6"

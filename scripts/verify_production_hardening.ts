@@ -92,10 +92,25 @@ async function main() {
     assert(resolveBodyLimitBytes('/api/payments/verify') === DEFAULT_JSON_LIMIT_BYTES, '2.1 payment route uses the small limit');
     assert(resolveBodyLimitBytes('/api/faceswap/generate') === LARGE_BODY_LIMIT_BYTES, '2.2 faceswap generate keeps the 150MB media ceiling');
     assert(resolveBodyLimitBytes('/api/ai-avatar/profiles') === LARGE_BODY_LIMIT_BYTES, '2.3 avatar upload keeps the 150MB media ceiling');
+    assert(resolveBodyLimitBytes('/api/admin/templates') < LARGE_BODY_LIMIT_BYTES && resolveBodyLimitBytes('/api/admin/logs') < LARGE_BODY_LIMIT_BYTES, '2.3b ordinary admin routes are NOT 150MB');
+    assert(resolveBodyLimitBytes('/api/admin/upload-media') === LARGE_BODY_LIMIT_BYTES, '2.3c only the exact admin upload route keeps 150MB');
     assert(resolveBodyLimitBytes('/api/payments/cashfree/webhook') === DEFAULT_JSON_LIMIT_BYTES, '2.4 webhook uses the small limit');
 
     const app = express();
-    app.use(...createBodyParsers());
+    let authCalls = 0;
+    app.use(
+      ...createBodyParsers({
+        authenticate: async (req) => {
+          authCalls++;
+          const tok = String(req.headers.authorization || '').replace('Bearer ', '');
+          if (tok === 'good-user') return { user: { id: 'u1', role: 'user' } };
+          if (tok === 'good-admin') return { user: { id: 'a1', role: 'admin' } };
+          if (tok === 'flaky') return { user: null, transientError: true };
+          return { user: null };
+        },
+        isAdmin: (u) => u?.role === 'admin'
+      })
+    );
     app.post('/api/payments/cashfree/webhook', (req: any, res) => {
       res.json({ raw: req.rawBody ? req.rawBody.toString('utf8') : null, len: req.rawBody?.length || 0 });
     });
@@ -114,12 +129,36 @@ async function main() {
       const r3 = await request(port, 'POST', '/api/faceswap/generate', { headers: { ...hdr, 'Content-Length': String(Buffer.byteLength(big)) }, body: big });
       assert(r3.status === 401, `2.7 large route without Authorization is rejected before the body is read (got ${r3.status})`);
       const r4 = await request(port, 'POST', '/api/faceswap/generate', {
-        headers: { ...hdr, Authorization: 'Bearer abcdefghijklmnop', 'Content-Length': String(Buffer.byteLength(big)) },
+        headers: { ...hdr, Authorization: 'Bearer good-user', 'Content-Length': String(Buffer.byteLength(big)) },
         body: big
       });
       assert(r4.status === 200 && JSON.parse(r4.body.toString()).size > 3 * 1024 * 1024, '2.8 authenticated media route still accepts multi-MB payloads');
       const r5 = await request(port, 'POST', '/api/admin/templates', { headers: { ...hdr, 'Content-Length': String(Buffer.byteLength(big)) }, body: big });
-      assert(r5.status === 401, '2.9 admin media route requires Authorization before parsing');
+      assert(r5.status === 401, '2.9 admin route requires Authorization before parsing');
+      const r4b = await request(port, 'POST', '/api/faceswap/generate', {
+        headers: { ...hdr, Authorization: 'Bearer forged-token-12345', 'Content-Length': String(Buffer.byteLength(big)) },
+        body: big
+      });
+      assert(r4b.status === 401 && JSON.parse(r4b.body.toString()).code === 'AUTH_INVALID_BEFORE_UPLOAD', `2.8b forged Bearer on a large route is rejected by real verification, not just header presence (got ${r4b.status})`);
+      const r5b = await request(port, 'POST', '/api/admin/templates', {
+        headers: { ...hdr, Authorization: 'Bearer good-user', 'Content-Length': String(Buffer.byteLength(big)) },
+        body: big
+      });
+      assert(r5b.status === 403, `2.9b valid non-admin user on admin route -> 403 before parsing (got ${r5b.status})`);
+      const r5c = await request(port, 'POST', '/api/admin/templates', {
+        headers: { ...hdr, Authorization: 'Bearer good-admin', 'Content-Length': String(Buffer.byteLength(big)) },
+        body: big
+      });
+      assert(r5c.status === 200, `2.9c verified admin passes the gate on a 3MB admin JSON (got ${r5c.status})`);
+      const r5d = await request(port, 'POST', '/api/faceswap/generate', {
+        headers: { ...hdr, Authorization: 'Bearer flaky', 'Content-Length': String(Buffer.byteLength(big)) },
+        body: big
+      });
+      assert(r5d.status === 503, `2.9d transient auth backend failure fails closed with 503 (got ${r5d.status})`);
+      const callsBefore = authCalls;
+      await request(port, 'POST', '/api/payments/verify', { headers: { ...hdr, 'Content-Length': '2' }, body: '{}' });
+      assert(authCalls === callsBefore, '2.9e default-tier routes never trigger the upload-auth lookup');
+      assert(createBodyParsers().length === 2, '2.9f parser factory still returns dispatcher + error handler');
       const payload = JSON.stringify({ event: 'PAYMENT_SUCCESS', data: { order: { order_id: 'ord_1' } } });
       const secret = 'whsec_test';
       const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
@@ -374,7 +413,7 @@ async function main() {
   {
     const server = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
     assert(!/limit:\s*'150mb'/.test(server), "8.1 no global 150mb body limit remains in server.ts");
-    assert(/createBodyParsers\(\)/.test(server) && /compressionMiddleware\(\)/.test(server) && /requestMetricsMiddleware\(\)/.test(server), '8.2 hardening middleware wired in server.ts');
+    assert(/createBodyParsers\(/.test(server) && /isServerVerifiedAdmin\(user\)/.test(server) && /compressionMiddleware\(\)/.test(server) && /requestMetricsMiddleware\(\)/.test(server), '8.2 hardening middleware wired in server.ts');
     assert(!/const rateLimitMap/.test(server), '8.3 unbounded rateLimitMap removed');
     // Admin RBAC coverage: every /api/admin route registration includes requireAdmin/withAdminAuth
     const re = /app\.(get|post|put|patch|delete)\(\s*(\[[^\]]*\]|'[^']*'|`[^`]*`)\s*,([\s\S]{0,160}?)(?:async|\(req|\(_req|handle|function)/g;

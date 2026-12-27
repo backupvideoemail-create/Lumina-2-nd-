@@ -85,3 +85,11 @@ Measured with headless Chrome against a static build, mocked `/api/templates` (3
 Home: no duplicate downloads, no broken images, no horizontal overflow. 38 of 43 images were already lazy. LCP is the hero banner `<img>` (already `fetchpriority=high`). Remaining ~0.06 comes from the hero card's entrance transition, left alone on purpose.
 
 Not measured in a browser: Avatar, Studio, Create Avatar, Plans and Creations screens (sign-in gated) and Android WebView. Those changes are verified by tsc, build and the test suites only.
+
+
+## Review corrections (2026-12-27)
+
+* **Main sync:** merged `origin/main` (wallet channel isolation + App Check) without conflicts.
+* **Upload authentication (P0):** `createBodyParsers` now authenticates BEFORE reading any non-default body. It calls the same authoritative session lookup as `requireAuth` (server-issued session token created only after cryptographic Firebase ID-token verification) and, on `/api/admin/*`, the server-verified admin allowlist. Forged/unknown token -> 401, non-admin on admin route -> 403, auth backend error -> 503 (fail closed), declared Content-Length above tier -> 413, all before parsing. Tiers: 2 MB default; 25 MB authenticated medium (admin JSON, avatar sub-routes); 150 MB only for exact media routes (`/api/media/upload`, `/api/admin/upload-media`, faceswap/generations create, avatar generate/quote/custom-look/profiles/voice-samples). Webhooks keep `req.rawBody`. Tests: `test:hardening` (71) and `test:hardening-server` (22, real server + real session tokens; partial-body probe proves rejection happens before the body is read).
+* **Home CLS:** placeholder for the category pill row is reserved until the catalogue arrives; remembered via a localStorage hint so catalogues with <= 1 category do not keep a gap.
+* **Video derivatives:** see `VIDEO_DERIVATIVES_2026-12-27.md`.

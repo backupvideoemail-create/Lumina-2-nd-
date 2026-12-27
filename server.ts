@@ -1062,7 +1062,12 @@ if (process.env.NODE_ENV === 'production' && (process.env.HTTP_COMPRESSION || ''
 // JSON Body Parser with Raw Body Preservation for Webhook HMAC Signature Check
 // Route-aware limits: 2 MB for ordinary API payloads; the previous 150 MB ceiling only for media-carrying routes
 // (which also require an Authorization header before the body is read). Webhooks keep `req.rawBody` for HMAC.
-app.use(...createBodyParsers());
+app.use(
+  ...createBodyParsers({
+    authenticate: (req) => getAuthenticatedUserWithStatusAsync(req),
+    isAdmin: (user) => isServerVerifiedAdmin(user)
+  })
+);
 
 /* =========================================================================
    1. AUTHENTICATION & USER ISOLATION MIDDLEWARE

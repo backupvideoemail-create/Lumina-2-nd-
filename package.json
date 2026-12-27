@@ -28,6 +28,8 @@
     "test:hardening-server": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_hardening_server_integration.ts",
     "test:perf-notify": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_perf_background_notifications.ts",
     "test:avatar-voice-samples": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_avatar_voice_samples.ts",
+    "test:video-derivatives": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_video_derivatives.ts",
+    "video:manifest": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/video_derivative_manifest.ts",
     "test:wallet-channel": "NODE_ENV=test IS_ISOLATED_TEST=true tsx scripts/verify_wallet_channel_isolation.ts"
   },
   "dependencies": {
