@@ -119,6 +119,14 @@ class ProductTests(unittest.TestCase):
         self.assertTrue(any("found [59.0]" in x for x in p.compare_products(self.approved, [], wrong)))
 
 
+    def test_reports_plan_and_offer_ids(self):
+        subs = [{"productId": "s", "basePlans": [{"basePlanId": "b", "state": "DRAFT"}]}]
+        lines = p.describe_subscriptions(subs, lambda product, plan: [{"offerId": "o", "phases": [
+            {"duration": "P1D", "recurrenceCount": 1}]}])
+        self.assertIn("basePlanId=b", lines[0])
+        self.assertIn("offerId=o", lines[1])
+
+
 class WorkflowTests(unittest.TestCase):
     def test_play_workflows_are_locked_down(self):
         for name in ("play-check.yml", "play-internal-upload.yml", "play-manage.yml"):

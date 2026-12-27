@@ -32,14 +32,12 @@ Listing text lives in `play/listing/default/`. Approved SKUs for read-back live 
 - Developer-account Website field (account owner only, in Play Console), Privacy Policy URL, content rating,
   target audience, ads, app access, payments, bank and tax.
 
-## RTDN preparation (NOT TESTED; run after the server settings are confirmed)
-The server endpoint is `POST /api/billing/googleplay/rtdn` and needs `PUBSUB_AUDIENCE` and `PUBSUB_SERVICE_ACCOUNT_EMAIL`.
-1. Create a Pub/Sub topic `play-rtdn`; grant `roles/pubsub.publisher` on it to
-   `google-play-developer-notifications@system.gserviceaccount.com`.
-2. Create an authenticated push subscription to the confirmed production endpoint, using a dedicated push service account
-   (not the publisher account) and the same audience as `PUBSUB_AUDIENCE`.
-3. Play Console -> Monetize -> Monetization setup: enter the topic, then "Send test notification".
-4. Check the server log for HTTP 200. Keep `ALLOW_PLAY_CHANNEL_SPEND=false`.
+## RTDN (NOT TESTED)
+1. Confirm the production host that serves `POST /api/billing/googleplay/rtdn`.
+2. Owner runs `scripts/play/setup_rtdn.sh <endpoint>` in Cloud Shell and follows the two steps it prints.
+3. Send a test notification from Play Console and check the server log for HTTP 200. Keep `ALLOW_PLAY_CHANNEL_SPEND=false`.
+
+Policy form drafts: `docs/operations/PLAY_POLICY_DRAFTS.md`.
 
 ## Handoff between builders
 Read the Notion launch folder and this file, verify main SHA, branch and open PR, then continue. Never edit the same

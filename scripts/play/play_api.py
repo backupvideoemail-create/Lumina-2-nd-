@@ -214,10 +214,24 @@ def compare_products(approved, subscriptions, one_time):
     return problems
 
 
-def _pages(method, key):
+def describe_subscriptions(subscriptions, offers_of):
+    """Base plan and offer IDs exactly as Play reports them, for reconciliation."""
+    lines = []
+    for sub_ in subscriptions:
+        for plan in sub_.get("basePlans", []):
+            period = plan.get("autoRenewingBasePlanType", {}).get("billingPeriodDuration")
+            lines.append(f"{sub_['productId']} basePlanId={plan.get('basePlanId')} "
+                         f"state={plan.get('state')} period={period}")
+            for offer in offers_of(sub_["productId"], plan.get("basePlanId")):
+                phases = [(p.get("duration"), p.get("recurrenceCount")) for p in offer.get("phases", [])]
+                lines.append(f"  offerId={offer.get('offerId')} state={offer.get('state')} phases={phases}")
+    return lines
+
+
+def _pages(method, key, **extra):
     items, token = [], None
     while True:
-        args = {"packageName": PACKAGE, **({"pageToken": token} if token else {})}
+        args = {"packageName": PACKAGE, **extra, **({"pageToken": token} if token else {})}
         page = method(**args).execute()
         items += page.get(key, [])
         token = page.get("nextPageToken")
@@ -255,6 +269,16 @@ def check(service):
         return "all 7 match" if not problems else "NOT MATCHING " + "; ".join(problems)
 
     area("products (read-back)", products)
+
+    def plan_ids():
+        subs_api = service.monetization().subscriptions()
+        found = describe_subscriptions(
+            _pages(subs_api.list, "subscriptions"),
+            lambda product, plan: _pages(subs_api.basePlans().offers().list, "subscriptionOffers",
+                                         productId=product, basePlanId=plan))
+        return "\n" + "\n".join(found) if found else "no base plans exist yet"
+
+    area("base plan and offer IDs", plan_ids)
     return ok
 
 
