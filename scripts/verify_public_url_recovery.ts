@@ -170,6 +170,40 @@ async function main() {
     record('CHECK-3', 'Homepage HTML & JS Bundle', 'FAIL', err?.message || String(err));
   }
 
+  // 3c. Every homepage JS/CSS asset must DOWNLOAD COMPLETELY with compression negotiated.
+  // HEAD can be 200 while the GET body stalls mid-stream, so read the whole body under a timeout.
+  try {
+    const { res: home } = await fetchWithTimeout(`${PUBLIC_URL}/`, {}, 30000);
+    const assets = [...new Set((await home.text()).match(/\/assets\/[^"'\s]+\.(?:js|css)/g) || [])];
+    for (const asset of assets) {
+      for (const enc of ['br', 'gzip']) {
+        const name = `Asset full GET (${enc}) ${asset}`;
+        try {
+          const start = Date.now();
+          const res = await fetch(`${PUBLIC_URL}${asset}`, {
+            headers: { 'Accept-Encoding': enc },
+            signal: AbortSignal.timeout(30000)
+          });
+          const ttfbMs = Date.now() - start;
+          const bytes = (await res.arrayBuffer()).byteLength;
+          const type = res.headers.get('content-type') || '';
+          const typeOk = asset.endsWith('.js') ? /javascript/.test(type) : /css/.test(type);
+          record(
+            'CHECK-3c',
+            name,
+            res.ok && typeOk && bytes > 0 ? 'PASS' : 'FAIL',
+            `HTTP ${res.status}, ${type}, encoding=${res.headers.get('content-encoding') || 'none'}, cache=${res.headers.get('cache-control')}, decodedBytes=${bytes}, ttfb=${ttfbMs}ms, total=${Date.now() - start}ms`
+          );
+        } catch (err: any) {
+          record('CHECK-3c', name, 'FAIL', `body did not complete: ${err?.message || String(err)}`);
+        }
+      }
+    }
+    if (assets.length === 0) record('CHECK-3c', 'Asset full GET', 'FAIL', 'no /assets/*.js|css in homepage HTML');
+  } catch (err: any) {
+    record('CHECK-3c', 'Asset full GET', 'FAIL', err?.message || String(err));
+  }
+
   // 4. /api/version Authoritative Database & Service Identity
   let firstBannerMediaPath = '';
   try {
