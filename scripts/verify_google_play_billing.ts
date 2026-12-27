@@ -747,6 +747,84 @@ async function runGooglePlayBillingTests() {
       'Voided purchase RTDN marks payment voided/refunded and blocks future /verify attempts (400 verified=false)'
     );
 
+    // RTDN renewal missing authoritative orderId MUST NOT synthesize an order or grant credits
+    mockBehavior.subV2Handler = () => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        startTime: introStartIso,
+        expiryTime: futureExpiryIso,
+        lineItems: [{ productId: 'sub_double_bonanza_weekly', offerDetails: { basePlanId: 'weekly-base-499' } }]
+      }
+    });
+    const balBeforeNoOrderRenew = (await baseDb.getWalletAuthoritative(userCId)).balance;
+    const rtdnRenewNoOrder = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 350),
+        subscriptionNotification: { notificationType: 2, purchaseToken: 'tok_double_rtdn', subscriptionId: 'sub_double_bonanza_weekly' }
+      },
+      'rtdn_msg_renew_no_order'
+    );
+    const balAfterNoOrderRenew = (await baseDb.getWalletAuthoritative(userCId)).balance;
+    assert(
+      rtdnRenewNoOrder.status === 202 &&
+        rtdnRenewNoOrder.body.reason === 'missing_authoritative_order_id' &&
+        balAfterNoOrderRenew === balBeforeNoOrderRenew,
+      'RTDN renewal without authoritative orderId returns 202 reconciliation_required and grants zero credits'
+    );
+
+    // Unverified RTDN revoke conflicting with ACTIVE Play API MUST NOT blindly revoke
+    const rtdnRevokeConflict = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 380),
+        subscriptionNotification: { notificationType: 12, purchaseToken: 'tok_double_rtdn', subscriptionId: 'sub_double_bonanza_weekly' }
+      },
+      'rtdn_msg_revoke_conflict'
+    );
+    const subAfterConflict = await baseDb.getSubscriptionAuthoritative(userCId);
+    assert(
+      rtdnRevokeConflict.status === 202 &&
+        rtdnRevokeConflict.body.reason === 'play_api_still_active' &&
+        subAfterConflict?.status !== ('revoked' as any),
+      'RTDN revoke conflicting with ACTIVE Play Developer API state returns 202 without blindly revoking'
+    );
+
+    // Unverified RTDN recovered (type 1) when Play API says PENDING/ON_HOLD MUST fail closed (no active entitlement)
+    mockBehavior.subV2Handler = () => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ON_HOLD',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        lineItems: [{ productId: 'sub_double_bonanza_weekly' }]
+      }
+    });
+    const rtdnRecoveredUnverified = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 410),
+        subscriptionNotification: { notificationType: 1, purchaseToken: 'tok_double_rtdn', subscriptionId: 'sub_double_bonanza_weekly' }
+      },
+      'rtdn_msg_recovered_unverified'
+    );
+    assert(
+      rtdnRecoveredUnverified.status === 202 &&
+        rtdnRecoveredUnverified.body.reason === 'activation_not_verified_by_play_api',
+      'RTDN recovered (type 1) fails closed with 202 when Play API reports non-active state'
+    );
+
+    // Restore mock product handler expectation for Suite 6
+    mockBehavior.subV2Handler = () => ({
+      status: 200,
+      body: {
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        lineItems: [{ productId: 'sub_double_bonanza_weekly', latestSuccessfulOrderId: 'GPA.9999-0001..1' }]
+      }
+    });
+
     console.log('\n--- SUITE 6: Financial Safety Partial-Failure Fault Injection (No Financial Logic Modified) ---');
     mockBehavior.productHandler = () => ({
       status: 200,
