@@ -815,6 +815,189 @@ async function runGooglePlayBillingTests() {
       'RTDN recovered (type 1) fails closed with 202 when Play API reports non-active state'
     );
 
+    // --- ONE_TIME_PRODUCT_PURCHASED (otpType=1) authoritative read-only API re-query tests ---
+    const otpPurchasedTok = 'tok_otp_rtdn_purchased_1';
+    const otpPendingTok = 'tok_otp_rtdn_pending_1';
+    const otpRevokedTok = 'tok_otp_rtdn_revoked_1';
+    const otpUnavailTok = 'tok_otp_rtdn_unavail_1';
+
+    // 1. Purchased (purchaseState=0, not yet captured locally): re-queries Play API GET only (NO consume), grants 0 credits, awaits /verify (202)
+    playCallsLog.length = 0;
+    mockBehavior.productHandler = (_prodId, tok) => {
+      if (tok === otpPurchasedTok) {
+        return { status: 200, body: { orderId: 'GPA.OTP.PUR.1', purchaseState: 0, consumptionState: 0 } };
+      }
+      if (tok === otpPendingTok) {
+        return { status: 200, body: { orderId: 'GPA.OTP.PEN.1', purchaseState: 2, consumptionState: 0 } };
+      }
+      if (tok === otpRevokedTok) {
+        return { status: 200, body: { orderId: 'GPA.OTP.REV.1', purchaseState: 1, consumptionState: 0 } };
+      }
+      return { status: 503, body: { error: { code: 503, message: 'Play API unavailable' } } };
+    };
+    const balBeforeOtpPurchased = (await baseDb.getWalletAuthoritative(sessionA.user.id)).balance;
+    const otpPurchasedRes = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 450),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpPurchasedTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_purchased_1'
+    );
+    const balAfterOtpPurchased = (await baseDb.getWalletAuthoritative(sessionA.user.id)).balance;
+    const consumedInRtdn = playCallsLog.some((c) => c.startsWith(`prod_consume:topup_49:${otpPurchasedTok}`));
+    const queriedInRtdn = playCallsLog.includes(`prod_get:topup_49:${otpPurchasedTok}`);
+    assert(
+      otpPurchasedRes.status === 202 &&
+        otpPurchasedRes.body.reason === 'awaiting_client_verify_reconciliation' &&
+        otpPurchasedRes.body.purchaseState === 0 &&
+        queriedInRtdn &&
+        !consumedInRtdn &&
+        balAfterOtpPurchased === balBeforeOtpPurchased,
+      'ONE_TIME_PRODUCT_PURCHASED re-queries Play API read-only (no premature consume), returns 202, and grants zero credits before client /verify'
+    );
+
+    // 2. Pending (purchaseState=2): fail-closed 202, zero credits, NOT marked processed, client /verify blocked
+    const otpPendingRes = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 460),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpPendingTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_pending_1'
+    );
+    const pendingNotMarked = !(await baseDb.isWebhookProcessed('rtdn_rtdn_msg_otp_pending_1'));
+    const verifyPendingRes = await verifyPurchaseHttp(bearerA, {
+      productId: 'topup_49',
+      purchaseToken: otpPendingTok,
+      packageName: 'com.aiprimestudio.app'
+    });
+    assert(
+      otpPendingRes.status === 202 &&
+        otpPendingRes.body.reason === 'play_api_purchase_pending' &&
+        pendingNotMarked &&
+        verifyPendingRes.status === 400 &&
+        verifyPendingRes.body.verified === false,
+      'ONE_TIME_PRODUCT_PURCHASED pending (state=2) returns 202, does not mark processed, grants 0 credits, and client /verify rejects'
+    );
+
+    // 3. Revoked/Canceled (purchaseState=1): marks existing payment revoked_rtdn, blocks client /verify, duplicate messageId acknowledged exact-once
+    await baseDb.recordPayment({
+      id: 'GPA.OTP.REV.1',
+      orderId: 'GPA.OTP.REV.1',
+      userId: sessionA.user.id,
+      amount: 49,
+      currency: 'INR',
+      type: 'topup',
+      planId: 'topup_49',
+      provider: 'google_play',
+      providerPaymentId: otpRevokedTok,
+      paymentId: otpRevokedTok,
+      status: 'captured',
+      verificationStatus: 'verified',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    } as any);
+    const otpRevokedRes = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 470),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpRevokedTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_revoked_1'
+    );
+    const revokedRecord = await baseDb.getPaymentAuthoritative(otpRevokedTok);
+    const verifyRevokedRes = await verifyPurchaseHttp(bearerA, {
+      productId: 'topup_49',
+      purchaseToken: otpRevokedTok,
+      packageName: 'com.aiprimestudio.app'
+    });
+    const otpRevokedDupRes = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 470),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpRevokedTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_revoked_1'
+    );
+    assert(
+      otpRevokedRes.status === 200 &&
+        otpRevokedRes.body.action === 'revoked_no_credits' &&
+        revokedRecord?.status === 'refunded' &&
+        revokedRecord?.verificationStatus === 'revoked_rtdn' &&
+        verifyRevokedRes.status === 400 &&
+        verifyRevokedRes.body.verified === false &&
+        otpRevokedDupRes.status === 200 &&
+        otpRevokedDupRes.body.status === 'already_processed',
+      'ONE_TIME_PRODUCT_PURCHASED revoked (state=1) marks payment refunded/revoked_rtdn, blocks client /verify, and deduplicates replay'
+    );
+
+    // 4. Duplicate & already-captured purchased event (purchaseState=0, existing captured+verified): 200 alreadyCaptured, exact-once, zero extra credits
+    const otpCapturedTok = 'tok_otp_rtdn_captured_1';
+    mockBehavior.productHandler = (_prodId, tok) =>
+      tok === otpCapturedTok
+        ? { status: 200, body: { orderId: 'GPA.OTP.CAP.1', purchaseState: 0, consumptionState: 1 } }
+        : { status: 503, body: { error: { code: 503, message: 'Play API unavailable' } } };
+    await baseDb.recordPayment({
+      id: 'GPA.OTP.CAP.1',
+      orderId: 'GPA.OTP.CAP.1',
+      userId: sessionA.user.id,
+      amount: 49,
+      currency: 'INR',
+      type: 'topup',
+      planId: 'topup_49',
+      provider: 'google_play',
+      providerPaymentId: otpCapturedTok,
+      paymentId: otpCapturedTok,
+      status: 'captured',
+      verificationStatus: 'verified',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    } as any);
+    const balBeforeOtpDup = (await baseDb.getWalletAuthoritative(sessionA.user.id)).balance;
+    const otpCap1 = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 480),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpCapturedTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_captured_dup_1'
+    );
+    const otpCapDup = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 480),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpCapturedTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_captured_dup_1'
+    );
+    const balAfterOtpDup = (await baseDb.getWalletAuthoritative(sessionA.user.id)).balance;
+    assert(
+      otpCap1.status === 200 &&
+        otpCap1.body.alreadyCaptured === true &&
+        otpCapDup.status === 200 &&
+        otpCapDup.body.status === 'already_processed' &&
+        balAfterOtpDup === balBeforeOtpDup,
+      'ONE_TIME_PRODUCT_PURCHASED already-captured & duplicate messageId return 200 exact-once with zero extra credits'
+    );
+
+    // 5. API unavailable (503): fail-closed 202, zero credits, NOT marked processed
+    const otpUnavailRes = await postRtdn(
+      {
+        packageName: 'com.aiprimestudio.app',
+        eventTimeMillis: String(Date.now() + 490),
+        oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken: otpUnavailTok, sku: 'topup_49' }
+      },
+      'rtdn_msg_otp_unavail_1'
+    );
+    const unavailNotMarked = !(await baseDb.isWebhookProcessed('rtdn_rtdn_msg_otp_unavail_1'));
+    assert(
+      otpUnavailRes.status === 202 &&
+        otpUnavailRes.body.reason === 'play_api_reverification_unavailable' &&
+        unavailNotMarked,
+      'ONE_TIME_PRODUCT_PURCHASED API-unavailable (503) fails closed with 202 and does not mark processed'
+    );
+
     // Restore mock product handler expectation for Suite 6
     mockBehavior.subV2Handler = () => ({
       status: 200,
