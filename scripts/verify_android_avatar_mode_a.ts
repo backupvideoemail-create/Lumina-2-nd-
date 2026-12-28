@@ -32,7 +32,7 @@ const WAV_AUDIO_DATA_URL = makeTinyWavDataUrl();
 
 // Reviewed 2-line Subscriptions v2 offerId propagation (commit d3b3a4a216c0; matches Suite 27.13 in verify_system_fixes.ts).
 const EXPECTED_GOOGLE_PLAY_SERVICE_SHA256 =
-  '3004d28d183562d2b23410cf674e34e5bb7cd74d08f5069005241d7fce193675';
+  '4e9d8b3dd764274763c0d68f30de850884329a4d458097883b1d5862d8db9a50'; // offerPhase renewal fix, Owner-approved 2026-12-28
 const CANONICAL_WEB_APP_ID = '1:855598524398:web:9b76fc4b5bb396c0e990ff';
 const TEST_WEB_APP_CHECK_TOKEN = 'isolated_test_web_appcheck_token';
 
