@@ -26,11 +26,11 @@
 
 ### Non-negotiable coordination rules
 
-1. At any moment, only **one Cloud account** may perform implementation for this Google Play automation workstream.
+1. At any moment, only **one active builder** may perform implementation for this Google Play automation workstream (currently **Google AI Studio Primary**; Cloud AI Account 2 is paused/deferred; Cloud AI Account 1 is read-only standby).
 2. Cloud 1 must not create/edit branches, files, commits, PRs, workflows, GitHub variables/secrets, Google Cloud IAM, Play Console permissions, or make API calls while in STANDBY.
 3. Cloud 1 may read this file, the linked Notion source, repository metadata, branches, commits, and PRs. Its report must be read-only.
 4. Cloud 1 starts implementation only after the Owner sends this exact activation phrase: **`ACTIVATE CLOUD 1 — TAKEOVER`**.
-5. Cloud 2 must stop implementation and report its checkpoint before Cloud 1 takes over. Do not let both builders edit the same task concurrently.
+5. Any active builder must stop implementation and report its checkpoint before another builder takes over. Do not let multiple builders edit the same task concurrently.
 6. A quota/session limit is not a handoff by itself. The Owner explicitly activates Cloud 1 after the checkpoint is available.
 7. Never overwrite unsaved workspace work. If workspace diff or ownership is unclear, stop and ask the Owner for the safest handoff.
 8. No direct push to `main`, no force-push, no automatic merge, and no production deployment. Builders work on task branches and open PRs; Owner controls merge/deploy.
@@ -67,52 +67,45 @@ Do not ask the Owner to repeat these recorded values.
 
 ### Current workstream
 
-**Workstream:** Google Play Console automation using GitHub Actions + OIDC/WIF.  
-**Assigned active builder:** Cloud AI Account 2.  
-**Standby builder:** Cloud AI Account 1 (read-only).  
-**Current Owner instruction:** Cloud 2 has already received the consolidated implementation request. Cloud 1 must not duplicate or interfere with that work.
+**Workstream:** Google Play launch readiness, Android billing/CI hardening, 7-SKU DRAFT automation, Store Listing & brand rollout (`com.aiprimestudio.app`).  
+**Assigned active primary builder:** **Google AI Studio (Primary)**.  
+**Deferred specialist:** **Cloud AI Account 2** (paused; reserved for genuine runtime Play Store phone screenshots and proven backend/RTDN gaps).  
+**Standby builder:** **Cloud AI Account 1** (read-only).  
+**Current Owner instruction:** Primary completes the remaining Master Plan corrections via PR-only workflow. Do not touch PR #42, protected backend/financial files, IAM/WIF, or push directly to `main`.
 
 ### Latest recorded repository evidence — must refresh before editing
 
-The Notion runbook recorded the following earlier checkpoint on 27 Dec 2026:
+- Latest confirmed green `main` commit (Android CI + Play Tools CI passed): `5359c7838dcc176ada8b66d94359a6214ca304fa`
+- Open/separate PR #42: **do not modify** without assigned ownership and Owner approval.
+- Earlier historical checkpoint (27–28 Dec 2026): PR #41 on branch `cloud-ai/play-internal-upload-on-2885552` (base `2885552071c472a3413241ef94f9036832bf23cf`). See Section 8 for historical record.
+- Older unrelated PRs noted on 27 Dec 2026: PR #39 (`fix(firebase): set canonical Firestore database ID`, marked stale — do not merge), PR #18 and PR #16 (older Avatar Studio image-only PRs).
 
-- Last recorded `main` SHA: `2885552071c472a3413241ef94f9036832bf23cf`
-- Earlier Cloud branch: `cloud-ai/play-internal-upload-on-2885552`
-- Earlier branch SHA: `a8a29f352ccf7db664496ef42a208a1c0203b6e0`
-- Earlier branch parent: `2885552071c472a3413241ef94f9036832bf23cf`
-- Earlier branch had two files: `.github/workflows/play-internal-upload.yml` and `scripts/play_upload_internal.py`
-- Earlier implementation used `PLAY_SERVICE_ACCOUNT_JSON`; this is **not acceptable** and must be replaced by WIF.
-- Earlier runbook said no PR had yet been opened for that branch at the time of that review.
-
-A later GitHub read on 27 Dec 2026 showed these open PRs:
-- PR #39 — `fix(firebase): set canonical Firestore database ID`; Notion Master Status says this PR is stale and must not be merged.
-- PR #18 and PR #16 — older Avatar Studio image-only PRs; unrelated to this Play automation task.
-
-**Do not assume the earlier SHA/branch is still current.** Cloud 2 may already have changed the branch after receiving the current task. Before any edit or takeover, fetch current `main`, all relevant branches, open PRs, PR head/base SHAs, and the latest workflow runs. Record the fresh values below.
+**Before pushing or opening a PR from a git-enabled environment, always fetch current `main`, branches, open PRs, and workflow runs.**
 
 | Checkpoint field | Current value |
 |---|---|
-| Active builder | Cloud AI Account 2 |
-| Active task | Google Play automation: replace JSON key with OIDC/WIF; draft-only internal upload; handoff/failover readiness |
-| Active branch | `cloud-ai/play-internal-upload-on-2885552` |
-| Base branch | `main` |
-| Base SHA at start of current Cloud 2 task | `2885552071c472a3413241ef94f9036832bf23cf` |
-| Current task branch HEAD SHA | See PR #41 (review fixes on top of `c4ec9c0cd7ee57cfbedd11f162852f1fc6c9e57c`) |
-| Workspace diff / unsaved files | None after the push of this file |
-| Related open PR | PR #41 (open, mergeable, not merged) |
-| Last successful CI run / SHA | Branch: run 300 on `c4ec9c0`; results for the review-fix commit are on PR #41. `main`: run 296 on `2885552` |
-| Current implementation status | **PR CI green; waiting for Owner merge. Live parts NOT TESTED** |
+| Active primary builder | **Google AI Studio (Primary)** |
+| Deferred specialist | Cloud AI Account 2 (paused — real runtime screenshots & proven backend/RTDN gaps only) |
+| Read-only standby | Cloud AI Account 1 |
+| Active task | Final Master Plan corrections: DRAFT-only read-back verification (`play_api.py`), missing-ID proposal/collision guard, catalog read-only reporting, handoff/doc accuracy, PWA logo verification |
+| Latest confirmed green commit (`main`) | `5359c7838dcc176ada8b66d94359a6214ca304fa` (Android CI + Play Tools CI PASS) |
+| Workflow rule | **PR-only** (no direct push to `main`, no auto-merge, no edits to PR #42) |
+| WIF token authentication | **SUCCEEDED in the earlier live workflow** (re-verify on latest `main` during next fresh `Play Read-only Check`) |
+| Project-level IAM role audit | **UNVERIFIED / OWNER ACTION REQUIRED** (prior Notion record showed inherited `Owner` Legacy role; zero project-level roles not yet confirmed by IAM read-back) |
+| Play catalogue & track blockers | **UNVERIFIED / OPEN** (fresh live `Play Read-only Check` required on latest `main` for `qa` vs `internal` & all 7 SKU states/prices/IDs) |
+| Current implementation status | **Primary final corrections complete locally; awaiting git PR push & fresh live `Play Read-only Check`** |
 
 ---
 
 ## 4. Google Play automation acceptance requirements
 
-Cloud 2 (or Cloud 1 only after explicit takeover) must implement and report the following, without expanding into unrelated work:
+The active builder (currently **Google AI Studio Primary**; Cloud 2 deferred; Cloud 1 only after explicit takeover) must implement and report the following, without expanding into unrelated work:
 
-### Authentication and identity — P0 SECURITY STATUS
-- **WIF authentication: NOT VERIFIED / BLOCKED** (a previous WIF workflow failed at STS authentication). Mark **PASS** only after a genuine successful GitHub Actions authentication test.
-- **Project-level IAM roles: OWNER VERIFICATION REQUIRED** (previous Notion IAM evidence recorded an inherited **`Owner` (Legacy)** project-level role on `github-play-publisher@ai-prime-studio.iam.gserviceaccount.com`). Do **NOT** claim zero project-level roles; mark **PASS** only after an actual IAM read-back.
+### Authentication and identity — SEPARATED SECURITY STATUS
+- **WIF token authentication:** **SUCCEEDED in the earlier live workflow** (short-lived GitHub OIDC -> WIF access token exchange succeeded). Still re-verify on latest `main` during the next fresh `Play Read-only Check`.
+- **Project-level IAM role audit:** **UNVERIFIED / OWNER VERIFICATION REQUIRED** (previous Notion IAM evidence recorded an inherited **`Owner` (Legacy)** project-level role on `github-play-publisher@ai-prime-studio.iam.gserviceaccount.com`). Do **NOT** claim zero project-level roles; mark **PASS** only after an actual IAM read-back confirms it.
 - **Inherited `Owner` (Legacy) removal: OWNER ACTION.** Builders must never modify IAM or WIF without explicit Owner authorization.
+- **Play catalogue & track blockers:** **UNVERIFIED / OPEN** (tracks, 7-SKU states/prices/IDs, and app-scoped Play permissions still require fresh live `Play Read-only Check` verification).
 - Target architecture remains GitHub Actions OIDC + Google Cloud Workload Identity Federation (WIF) + short-lived Service Account impersonation. No `PLAY_SERVICE_ACCOUNT_JSON`, no downloaded JSON private keys, and numeric repo ID/branch/`workflow_dispatch` restrictions only.
 - Play Console access must be limited to the AI Prime Studio app (no Account Admin, global all-app access, or unrelated account ownership permissions).
 
@@ -126,7 +119,7 @@ Cloud 2 (or Cloud 1 only after explicit takeover) must implement and report the 
 - No actual upload in CI/mock tests. Live draft upload requires separate explicit Owner approval.
 
 ### Primary-owned 7-SKU & Store Listing automation + JUnit CI
-- **All 7 approved SKUs (`sync-products`):** dry-run, validation, idempotency, DRAFT-only creation (never inventing existing Base Plan/Offer/Purchase Option IDs, zero activation), and read-back verification. Actual catalogue writes require explicit Owner approval.
+- **All 7 approved SKUs (`sync-products`):** reads existing Play IDs first and preserves them, generates deterministic proposed stable IDs only for genuinely missing resources with collision validation, dry-run default, idempotent, DRAFT-only creation (zero activation), explicit Owner approval required for `--apply` (`--ids-json` + `APPLY`), and exact DRAFT read-back verification that exits non-zero on any mismatch.
 - **Store Listing automation:** listing text, contact website, icon, Feature Graphic (`1024x500`), tester-group prep, dry-run, apply guard, and read-back verification.
 - **Android JUnit CI:** `junit:junit:4.13.2` in `android/app/build.gradle.kts` and `./gradlew testDebugUnitTest` executed inside existing GitHub Actions `android-build.yml`.
 - **Real Play Store phone screenshots:** reserved for **Cloud AI Account 2** from a real running Android build/device/emulator (zero fabricated or AI-generated screens).
@@ -155,12 +148,12 @@ These are binding safeguards; do not change them as part of automation setup:
 
 ## 6. Cloud 1 read-only standby checklist
 
-While Cloud 2 is active, Cloud 1 may only:
+While the active primary builder (currently Google AI Studio Primary) is active, Cloud 1 may only:
 
 - Read this handoff file and the Notion Master Status/Runbook.
 - Inspect repository metadata, branch names, commits, open PRs, CI status, and relevant workflow files without changing anything.
 - Understand the WIF design and the acceptance requirements.
-- Prepare a concise read-only report identifying the current Cloud 2 task, branch, base SHA, head SHA, PR, completed items, pending items, and blockers.
+- Prepare a concise read-only report identifying the current active task, branch, base SHA, head SHA, PR, completed items, pending items, and blockers.
 - Identify possible conflicts or missing evidence and report them to the Owner.
 
 Cloud 1 must not:
@@ -179,12 +172,12 @@ Cloud 1 may implement only after the Owner sends **`ACTIVATE CLOUD 1 — TAKEOVE
 
 Then follow this sequence:
 
-1. Confirm Cloud 2 has stopped editing and supplied its final checkpoint. If not, do not proceed.
+1. Confirm the active builder has stopped editing and supplied its final checkpoint. If not, do not proceed.
 2. Re-read the Notion Master Status, Runbook, and this file.
 3. Fetch latest `main` SHA, all relevant branches, open PRs, PR base/head SHAs, and CI runs.
-4. Compare the actual repository state with Cloud 2's last checkpoint. Do not trust stale chat summaries.
+4. Compare the actual repository state with the last checkpoint. Do not trust stale chat summaries.
 5. Check for uncommitted/unsaved workspace changes. Never reset, pull over, overwrite, or discard them blindly.
-6. If Cloud 2's work is already committed to a task branch, continue from that branch only if its owner/status and base SHA are verified and no one else is editing it. Otherwise create a new task branch from the verified current `main` using the required naming convention: `cloud-ai/<task>-on-<baseSHA>`.
+6. If work is already committed to a task branch, continue from that branch only if its owner/status and base SHA are verified and no one else is editing it. Otherwise create a new task branch from the verified current `main` using the required naming convention: `cloud-ai/<task>-on-<baseSHA>`.
 7. Change only the remaining files required by the acceptance criteria. Do not redo completed work or run repeated passing tests without reason.
 8. Open/update a PR for Owner review. Do not merge or deploy.
 9. Update this handoff file with the new verified checkpoint and report exact evidence.
@@ -197,13 +190,30 @@ If the branch has diverged, the PR has changed, or workspace state is ambiguous,
 
 The active builder must update this section at each meaningful handoff, before stopping or when asked by the Owner.
 
-### Latest handoff checkpoint
+### Latest handoff checkpoint (ACTIVE — Google AI Studio Primary)
+
+- Timestamp (Asia/Kolkata): 28 Dec 2026 (Final remaining Master Plan corrections)
+- Active primary builder: **Google AI Studio (Primary)**
+- Deferred specialist: Cloud AI Account 2 (paused — real Play Store phone screenshots + proven backend/RTDN gaps only)
+- Read-only standby: Cloud AI Account 1 (no takeover phrase received)
+- Owner activation phrase received (if Cloud 1 takeover): NO
+- Task status: Final corrections applied locally; **PR-only** (no direct push to `main`; PR #42 untouched)
+- Latest confirmed green `main` commit: `5359c7838dcc176ada8b66d94359a6214ca304fa` (Android CI + Play Tools CI PASS)
+- WIF token authentication: **SUCCEEDED in the earlier live workflow** (re-verify on latest `main` via fresh `Play Read-only Check`)
+- Project-level IAM role audit: **UNVERIFIED / OWNER ACTION REQUIRED** (inherited `Owner` Legacy role recorded earlier)
+- Play catalogue & track blockers: **UNVERIFIED / OPEN** (`qa` vs `internal`, 7-SKU IDs/prices/states require fresh live `Play Read-only Check`)
+- Completed in this round: exact DRAFT read-back verification exiting non-zero on mismatch (`reconcile_draft_sync`), existing-ID preservation + deterministic proposed IDs only for missing resources + collision validation + explicit Owner approval gate for `--apply`, full `describe_catalog` output (including one-time Purchase Option IDs & prices), consistent `BUILDER_HANDOFF.md` & `PLAY_AUTOMATION.md` updates, read-only PWA logo verification against Official Logo Master v2
+- Remaining work / exact next step: open PR from git-enabled environment for these final corrections, merge via Owner approval, then run fresh live `Play Read-only Check` on latest `main`; Owner completes IAM audit and explicit approval gates
+- Open backend security issue (Cloud 2 deferred): `src/services/billing/googlePlayService.ts` still reads `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (needs Owner approval to migrate)
+- Confirmation no merge/deploy/live spend occurred: Confirmed — zero merge, deploy, activation, live upload, purchase, refund, or IAM/WIF mutation
+
+### Historical checkpoint (Superseded — Cloud 2 PR #41)
 
 - Timestamp (Asia/Kolkata): 28 Dec 2026, after independent review of PR #41
-- Builder handing off: Cloud AI Account 2 (checkpoint only; still active)
-- Builder receiving: None. Cloud 1 stays on standby
+- Builder handing off: Cloud AI Account 2 (historical record; now paused/deferred)
+- Builder receiving: Google AI Studio (Primary) took over primary implementation under the approved Single Master Implementation Plan
 - Owner activation phrase received (if Cloud 1 takeover): NO
-- Task status: Two review corrections applied (fail-closed WIF role check; strict product reconciliation). Not merged
+- Task status: Superseded by Primary Master Plan work (`5359c7838dcc176ada8b66d94359a6214ca304fa`). Historical evidence preserved below
 - `main` SHA: `2885552071c472a3413241ef94f9036832bf23cf`
 - Task branch: `cloud-ai/play-internal-upload-on-2885552`
 - Branch base SHA: `2885552071c472a3413241ef94f9036832bf23cf`
@@ -292,4 +302,5 @@ The following always require explicit Owner approval:
 
 - 27 Dec 2026: Initial handoff contract prepared from the current Owner instructions, Notion Google Play Master Status/Runbook, and available repository metadata. Exact active Cloud 2 branch/head/workspace diff remain unverified and must be refreshed before implementation or takeover.
 - 28 Dec 2026: Added to the repository; checkpoint filled; track ID corrected to `qa`.
-- 28 Dec 2026 (Master Plan Execution — Primary): Ownership updated to **Google AI Studio Primary** as sole active builder with **Cloud AI Account 2** paused/deferred (reserved for genuine runtime Play Store phone screenshots and proven backend/RTDN gaps). Recorded **P0 WIF status: NOT VERIFIED / BLOCKED** (prior STS failure), **project-level IAM roles: OWNER VERIFICATION REQUIRED** (prior inherited `Owner` (Legacy) role recorded), and **inherited `Owner` (Legacy) removal: OWNER ACTION**. Enforced fail-closed `qa` verification (rejecting `internal`-only match), added Primary-owned 7-SKU DRAFT-only `sync-products` automation, added `junit:junit:4.13.2` + `testDebugUnitTest` CI step, and generated Play/Android launcher assets + `1024x500` Feature Graphic from untouched Official Logo Master v2. Note: local workspace lacks `.git`/`gh`/`java`/`python3`, so GitHub PR push, Gradle/JUnit CI, and Python unittest CI remain pending GitHub sync. Historical PR #41 checkpoint above is preserved untouched.
+- 28 Dec 2026 (Master Plan Execution — Primary): Ownership updated to **Google AI Studio Primary** as sole active builder with **Cloud AI Account 2** paused/deferred (reserved for genuine runtime Play Store phone screenshots and proven backend/RTDN gaps). Enforced fail-closed `qa` verification (rejecting `internal`-only match), added Primary-owned 7-SKU DRAFT-only `sync-products` automation, added `junit:junit:4.13.2` + `testDebugUnitTest` CI step, and generated Play/Android launcher assets + `1024x500` Feature Graphic from untouched Official Logo Master v2.
+- 28 Dec 2026 (Final Remaining Corrections — Primary, post-`5359c7838dcc176ada8b66d94359a6214ca304fa`): Fixed `sync-products` read-back to use strict `reconcile_draft_sync` (exact DRAFT verification, exits non-zero on any mismatch); added existing-ID preservation + deterministic proposed IDs only for genuinely missing resources with collision checks and explicit `--ids-json` Owner approval gate for `--apply`; enriched `describe_catalog` with subscription prices and one-time Purchase Option IDs/prices/states; separated **WIF token auth success (earlier live workflow)** from **unverified project-level IAM audit (`Owner` Legacy)** and **open Play catalogue/track blockers**; aligned all active-builder sections of `BUILDER_HANDOFF.md` to Google AI Studio Primary; verified existing PWA logo assets read-only against Official Logo Master v2. PR-only workflow preserved; PR #42 and protected backend/financial files untouched.

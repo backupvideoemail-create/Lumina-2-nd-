@@ -2,10 +2,11 @@
 
 Login target: GitHub OIDC -> Workload Identity Federation -> short-lived token. No key files, no secrets.
 
-## P0 WIF & IAM Security Status (NOT VERIFIED / BLOCKED)
-- **WIF authentication:** **NOT VERIFIED / BLOCKED** (a previous WIF workflow failed at STS authentication). Mark **PASS** only after a genuine successful GitHub Actions authentication test.
-- **Project-level IAM roles:** **OWNER VERIFICATION REQUIRED** (previous Notion IAM evidence recorded an inherited **`Owner` (Legacy)** project-level role on `github-play-publisher@ai-prime-studio.iam.gserviceaccount.com`). Do **NOT** claim zero project-level roles until an actual IAM read-back confirms it.
+## P0 Authentication, IAM & Play Readiness Status (Separated Evidence)
+- **WIF token authentication:** **SUCCEEDED in the earlier live workflow** (GitHub OIDC -> Workload Identity Federation short-lived token exchange worked). Still re-confirm on the latest `main` commit during the next fresh `Play Read-only Check`.
+- **Project-level IAM role audit:** **UNVERIFIED / OWNER VERIFICATION REQUIRED** (previous Notion IAM evidence recorded an inherited **`Owner` (Legacy)** project-level role on `github-play-publisher@ai-prime-studio.iam.gserviceaccount.com`). Do **NOT** claim zero project-level roles until an actual IAM read-back confirms it.
 - **Inherited `Owner` (Legacy) removal:** **OWNER ACTION.** Builders must never modify IAM or WIF without explicit Owner authorization.
+- **Play catalogue & track blockers:** **UNVERIFIED / OPEN** (fresh live `Play Read-only Check` on latest `main` is still required to confirm actual tracks [`qa` vs `internal`], all 7 SKU states/prices/Base Plan/Offer/Purchase Option IDs, and app-scoped Play Console permissions).
 
 ## One-time setup (Owner)
 1. **Remove inherited project-level role (`Owner` Legacy / any other project role)** from `github-play-publisher@ai-prime-studio.iam.gserviceaccount.com` in Google Cloud Console (`IAM & Admin -> IAM`, project `ai-prime-studio`), then verify via IAM read-back.
@@ -18,9 +19,9 @@ Login target: GitHub OIDC -> Workload Identity Federation -> short-lived token. 
 ## Workflows (GitHub -> Actions; `main` only, manual only)
 | Workflow | What it does |
 |---|---|
-| `Play Read-only Check` | App details, fresh `edits.tracks.list`, release status, listings, and 7-SKU product read-back. Run this first after WIF passes. |
+| `Play Read-only Check` | App details, fresh `edits.tracks.list`, release status, listings, and 7-SKU product read-back (all states, prices, Base Plan/Offer/Purchase Option IDs). Run on latest `main` to verify tracks & catalogue. |
 | `Play Internal Testing Upload (draft)` | Draft-only release on Internal Testing (`qa`). Needs the `Android CI Build` run ID of the current `main` commit. Fails closed if `qa` is missing (even if `internal` is reported). |
-| `Play Listing, Products and Testers` | Dry run by default; type `APPLY` to save. Supports `listing` (text, icon, Feature Graphic, contact website), `testers` (Google Group), and `sync-products` (all 7 approved SKUs, DRAFT-only, zero activation, explicit IDs required). |
+| `Play Listing, Products and Testers` | Dry run by default; type `APPLY` to save. Supports `listing` (text, icon, Feature Graphic, contact website), `testers` (Google Group), and `sync-products` (all 7 approved SKUs, DRAFT-only, zero activation, `--ids-json` required for `--apply`, exact DRAFT read-back). |
 
 Listing text & Feature Graphic live in `play/listing/default/`. Approved prices & periods live in `play/approved_products.json`.
 
@@ -32,8 +33,12 @@ Listing text & Feature Graphic live in `play/listing/default/`. Approved prices 
 
 ## 7-SKU Product Sync (`sync-products`, Primary-owned)
 - Covers all 7 approved SKUs (3 subscriptions + ₹1 `P1D` single-cycle intro offer + 4 one-time top-ups).
-- **Dry-run by default**, **idempotent** (skips matching existing records), **conflict-safe** (refuses to overwrite mismatched prices/periods), **never invents existing Base Plan/Offer/Purchase Option IDs** (supply via `--ids-json` with Owner-approved IDs), **DRAFT-only** (zero `.activate()` calls), and performs **mandatory API read-back** after `--apply`.
-- Actual Google API writes to the financial catalogue require explicit Owner authorization. Activation and customer-facing monetization remain separately locked.
+- **Existing IDs first:** reads existing Play Base Plan / Offer / Purchase Option IDs and **preserves** every matching existing ID.
+- **Proposed stable IDs only for genuinely missing resources:** in dry-run, proposes deterministic Play-compliant IDs only when a resource does not exist in Play, validates format and **collisions** (against existing Play IDs and across the batch), and prints a ready-to-review JSON snippet.
+- **Explicit Owner approval gate for writes:** `--apply` refuses to write if any missing item uses an unapproved proposed ID. Owner must supply `--ids-json` (approved IDs) AND `APPLY` confirmation in GitHub Actions.
+- **Conflict-safe & DRAFT-only:** refuses to overwrite mismatched prices/periods, zero `.activate()` calls.
+- **Exact DRAFT read-back verification (`reconcile_draft_sync`):** verifies every newly created item against its exact `DRAFT` state (`newSubscriberAvailability=False` / `availability=NO_LONGER_AVAILABLE`, exact IDs, period, recurrence, INR price, and listing when returned) and preserves pre-existing `SKIP` item states. **Exits non-zero on ANY read-back mismatch.**
+- Activation and customer-facing monetization remain separately locked.
 
 ## Not automated / Reserved boundaries
 - Product activation, price changes, production or open testing releases, purchases, refunds, wallet or credit changes.

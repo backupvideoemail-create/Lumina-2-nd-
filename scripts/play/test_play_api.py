@@ -371,7 +371,7 @@ class ProductSyncTests(unittest.TestCase):
                 "sub_weekly_creator": "weekly-199",
                 "sub_monthly_creator": "monthly-998",
             },
-            "offerIds": {"sub_double_bonanza_weekly": "intro-1rs-24h"},
+            "offerIds": {"sub_double_bonanza_weekly": "intro-1rs-p1d"},
             "purchaseOptionIds": {
                 "topup_49": "buy-49",
                 "topup_99": "buy-99",
@@ -380,25 +380,71 @@ class ProductSyncTests(unittest.TestCase):
             },
         }
 
-    def test_empty_catalog_without_explicit_ids_fails_closed(self):
+    def _draft_service(self, initial_subs, initial_ones, initial_offers, readback_mutator=None):
         service, _ = fake_service()
         money = service.monetization.return_value
-        money.subscriptions.return_value.list.return_value.execute.return_value = {"subscriptions": []}
-        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": []}
-        with self.assertRaises(p.GuardError):
-            p.sync_products(service, apply=True, explicit_ids=None)
-        money.subscriptions.return_value.create.assert_not_called()
+        api = money.subscriptions.return_value
+        store_subs = copy.deepcopy(initial_subs)
+        store_ones = copy.deepcopy(initial_ones)
+        store_offers = copy.deepcopy(initial_offers)
+
+        api.list.side_effect = lambda **kw: MagicMock(
+            execute=lambda: {"subscriptions": copy.deepcopy(store_subs)})
+        money.onetimeproducts.return_value.list.side_effect = lambda **kw: MagicMock(
+            execute=lambda: {"oneTimeProducts": copy.deepcopy(store_ones)})
+        api.basePlans.return_value.offers.return_value.list.side_effect = lambda **kw: MagicMock(
+            execute=lambda: {"subscriptionOffers": copy.deepcopy(store_offers.get(kw["productId"], []))})
+
+        def create_sub(**kw):
+            body = copy.deepcopy(kw["body"])
+            store_subs.append(body)
+            return MagicMock(execute=lambda: body)
+
+        def create_offer(**kw):
+            body = copy.deepcopy(kw["body"])
+            store_offers.setdefault(kw["productId"], []).append(body)
+            return MagicMock(execute=lambda: body)
+
+        def patch_one(**kw):
+            body = copy.deepcopy(kw["body"])
+            store_ones.append(body)
+            if readback_mutator:
+                readback_mutator(store_subs, store_ones, store_offers)
+            return MagicMock(execute=lambda: body)
+
+        api.create.side_effect = create_sub
+        api.basePlans.return_value.offers.return_value.create.side_effect = create_offer
+        money.onetimeproducts.return_value.patch.side_effect = patch_one
+        return service, money, api
+
+    def test_empty_catalog_dry_run_proposes_stable_ids_without_writing(self):
+        service, money, api = self._draft_service([], [], {})
+        result = p.sync_products(service, apply=False, explicit_ids=None)
+        self.assertFalse(result["applied"])
+        creates = [a for a in result["actions"] if a["action"] == "CREATE_DRAFT"]
+        self.assertEqual(len(creates), 8)  # 3 subs + 1 intro offer + 4 one-time
+        self.assertTrue(all(a["idSource"] == "proposed" for a in creates))
+        self.assertEqual(result["proposedIds"]["basePlanIds"]["sub_double_bonanza_weekly"], "weekly-499")
+        self.assertEqual(result["proposedIds"]["offerIds"]["sub_double_bonanza_weekly"], "intro-1rs-p1d")
+        self.assertEqual(result["proposedIds"]["purchaseOptionIds"]["topup_399"], "buy-399")
+        api.create.assert_not_called()
         money.onetimeproducts.return_value.patch.assert_not_called()
 
-    def test_dry_run_plans_draft_only_with_zero_writes(self):
-        service, _ = fake_service()
-        money = service.monetization.return_value
-        money.subscriptions.return_value.list.return_value.execute.return_value = {"subscriptions": []}
-        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": []}
+    def test_empty_catalog_apply_without_explicit_ids_fails_closed(self):
+        service, money, api = self._draft_service([], [], {})
+        with self.assertRaises(p.GuardError) as ctx:
+            p.sync_products(service, apply=True, explicit_ids=None)
+        self.assertIn("without explicit Owner approval", str(ctx.exception))
+        api.create.assert_not_called()
+        money.onetimeproducts.return_value.patch.assert_not_called()
+
+    def test_dry_run_with_explicit_ids_plans_draft_only_with_zero_writes(self):
+        service, money, api = self._draft_service([], [], {})
         result = p.sync_products(service, apply=False, explicit_ids=self.explicit_ids())
         self.assertFalse(result["applied"])
         creates = [a for a in result["actions"] if a["action"] == "CREATE_DRAFT"]
-        self.assertEqual(len(creates), 8)  # 3 subs + 1 intro offer + 4 one-time products
+        self.assertEqual(len(creates), 8)
+        self.assertTrue(all(a["idSource"] == "explicit" for a in creates))
         for item in creates:
             if item["kind"] == "subscription":
                 self.assertEqual(item["payload"]["basePlans"][0]["state"], "DRAFT")
@@ -407,18 +453,87 @@ class ProductSyncTests(unittest.TestCase):
                 self.assertEqual(item["payload"]["state"], "DRAFT")
             else:
                 self.assertEqual(item["payload"]["purchaseOptions"][0]["state"], "DRAFT")
-        money.subscriptions.return_value.create.assert_not_called()
+        api.create.assert_not_called()
         money.onetimeproducts.return_value.patch.assert_not_called()
+
+    def test_preserves_existing_ids_and_proposes_only_missing(self):
+        approved, subs, ones, offers = good_catalog()
+        # Keep only one subscription (with custom existing ID) and one one-time product;
+        # leave intro offer & remaining SKUs genuinely missing.
+        kept_sub = copy.deepcopy(subs[0])
+        kept_sub["basePlans"][0]["basePlanId"] = "legacy-existing-plan"
+        kept_sub["basePlans"][0]["state"] = "DRAFT"
+        kept_one = copy.deepcopy(ones[0])
+        kept_one["purchaseOptions"][0]["purchaseOptionId"] = "legacy-buy-49"
+        override = self.explicit_ids()
+        override["basePlanIds"]["sub_double_bonanza_weekly"] = "should-not-override"
+        override["purchaseOptionIds"]["topup_49"] = "should-not-override-po"
+
+        actions = p.plan_product_sync(approved, [kept_sub], [kept_one], lambda *_: [], override)
+        by_key = {(a["kind"], a["sku"]): a for a in actions}
+        self.assertEqual(by_key[("subscription", BONANZA)]["action"], "SKIP")
+        self.assertEqual(by_key[("subscription", BONANZA)]["basePlanId"], "legacy-existing-plan")
+        self.assertEqual(by_key[("subscription", BONANZA)]["idSource"], "existing")
+        self.assertEqual(by_key[("oneTime", "topup_49")]["action"], "SKIP")
+        self.assertEqual(by_key[("oneTime", "topup_49")]["purchaseOptionId"], "legacy-buy-49")
+        self.assertEqual(by_key[("offer", BONANZA)]["action"], "CREATE_DRAFT")
+        self.assertEqual(by_key[("offer", BONANZA)]["basePlanId"], "legacy-existing-plan")
+        self.assertEqual(by_key[("subscription", "sub_weekly_creator")]["action"], "CREATE_DRAFT")
+        self.assertEqual(by_key[("oneTime", "topup_99")]["action"], "CREATE_DRAFT")
+
+    def test_duplicate_or_colliding_ids_fail_closed(self):
+        bad_ids = self.explicit_ids()
+        bad_ids["basePlanIds"]["sub_weekly_creator"] = "weekly-499"  # duplicates BONANZA
+        service, money, api = self._draft_service([], [], {})
+        with self.assertRaises(p.GuardError) as ctx:
+            p.sync_products(service, apply=False, explicit_ids=bad_ids)
+        self.assertIn("collision", str(ctx.exception).lower())
+        api.create.assert_not_called()
+        money.onetimeproducts.return_value.patch.assert_not_called()
+
+        # Also catch collision with an existing preserved ID from another subscription
+        _, subs, _, _ = good_catalog()
+        subs[0]["basePlans"][0]["basePlanId"] = "weekly-199"
+        bad_ids2 = self.explicit_ids()
+        service2, money2, api2 = self._draft_service([subs[0]], [], {})
+        with self.assertRaises(p.GuardError):
+            p.sync_products(service2, apply=False, explicit_ids=bad_ids2)
+        api2.create.assert_not_called()
+        money2.onetimeproducts.return_value.patch.assert_not_called()
+
+    def test_apply_draft_readback_passes_exact_draft_state(self):
+        service, money, api = self._draft_service([], [], {})
+        out = io.StringIO()
+        with patch.object(p, "build_service", return_value=service), \
+             tempfile.TemporaryDirectory() as tmp, redirect_stdout(out):
+            ids_path = Path(tmp, "ids.json")
+            ids_path.write_text(json.dumps(self.explicit_ids()))
+            code = p.main(["sync-products", "--ids-json", str(ids_path), "--apply"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("exact DRAFT verification", out.getvalue())
+        self.assertEqual(api.create.call_count, 3)
+        self.assertEqual(api.basePlans.return_value.offers.return_value.create.call_count, 1)
+        self.assertEqual(money.onetimeproducts.return_value.patch.call_count, 4)
+
+    def test_apply_draft_readback_mismatch_exits_nonzero(self):
+        def mutate_to_active(subs, ones, offers):
+            subs[0]["basePlans"][0]["state"] = "ACTIVE"  # must be DRAFT!
+            ones[0]["purchaseOptions"][0]["regionalPricingAndAvailabilityConfigs"][0]["availability"] = "AVAILABLE"
+
+        service, _, _ = self._draft_service([], [], {}, readback_mutator=mutate_to_active)
+        out = io.StringIO()
+        with patch.object(p, "build_service", return_value=service), \
+             tempfile.TemporaryDirectory() as tmp, redirect_stdout(out):
+            ids_path = Path(tmp, "ids.json")
+            ids_path.write_text(json.dumps(self.explicit_ids()))
+            code = p.main(["sync-products", "--ids-json", str(ids_path), "--apply"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("READ-BACK FAIL", out.getvalue())
+        self.assertIn("DRAFT read-back verification failed", out.getvalue())
 
     def test_existing_matching_catalog_is_idempotent_zero_writes(self):
         _, subs, ones, offers = good_catalog()
-        service, _ = fake_service()
-        money = service.monetization.return_value
-        api = money.subscriptions.return_value
-        api.list.return_value.execute.return_value = {"subscriptions": subs}
-        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": ones}
-        api.basePlans.return_value.offers.return_value.list.side_effect = lambda **kw: MagicMock(
-            execute=lambda: {"subscriptionOffers": offers.get(kw["productId"], [])})
+        service, money, api = self._draft_service(subs, ones, offers)
         result = p.sync_products(service, apply=True, explicit_ids=self.explicit_ids())
         self.assertFalse(result["applied"])
         self.assertEqual(result["created"], 0)
@@ -428,16 +543,20 @@ class ProductSyncTests(unittest.TestCase):
     def test_conflict_blocks_overwrite(self):
         _, subs, ones, offers = good_catalog()
         subs[0]["basePlans"][0]["regionalConfigs"][0]["price"] = inr(599)
-        service, _ = fake_service()
-        money = service.monetization.return_value
-        api = money.subscriptions.return_value
-        api.list.return_value.execute.return_value = {"subscriptions": subs}
-        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": ones}
-        api.basePlans.return_value.offers.return_value.list.side_effect = lambda **kw: MagicMock(
-            execute=lambda: {"subscriptionOffers": offers.get(kw["productId"], [])})
+        service, _, api = self._draft_service(subs, ones, offers)
         with self.assertRaises(p.GuardError):
             p.sync_products(service, apply=True, explicit_ids=self.explicit_ids())
         api.create.assert_not_called()
+
+    def test_describe_catalog_includes_prices_and_purchase_option_ids(self):
+        _, subs, ones, offers = good_catalog()
+        lines = p.describe_catalog(subs, ones, lambda prod, plan: offers.get(prod, []))
+        joined = "\n".join(lines)
+        self.assertIn("basePlanId=test-plan", joined)
+        self.assertIn("price=INR 499", joined)
+        self.assertIn("offerId=test-offer", joined)
+        self.assertIn("purchaseOptionId=test-option", joined)
+        self.assertIn("price=INR 399", joined)
 
     def test_no_activate_calls_in_play_api(self):
         source = Path(p.__file__).read_text()
