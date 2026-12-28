@@ -1040,38 +1040,109 @@ def _pages(method, key, **extra):
     while True:
         args = {"packageName": PACKAGE, **extra, **({"pageToken": token} if token else {})}
         page = method(**args).execute()
-        items += page.get(key, [])
+        items += _items(page, key, "productId" if key != "subscriptionOffers" else "offerId")
         token = page.get("nextPageToken")
         if not token:
             return items
 
 
+def _in_edit(service, read):
+    with Edit(service) as edit:
+        return read(edit)
+
+
+def _items(response, key, id_field):
+    """The list under `key`. Google omits empty lists; any other unexpected shape is an error."""
+    if not isinstance(response, dict):
+        raise ValueError(f"malformed API response: expected an object with '{key}'")
+    items = response.get(key, [])
+    if not isinstance(items, list) or not all(
+            isinstance(i, dict) and isinstance(i.get(id_field), str) for i in items):
+        raise ValueError(f"malformed API response: bad '{key}' list")
+    return items
+
+
+def _releases(track):
+    releases = track.get("releases", [])
+    if not isinstance(releases, list) or not all(isinstance(r, dict) for r in releases):
+        raise ValueError("malformed API response: bad 'releases' list")
+    return [(r.get("status"), r.get("versionCodes")) for r in releases]
+
+
+def _probe_track(service, name):
+    """Read one track by its API name. Only HTTP 404 means absent; other errors are failures."""
+    def read(edit):
+        try:
+            track = edit.edits.tracks().get(track=name, **edit.args).execute()
+        except Exception as error:
+            if getattr(getattr(error, "resp", None), "status", None) == 404:
+                return "NOT FOUND (HTTP 404)"
+            raise
+        if not isinstance(track, dict) or track.get("track") != name:
+            raise ValueError(f"malformed API response for track '{name}'")
+        return f"FOUND, releases={_releases(track)}"
+    return _in_edit(service, read)
+
+
+SKU_STATES = {PASS: "READY", MISSING: "NOT CONFIGURED", FAIL: "BLOCKED"}
+
+
 def check(service):
-    """Read-only report. Returns True only if every read and every product row is PASS."""
-    ok = True
+    """Read-only report with two separate results.
+
+    Workflow execution: False (non-zero exit) only when authentication, an API call or a
+    response could not be trusted. Play readiness: READY or BLOCKED, reported in the log
+    and step summary; blockers alone do not fail the run. Upload guards are unaffected.
+    """
+    errors, blockers, lines = [], [], []
 
     def area(name, func):
-        nonlocal ok
         try:
-            print(f"PASS {name}: {func()}")
+            return func()
         except Exception as error:
-            ok = False
-            print(f"FAIL {name}: {error}")
+            errors.append(f"{name}: {error}")
+            return None
 
-    with_edit = lambda read: lambda: _in_edit(service, read)
+    def details(edit):
+        found = edit.edits.details().get(**edit.args).execute()
+        if not isinstance(found, dict) or not found.get("defaultLanguage"):
+            raise ValueError("malformed API response: app details without defaultLanguage")
+        return found
 
-    def tracks(edit):
-        require_internal_track(edit)
-        return [(t["track"], [(r.get("status"), r.get("versionCodes")) for r in t.get("releases", [])])
-                for t in edit.edits.tracks().list(**edit.args).execute().get("tracks", [])]
+    app = area("app details", lambda: _in_edit(service, details))
+    if app is not None:
+        lines += ["### App", f"- Package: `{PACKAGE}`",
+                  f"- Default language: {app['defaultLanguage']}",
+                  f"- Contact website: {app.get('contactWebsite') or '(none)'}"]
 
-    area("app details", with_edit(lambda e: e.edits.details().get(**e.args).execute()
-                                  .get("contactWebsite", "(no website)")))
-    area("tracks", with_edit(tracks))
-    area("listings", with_edit(lambda e: [
-        l["language"] for l in e.edits.listings().list(**e.args).execute().get("listings", [])]))
+    tracks = area("tracks", lambda: _in_edit(service, lambda e: [
+        (t["track"], _releases(t))
+        for t in _items(e.edits.tracks().list(**e.args).execute(), "tracks", "track")]))
+    if tracks is not None:
+        lines += ["", "### Tracks (edits.tracks.list)"]
+        lines += [f"- `{name}`: releases={releases}" for name, releases in tracks] or ["- none"]
 
-    try:
+    lines += ["", "### Track probe (edits.tracks.get)"]
+    for name in (INTERNAL_TRACK, "internal"):
+        result = area(f"track '{name}'", lambda: _probe_track(service, name))
+        lines.append(f"- `{name}`: {result or 'ERROR'}")
+    if tracks is not None:
+        if INTERNAL_TRACK in [name for name, _ in tracks]:
+            lines.append(f"- Internal testing identity: READY (`{INTERNAL_TRACK}` is listed)")
+        else:
+            blockers.append(f"Internal testing track identity unresolved: `{INTERNAL_TRACK}` is not "
+                            "listed; `internal` is not verified as its replacement. Upload stays blocked.")
+            lines.append("- Internal testing identity: BLOCKED (not verified; upload stays blocked)")
+
+    languages = area("listings", lambda: _in_edit(service, lambda e: [
+        l["language"]
+        for l in _items(e.edits.listings().list(**e.args).execute(), "listings", "language")]))
+    if languages is not None:
+        lines += ["", "### Store listings", f"- {', '.join(languages) or 'NOT CONFIGURED'}"]
+        if not languages:
+            blockers.append("No store listing is configured.")
+
+    def catalog():
         money = service.monetization()
         subs_api = money.subscriptions()
         approved = json.loads((ROOT / "play/approved_products.json").read_text(encoding="utf-8"))
@@ -1086,22 +1157,42 @@ def check(service):
 
         one_time = _pages(money.onetimeproducts().list, "oneTimeProducts")
         rows = reconcile(approved, subscriptions, one_time, offers_of)
-        for status, sku, item, detail in rows:
-            print(f"  {status} {sku} [{item}]: {detail}")
-        result = overall(rows)
-        print(f"{result} product reconciliation (7 approved SKUs)")
-        ids = describe_catalog(subscriptions, one_time, offers_of)
-        print("IDs reported by Play:\n" + "\n".join(ids) if ids else "IDs reported by Play: none")
-        ok = ok and result == PASS
-    except Exception as error:
-        ok = False
-        print(f"FAIL product reconciliation: {error}")
-    return ok
+        skus = [w["productId"] for w in approved["subscriptions"] + approved["oneTime"]]
+        return skus, rows, describe_catalog(subscriptions, one_time, offers_of)
 
+    products = area("product reconciliation", catalog)
+    if products is not None:
+        skus, rows, ids = products
+        lines += ["", f"### Products ({len(skus)} approved SKUs)", "",
+                  "| SKU | State | Detail |", "|---|---|---|"]
+        for sku in skus:
+            mine = [row for row in rows if row[1] == sku]
+            state = SKU_STATES[overall(mine)]
+            detail = "; ".join(f"{item}: {status} ({text})" for status, _, item, text in mine)
+            lines.append(f"| `{sku}` | {state} | {detail.replace('|', '/')} |")
+            if state != "READY":
+                blockers.append(f"{sku}: {state}")
+        lines += ["", "IDs reported by Play:"] + ([f"- {line.strip()}" for line in ids] or ["- none"])
 
-def _in_edit(service, read):
-    with Edit(service) as edit:
-        return read(edit)
+    execution = "FAILED" if errors else "SUCCESS"
+    readiness = "UNKNOWN (reads failed)" if errors else "BLOCKED" if blockers else "READY"
+    head = ["## Play Read-only Check", "", f"**Workflow execution: {execution}**  ",
+            f"**Play readiness: {readiness}**", ""]
+    if errors:
+        head += ["### Execution errors"] + [f"- {e}" for e in errors] + [""]
+    if blockers:
+        head += ["### Readiness blockers"] + [f"- {b}" for b in blockers] + [""]
+    report = "\n".join(head + lines) + "\n"
+    print(report)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(report)
+    if errors:
+        print("::error::Play read-only check could not complete; see execution errors.")
+    elif blockers:
+        print(f"::warning::Play readiness BLOCKED ({len(blockers)} blocker(s)). A green run is not readiness.")
+    return not errors
 
 
 def main(argv=None):
