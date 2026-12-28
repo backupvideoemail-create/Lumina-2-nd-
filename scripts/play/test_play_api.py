@@ -272,9 +272,24 @@ class ProductTests(unittest.TestCase):
         self.assertIn("offerId=o", lines[1])
 
 
+class ApiError(Exception):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.resp = MagicMock(status=status)
+
+
 class CheckCommandTests(unittest.TestCase):
-    def run_check(self, subs, ones, offers):
-        service, _ = fake_service()
+    def build(self, subs, ones, offers, tracks=("qa", "production")):
+        service, edits = fake_service([{"track": t} for t in tracks])
+        edits.listings.return_value.list.return_value.execute.return_value = {
+            "listings": [{"language": "en-US"}]}
+
+        def get_track(**kw):
+            if kw["track"] in tracks:
+                return MagicMock(execute=lambda: {"track": kw["track"]})
+            return MagicMock(execute=MagicMock(side_effect=ApiError(404)))
+
+        edits.tracks.return_value.get.side_effect = get_track
         money = service.monetization.return_value
         api = money.subscriptions.return_value
         api.list.return_value.execute.return_value = {"subscriptions": subs}
@@ -282,27 +297,103 @@ class CheckCommandTests(unittest.TestCase):
             "oneTimeProducts": ones}
         api.basePlans.return_value.offers.return_value.list.side_effect = lambda **kw: MagicMock(
             execute=lambda: {"subscriptionOffers": offers.get(kw["productId"], [])})
+        return service, edits
+
+    def run_service(self, service):
         out = io.StringIO()
-        with patch.object(p, "build_service", return_value=service), redirect_stdout(out):
-            return p.main(["check"]), out.getvalue()
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp, "summary.md")
+            with patch.object(p, "build_service", return_value=service), redirect_stdout(out), \
+                    patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                code = p.main(["check"])
+            return code, out.getvalue(), summary.read_text()
 
-    def test_exit_zero_only_when_everything_matches(self):
+    def assert_no_writes(self, edits):
+        edits.commit.assert_not_called()
+        edits.tracks.return_value.update.assert_not_called()
+        edits.bundles.return_value.upload.assert_not_called()
+
+    def test_everything_matching_is_ready(self):
         _, subs, ones, offers = good_catalog()
-        code, out = self.run_check(subs, ones, offers)
+        service, edits = self.build(subs, ones, offers)
+        code, out, summary = self.run_service(service)
         self.assertEqual(code, 0, out)
-        self.assertIn("PASS product reconciliation", out)
+        self.assertIn("Workflow execution: SUCCESS", summary)
+        self.assertIn("Play readiness: READY", summary)
+        self.assert_no_writes(edits)
 
-    def test_exit_nonzero_on_mismatch_or_not_configured(self):
-        _, subs, ones, offers = good_catalog()
-        code, out = self.run_check(subs, ones[1:], offers)
-        self.assertEqual(code, 1)
-        self.assertIn("NOT CONFIGURED product reconciliation", out)
-        self.assertNotIn("PASS product reconciliation", out)
+    def test_current_play_state_succeeds_but_is_blocked(self):
+        service, edits = self.build([], [], {}, tracks=("alpha", "beta", "internal", "production"))
+        code, out, summary = self.run_service(service)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Workflow execution: SUCCESS", summary)
+        self.assertIn("Play readiness: BLOCKED", summary)
+        self.assertIn("::warning::", out)
+        self.assertIn("- `qa`: NOT FOUND (HTTP 404)", summary)
+        self.assertIn("- `internal`: FOUND", summary)
+        self.assertIn("Internal testing identity: BLOCKED", summary)
+        for sku in ("sub_double_bonanza_weekly", "sub_weekly_creator", "sub_monthly_creator",
+                    "topup_49", "topup_99", "topup_199", "topup_399"):
+            self.assertIn(f"| `{sku}` | NOT CONFIGURED |", summary)
+        self.assert_no_writes(edits)
+
+    def test_wrong_product_is_reported_as_blocked(self):
         _, subs, ones, offers = good_catalog()
         subs[0]["basePlans"][0]["state"] = "INACTIVE"
-        code, out = self.run_check(subs, ones, offers)
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL product reconciliation", out)
+        code, out, summary = self.run_service(self.build(subs, ones, offers)[0])
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"| `{BONANZA}` | BLOCKED |", summary)
+
+    def expect_failure(self, service):
+        code, out, summary = self.run_service(service)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Workflow execution: FAILED", summary)
+        self.assertIn("Play readiness: UNKNOWN", summary)
+
+    def test_http_permission_and_runtime_errors_fail(self):
+        for error in (ApiError(401), ApiError(403), ApiError(404), ApiError(500), RuntimeError("boom")):
+            for target in ("insert", "details", "list", "subscriptions", "onetime"):
+                with self.subTest(error=str(error), target=target):
+                    _, subs, ones, offers = good_catalog()
+                    service, edits = self.build(subs, ones, offers)
+                    money = service.monetization.return_value
+                    call = {
+                        "insert": edits.insert.return_value,
+                        "details": edits.details.return_value.get.return_value,
+                        "list": edits.tracks.return_value.list.return_value,
+                        "subscriptions": money.subscriptions.return_value.list.return_value,
+                        "onetime": money.onetimeproducts.return_value.list.return_value,
+                    }[target]
+                    call.execute.side_effect = error
+                    self.expect_failure(service)
+
+    def test_track_probe_only_tolerates_404(self):
+        for status in (400, 403, 500):
+            with self.subTest(status):
+                service, edits = self.build([], [], {})
+                edits.tracks.return_value.get.side_effect = lambda **kw: MagicMock(
+                    execute=MagicMock(side_effect=ApiError(status)))
+                self.expect_failure(service)
+
+    def test_malformed_responses_fail(self):
+        cases = {
+            "tracks": lambda s, e: setattr(e.tracks.return_value.list.return_value.execute,
+                                           "return_value", {"tracks": "x"}),
+            "track item": lambda s, e: setattr(e.tracks.return_value.list.return_value.execute,
+                                               "return_value", {"tracks": [{}]}),
+            "details": lambda s, e: setattr(e.details.return_value.get.return_value.execute,
+                                            "return_value", {}),
+            "listings": lambda s, e: setattr(e.listings.return_value.list.return_value.execute,
+                                             "return_value", []),
+            "products": lambda s, e: setattr(
+                s.monetization.return_value.onetimeproducts.return_value.list.return_value.execute,
+                "return_value", {"oneTimeProducts": [{"sku": "topup_49"}]}),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                service, edits = self.build([], [], {})
+                change(service, edits)
+                self.expect_failure(service)
 
 
 class WifSetupTests(unittest.TestCase):

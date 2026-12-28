@@ -19,7 +19,7 @@ Login target: GitHub OIDC -> Workload Identity Federation -> short-lived token. 
 ## Workflows (GitHub -> Actions; `main` only, manual only)
 | Workflow | What it does |
 |---|---|
-| `Play Read-only Check` | App details, fresh `edits.tracks.list`, release status, listings, and 7-SKU product read-back (all states, prices, Base Plan/Offer/Purchase Option IDs). Run on latest `main` to verify tracks & catalogue. |
+| `Play Read-only Check` | App details, fresh `edits.tracks.list`, release status, listings, and 7-SKU product read-back (all states, prices, Base Plan/Offer/Purchase Option IDs). Probes `qa` and `internal` with `edits.tracks.get`. A green run means the reads worked, **not** that Play is ready: check `Play readiness: READY/BLOCKED` in the step summary. Auth, HTTP (except 404 on a track probe), permission, malformed-response and runtime errors fail the run. Run on latest `main` to verify tracks & catalogue. |
 | `Play Internal Testing Upload (draft)` | Draft-only release on Internal Testing (`qa`). Needs the `Android CI Build` run ID of the current `main` commit. Fails closed if `qa` is missing (even if `internal` is reported). |
 | `Play Listing, Products and Testers` | Dry run by default; type `APPLY` to save. Supports `listing` (text, icon, Feature Graphic, contact website), `testers` (Google Group), and `sync-products` (all 7 approved SKUs, DRAFT-only, zero activation, `--ids-json` required for `--apply`, exact DRAFT read-back). |
 
