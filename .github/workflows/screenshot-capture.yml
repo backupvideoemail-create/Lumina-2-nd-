@@ -31,15 +31,19 @@ jobs:
           set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "--- emulator log"; tail -40 "$RUNNER_TEMP/emu.log" || true' EXIT
           TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes || true) | "$TOOLS/sdkmanager" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" > /dev/null
           echo no | "$TOOLS/avdmanager" create avd -n cap -k "system-images;android-34;google_apis;x86_64" -d pixel_2
           "$ANDROID_HOME/emulator/emulator" -avd cap -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emu.log" 2>&1 &
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb wait-for-device
+          timeout 300 adb wait-for-device
+          echo device-online
           timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
           adb install "$RUNNER_TEMP/universal.apk"
-          python3 scripts/screenshots/capture.py capture-out
+          echo booted
+          timeout 600 python3 -u scripts/screenshots/capture.py capture-out
       - name: Save results to this helper branch
         if: always()
         run: |
