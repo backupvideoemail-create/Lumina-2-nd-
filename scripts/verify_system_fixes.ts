@@ -1706,7 +1706,9 @@ async function runSystemVerification() {
     // Updated for the Cashfree migration (placeholder adapter replaced by the real implementation); razorpayAdapter.ts hash is unchanged.
     'src/services/payments/cashfreeAdapter.ts': '4947ef6166559ce2039bb40804fffde6554b71f986eef168afccf661ee1a7798',
     // Updated after reviewing the 2-line Subscriptions v2 offerId propagation fix (GooglePlayVerificationResult.offerId + returned offerDetails.offerId).
-    'src/services/billing/googlePlayService.ts': '3004d28d183562d2b23410cf674e34e5bb7cd74d08f5069005241d7fce193675',
+    // Owner-approved 2026-12-28: intro vs renewal now comes only from lineItems[].offerPhase and the order's
+    // renewal suffix (renewals could be treated as the INR 1 intro); unknown phase fails closed.
+    'src/services/billing/googlePlayService.ts': '4e9d8b3dd764274763c0d68f30de850884329a4d458097883b1d5862d8db9a50',
     'src/services/config/pricingAndConfig.ts': 'bd94bd5c70ba201006c400086a7e4ab223cc38ac9cf6421f4a5a486d04643d83'
   };
   for (const [file, hash] of Object.entries(expectedHashes)) {
