@@ -1,0 +1,49 @@
+name: Screenshot Capture (temporary)
+on:
+  push:
+    branches: [cloud-ai/screenshot-capture-on-7b51744]
+    paths: [scripts/screenshots/**, .github/workflows/screenshot-capture.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the release AAB built from main 7b517448
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52310943324 -R "$GITHUB_REPOSITORY" -n app-release-aab -D "$RUNNER_TEMP/aab"
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52310943324 --jq .head_sha)" = 7b517448ef4413674cd0e49dcdb13143b71e0cf3
+      - name: Build a universal APK from the AAB
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o bundletool.jar https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar
+          keytool -genkeypair -keystore tmp.jks -storepass android -keypass android -alias tmp -keyalg RSA -validity 2 -dname CN=capture
+          AAB=$(find aab -name '*.aab' | head -1)
+          java -jar bundletool.jar build-apks --mode=universal --bundle="$AAB" --output=app.apks --ks=tmp.jks --ks-pass=pass:android --ks-key-alias=tmp --key-pass=pass:android
+          unzip -o app.apks universal.apk
+      - name: Start emulator and capture
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$TOOLS/sdkmanager" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" > /dev/null
+          echo no | "$TOOLS/avdmanager" create avd -n cap -k "system-images;android-34;google_apis;x86_64" -d pixel_2
+          "$ANDROID_HOME/emulator/emulator" -avd cap -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emu.log" 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb wait-for-device
+          timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          adb install "$RUNNER_TEMP/universal.apk"
+          python3 scripts/screenshots/capture.py capture-out
+      - name: Save results to this helper branch
+        if: always()
+        run: |
+          [ -d capture-out ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add capture-out && git commit -m "capture results [skip ci]" && git push
