@@ -16,7 +16,8 @@ android {
         applicationId = "com.aiprimestudio.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        // CI passes a number that only goes up; local builds use 1.
+        versionCode = (project.findProperty("APP_VERSION_CODE") as String?)?.toInt() ?: 1
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -1,0 +1,75 @@
+name: Play Internal Testing Upload (draft)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID of a successful 'Android CI Build' run for the current main commit"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+concurrency:
+  group: play-console
+  cancel-in-progress: false
+
+jobs:
+  play:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install --no-deps -r scripts/play/requirements.txt
+      - name: Verify source run (same commit as current main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+          INFO=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.path, .head_branch, .event, .conclusion, .head_sha] | join(" ")')
+          read -r WF_PATH BRANCH EVENT CONCLUSION SHA <<< "$INFO"
+          MAIN_SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [[ "$WF_PATH" == ".github/workflows/android-build.yml" ]] || { echo "::error::Not an Android CI Build run"; exit 1; }
+          [[ "$BRANCH" == "main" && ( "$EVENT" == "push" || "$EVENT" == "workflow_dispatch" ) ]] || { echo "::error::Run is not from main"; exit 1; }
+          [[ "$CONCLUSION" == "success" ]] || { echo "::error::Run did not succeed"; exit 1; }
+          [[ "$SHA" == "$GITHUB_SHA" && "$SHA" == "$MAIN_SHA" ]] || { echo "::error::Run SHA $SHA is not the current main $MAIN_SHA"; exit 1; }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: app-release-aab
+          path: ${{ runner.temp }}/aab
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-verification-manifest
+          path: ${{ runner.temp }}/manifest
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Get a short-lived Play token (OIDC + WIF)
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: projects/855598524398/locations/global/workloadIdentityPools/github-play/providers/lumina
+          service_account: github-play-publisher@ai-prime-studio.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Validate AAB and manifest, then upload as draft
+        env:
+          PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          AAB: ${{ runner.temp }}/aab/app-release.aab
+          MANIFEST: ${{ runner.temp }}/manifest/release-verification-manifest.json
+        run: python scripts/play/play_api.py upload --aab "$AAB" --manifest "$MANIFEST" --sha "$GITHUB_SHA"
