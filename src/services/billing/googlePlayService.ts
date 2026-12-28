@@ -225,15 +225,20 @@ class GooglePlayService {
           const expiryTime = subData.expiryTime || lineItem?.expiryTime;
           const startTime = subData.startTime;
 
-          // Determine intro offer status authoritatively from duration and offer tags
+          // Intro vs renewal: offerPhase is Play's own answer and wins. offerId and tags stay on the line
+          // item after renewals, so without offerPhase a later renewal order ID (..1 onwards) is never an intro.
           const durationHours = (startTime && expiryTime)
             ? (new Date(expiryTime).getTime() - new Date(startTime).getTime()) / (3600 * 1000)
             : 0;
-          const isIntroOffer = Boolean(
-            (offerId && String(offerId).toLowerCase().includes('intro')) ||
-            offerTags.includes('intro') ||
-            (durationHours > 0 && durationHours <= 36)
-          );
+          const offerPhase = lineItem?.offerPhase;
+          const isLaterRenewal = /\.\.[1-9]\d*$/.test(String(lineItem?.latestSuccessfulOrderId || subData.latestOrderId || ''));
+          const isIntroOffer = offerPhase
+            ? Boolean(offerPhase.introductoryPrice || offerPhase.freeTrial)
+            : !isLaterRenewal && Boolean(
+                (offerId && String(offerId).toLowerCase().includes('intro')) ||
+                offerTags.includes('intro') ||
+                (durationHours > 0 && durationHours <= 36)
+              );
 
           return {
             verified: true,
