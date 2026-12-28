@@ -4,10 +4,20 @@ Login: GitHub OIDC -> Workload Identity Federation -> short-lived token. No key 
 
 ## One-time setup
 1. Owner, in Google Cloud Shell (project `ai-prime-studio`): run `scripts/play/setup_wif.sh`.
+   It stops before changing anything if the service account has any project-level role, and names the
+   role. It removes nothing; the Owner removes the role in IAM and runs the script again.
 2. Owner, Play Console -> Users and permissions -> the `github-play-publisher` user -> App permissions, AI Prime Studio only:
    keep "View app information", "Release apps to testing tracks", "Manage testing tracks and edit tester lists",
    "Manage store presence", "View financial data" (app level, for product read-back).
    Remove "Admin (all permissions)", production release, signing, and unneeded account permissions.
+
+## Product read-back results
+Each approved price is PASS, FAIL or NOT CONFIGURED; anything but all PASS fails the workflow.
+- FAIL: wrong India price or billing period, inactive or unavailable product, wrong, inactive or
+  unapproved offer.
+- NOT CONFIGURED: missing SKU, base plan, purchase option or introductory offer.
+- Double Bonanza has two separate rows: the INR 499 weekly renewal and the INR 1, 1-day, single-cycle
+  introductory offer. Base Plan and Offer IDs are read from Play, never made up.
 
 ## Workflows (GitHub -> Actions; main only, manual only)
 | Workflow | What it does |

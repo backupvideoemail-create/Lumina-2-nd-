@@ -197,36 +197,137 @@ def set_testers(service, group, apply):
     return True
 
 
+PASS, FAIL, MISSING = "PASS", "FAIL", "NOT CONFIGURED"
+
+
 def _price(money):
     return int(money.get("units", 0)) + money.get("nanos", 0) / 1e9
 
 
-def compare_products(approved, subscriptions, one_time):
-    """Return mismatches between approved SKUs and what Play reports (India prices)."""
+def _is_inr(money, rupees):
+    return bool(money) and money.get("currencyCode") == "INR" and (
+        int(money.get("units", 0)) * 10**9 + money.get("nanos", 0) == rupees * 10**9)
+
+
+def _shown(money):
+    return f"{money.get('currencyCode')} {_price(money):g}" if money else "no price"
+
+
+def _india(configs):
+    return next((c for c in configs or [] if c.get("regionCode") == "IN"), None)
+
+
+def _plan_problems(plan, want):
+    renewing = plan.get("autoRenewingBasePlanType")
+    if not renewing:
+        return ["not an auto-renewing plan"]
     problems = []
+    if renewing.get("billingPeriodDuration") != want["period"]:
+        problems.append(f"period {renewing.get('billingPeriodDuration')}, expected {want['period']}")
+    india = _india(plan.get("regionalConfigs"))
+    if not india or not _is_inr(india.get("price"), want["priceInr"]):
+        problems.append(f"India price {_shown((india or {}).get('price'))}, expected INR {want['priceInr']}")
+    elif not india.get("newSubscriberAvailability"):
+        problems.append("not available to new subscribers in India")
+    return problems
+
+
+def _is_intro(offer, intro):
+    """Exactly one paid phase of the approved length and INR price, offered in India."""
+    phases = offer.get("phases", [])
+    if len(phases) != 1:
+        return False
+    india = _india(phases[0].get("regionalConfigs")) or {}
+    return (phases[0].get("duration") == intro["duration"]
+            and phases[0].get("recurrenceCount") == intro["recurrenceCount"]
+            and _is_inr(india.get("price"), intro["priceInr"])
+            and bool((_india(offer.get("regionalConfigs")) or {}).get("newSubscriberAvailability")))
+
+
+def _check_subscription(want, have, offers_of):
+    sku, renewal = want["productId"], f"renewal {want['period']} INR {want['priceInr']}"
+    intro = want.get("introOffer")
+    offer_item = f"introductory offer {intro['duration']} INR {intro['priceInr']}" if intro else "offers"
+    if not have:
+        return [(MISSING, sku, "product", "not found in Play")]
+    if have.get("archived"):
+        return [(FAIL, sku, "product", "archived")]
+    plans = have.get("basePlans", [])
+    active = [p for p in plans if p.get("state") == "ACTIVE"]
+    if not plans:
+        results = [(MISSING, sku, renewal, "no base plan")]
+    elif not active:
+        found = "; ".join(f"{p.get('basePlanId')} is {p.get('state')}" for p in plans)
+        wrong = [x for p in plans for x in _plan_problems(p, want)]
+        results = [(FAIL, sku, renewal, "; ".join([f"inactive: {found}"] + wrong))]
+    else:
+        wrong = [f"{p.get('basePlanId')}: {x}" for p in active for x in _plan_problems(p, want)]
+        results = [(FAIL, sku, renewal, "; ".join(wrong)) if wrong else
+                   (PASS, sku, renewal, "basePlanId " + ", ".join(p.get("basePlanId", "?") for p in active))]
+    # An offer only counts on an active base plan that renews at the approved price.
+    good = [p for p in active if not _plan_problems(p, want)]
+    offers = [(p, o) for p in active for o in offers_of(sku, p.get("basePlanId"))]
+    live = [(p, o) for p, o in offers if o.get("state") == "ACTIVE"]
+    if not intro:
+        if live:
+            ids = ", ".join(str(o.get("offerId")) for _, o in live)
+            results.append((FAIL, sku, offer_item, f"unapproved active offer(s): {ids}"))
+        return results
+    matching = [o for p, o in live if p in good and _is_intro(o, intro)]
+    others = [str(o.get("offerId")) for p, o in live if not (p in good and _is_intro(o, intro))]
+    if others:
+        results.append((FAIL, sku, offer_item, f"active offer(s) do not match: {', '.join(others)}"))
+    elif matching:
+        results.append((PASS, sku, offer_item,
+                        "offerId " + ", ".join(str(o.get("offerId")) for o in matching)))
+    elif offers:
+        found = "; ".join(f"{o.get('offerId')} is {o.get('state')}" for _, o in offers)
+        results.append((FAIL, sku, offer_item, f"inactive: {found}"))
+    else:
+        results.append((MISSING, sku, offer_item, "no offer on an active base plan"))
+    return results
+
+
+def _check_one_time(want, have):
+    sku, item = want["productId"], f"one-time INR {want['priceInr']}"
+    if not have:
+        return (MISSING, sku, item, "not found in Play")
+    options = have.get("purchaseOptions", [])
+    if not options:
+        return (MISSING, sku, item, "no purchase option")
+    active = [o for o in options if o.get("state") == "ACTIVE"]
+    problems = []
+    for option in active or options:
+        name = option.get("purchaseOptionId", "?")
+        india = _india(option.get("regionalPricingAndAvailabilityConfigs")) or {}
+        if "buyOption" not in option:
+            problems.append(f"{name}: not a buy option")
+        if not _is_inr(india.get("price"), want["priceInr"]):
+            problems.append(f"{name}: India price {_shown(india.get('price'))}")
+        elif india.get("availability") != "AVAILABLE":
+            problems.append(f"{name}: India availability {india.get('availability')}")
+    if not active:
+        states = ", ".join(str(o.get("state")) for o in options)
+        problems.insert(0, f"inactive: {states}")
+    if problems:
+        return (FAIL, sku, item, "; ".join(problems))
+    return (PASS, sku, item, "purchaseOptionId " + ", ".join(o.get("purchaseOptionId", "?") for o in active))
+
+
+def reconcile(approved, subscriptions, one_time, offers_of):
+    """One (status, sku, item, detail) row for every approved price or offer."""
     subs = {s["productId"]: s for s in subscriptions}
     ones = {p["productId"]: p for p in one_time}
+    rows = []
     for want in approved["subscriptions"]:
-        have = subs.get(want["productId"])
-        if not have:
-            problems.append(f"{want['productId']}: missing")
-            continue
-        found = [(p.get("autoRenewingBasePlanType", {}).get("billingPeriodDuration"), _price(c["price"]))
-                 for p in have.get("basePlans", []) for c in p.get("regionalConfigs", [])
-                 if c.get("regionCode") == "IN" and c.get("price")]
-        if (want["period"], want["priceInr"]) not in found:
-            problems.append(f"{want['productId']}: expected {want['period']} INR {want['priceInr']}, found {found}")
-    for want in approved["oneTime"]:
-        have = ones.get(want["productId"])
-        if not have:
-            problems.append(f"{want['productId']}: missing")
-            continue
-        found = [_price(c["price"]) for o in have.get("purchaseOptions", [])
-                 for c in o.get("regionalPricingAndAvailabilityConfigs", [])
-                 if c.get("regionCode") == "IN" and c.get("price")]
-        if want["priceInr"] not in found:
-            problems.append(f"{want['productId']}: expected INR {want['priceInr']}, found {found}")
-    return problems
+        rows += _check_subscription(want, subs.get(want["productId"]), offers_of)
+    rows += [_check_one_time(want, ones.get(want["productId"])) for want in approved["oneTime"]]
+    return rows
+
+
+def overall(rows):
+    statuses = {row[0] for row in rows}
+    return FAIL if FAIL in statuses else MISSING if MISSING in statuses else PASS
 
 
 def describe_subscriptions(subscriptions, offers_of):
@@ -255,7 +356,7 @@ def _pages(method, key, **extra):
 
 
 def check(service):
-    """Read-only report. Each area is PASS/FAIL on its own; returns True if all reads pass."""
+    """Read-only report. Returns True only if every read and every product row is PASS."""
     ok = True
 
     def area(name, func):
@@ -267,33 +368,43 @@ def check(service):
             print(f"FAIL {name}: {error}")
 
     with_edit = lambda read: lambda: _in_edit(service, read)
+
+    def tracks(edit):
+        require_internal_track(edit)
+        return [(t["track"], [(r.get("status"), r.get("versionCodes")) for r in t.get("releases", [])])
+                for t in edit.edits.tracks().list(**edit.args).execute().get("tracks", [])]
+
     area("app details", with_edit(lambda e: e.edits.details().get(**e.args).execute()
                                   .get("contactWebsite", "(no website)")))
-    area("tracks", with_edit(lambda e: [
-        (t["track"], [(r.get("status"), r.get("versionCodes")) for r in t.get("releases", [])])
-        for t in e.edits.tracks().list(**e.args).execute().get("tracks", [])]))
+    area("tracks", with_edit(tracks))
     area("listings", with_edit(lambda e: [
         l["language"] for l in e.edits.listings().list(**e.args).execute().get("listings", [])]))
 
-    def products():
+    try:
         money = service.monetization()
+        subs_api = money.subscriptions()
         approved = json.loads((ROOT / "play/approved_products.json").read_text(encoding="utf-8"))
-        problems = compare_products(
-            approved, _pages(money.subscriptions().list, "subscriptions"),
-            _pages(money.onetimeproducts().list, "oneTimeProducts"))
-        return "all 7 match" if not problems else "NOT MATCHING " + "; ".join(problems)
+        subscriptions = _pages(subs_api.list, "subscriptions")
+        cache = {}
 
-    area("products (read-back)", products)
+        def offers_of(product, plan):
+            if (product, plan) not in cache:
+                cache[product, plan] = _pages(subs_api.basePlans().offers().list, "subscriptionOffers",
+                                              productId=product, basePlanId=plan)
+            return cache[product, plan]
 
-    def plan_ids():
-        subs_api = service.monetization().subscriptions()
-        found = describe_subscriptions(
-            _pages(subs_api.list, "subscriptions"),
-            lambda product, plan: _pages(subs_api.basePlans().offers().list, "subscriptionOffers",
-                                         productId=product, basePlanId=plan))
-        return "\n" + "\n".join(found) if found else "no base plans exist yet"
-
-    area("base plan and offer IDs", plan_ids)
+        rows = reconcile(approved, subscriptions,
+                         _pages(money.onetimeproducts().list, "oneTimeProducts"), offers_of)
+        for status, sku, item, detail in rows:
+            print(f"  {status} {sku} [{item}]: {detail}")
+        result = overall(rows)
+        print(f"{result} product reconciliation (7 approved SKUs)")
+        ids = describe_subscriptions(subscriptions, offers_of)
+        print("IDs reported by Play:\n" + "\n".join(ids) if ids else "IDs reported by Play: none")
+        ok = ok and result == PASS
+    except Exception as error:
+        ok = False
+        print(f"FAIL product reconciliation: {error}")
     return ok
 
 

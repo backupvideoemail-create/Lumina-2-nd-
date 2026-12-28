@@ -10,6 +10,20 @@ REPO=$(curl -fsS "https://api.github.com/repositories/${REPO_ID}" | python3 -c '
 POOL=github-play
 PROVIDER=lumina
 
+# Fail closed, before changing anything: this account needs no project-level role at all.
+# A failed lookup also stops the script (set -e). Nothing is removed automatically.
+ROLES=$(gcloud projects get-iam-policy "$PROJECT" --flatten "bindings[].members" \
+  --filter "bindings.members:serviceAccount:${SA}" --format "value(bindings.role)")
+if [ -n "$ROLES" ]; then
+  {
+    echo "STOPPED: ${SA} has project-level role(s) on ${PROJECT}:"
+    printf '  %s\n' $ROLES
+    echo "Owner action: Google Cloud Console -> IAM & Admin -> IAM -> project ${PROJECT} -> edit ${SA}"
+    echo "-> remove the role(s) listed above, then run this script again. Nothing was changed."
+  } >&2
+  exit 1
+fi
+
 gcloud services enable androidpublisher.googleapis.com iamcredentials.googleapis.com sts.googleapis.com --project "$PROJECT"
 
 gcloud iam workload-identity-pools describe "$POOL" --project "$PROJECT" --location global >/dev/null 2>&1 ||
@@ -33,7 +47,4 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project "$PROJECT" \
   --role roles/iam.workloadIdentityUser \
   --member "principalSet://iam.googleapis.com/projects/${NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository_id/${REPO_ID}" >/dev/null
 
-echo "--- Project roles of ${SA} (this list must be empty):"
-gcloud projects get-iam-policy "$PROJECT" --flatten bindings[].members \
-  --filter "bindings.members:serviceAccount:${SA}" --format "value(bindings.role)"
 echo "--- WIF setup finished."

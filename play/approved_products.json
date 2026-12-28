@@ -1,6 +1,7 @@
 {
   "subscriptions": [
-    {"productId": "sub_double_bonanza_weekly", "period": "P1W", "priceInr": 499},
+    {"productId": "sub_double_bonanza_weekly", "period": "P1W", "priceInr": 499,
+     "introOffer": {"duration": "P1D", "recurrenceCount": 1, "priceInr": 1}},
     {"productId": "sub_weekly_creator", "period": "P1W", "priceInr": 199},
     {"productId": "sub_monthly_creator", "period": "P1M", "priceInr": 998}
   ],
