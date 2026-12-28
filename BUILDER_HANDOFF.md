@@ -5,9 +5,9 @@
 **Project:** Jai Radha Rani AI Business / AI Prime Studio  
 **Repository:** `backupvideoemail-create/Lumina-2-nd-`  
 **Default branch:** `main`  
-**Primary application builder:** Google AI Studio  
-**Google Play automation primary:** Cloud AI Account 2  
-**Google Play automation fallback:** Cloud AI Account 1  
+**Primary application & Google Play launch builder:** Google AI Studio (Primary)  
+**Deferred specialist (screenshots / proven backend gaps):** Cloud AI Account 2  
+**Read-only standby:** Cloud AI Account 1  
 **Independent coordinator/reviewer:** ChatGPT  
 **Owner / approval authority:** Owner
 
@@ -19,10 +19,10 @@
 
 | Role | Current mode | May edit implementation? |
 |---|---|---:|
-| Cloud AI Account 2 | **ACTIVE — PRIMARY** | Yes, only its assigned task/branch |
+| Google AI Studio (Primary) | **ACTIVE — SOLE PRIMARY BUILDER** | Yes, for all technically achievable launch, Android, Gradle/JUnit CI, 7-SKU/listing automation, brand assets & docs |
+| Cloud AI Account 2 | **PAUSED / DEFERRED SPECIALIST** | **No**, until Primary completes & hands off a specific gap (real runtime phone screenshots, proven backend/RTDN/WIF gaps) |
 | Cloud AI Account 1 | **STANDBY — READ ONLY** | **No**, until Owner explicitly activates takeover |
-| ChatGPT | Independent manager/reviewer | No competing implementation while Cloud 2 is active |
-| Google AI Studio | Primary application workspace | Only for separately assigned work; coordinate file ownership |
+| ChatGPT | Independent manager/reviewer | No competing implementation while Primary is active |
 
 ### Non-negotiable coordination rules
 
@@ -109,30 +109,32 @@ A later GitHub read on 27 Dec 2026 showed these open PRs:
 
 Cloud 2 (or Cloud 1 only after explicit takeover) must implement and report the following, without expanding into unrelated work:
 
-### Authentication and identity
-- Use GitHub Actions OIDC + Google Cloud Workload Identity Federation (WIF) + short-lived Service Account impersonation.
-- Do not use or request `PLAY_SERVICE_ACCOUNT_JSON`.
-- Do not generate/download a long-lived Service Account JSON private key.
-- Trust only the exact repository and intended workflow/ref/event. Do not trust forks, arbitrary branches, or untrusted pull requests.
-- Use the existing project and dedicated Service Account. Do not create another Firebase project or duplicate publisher identity.
-- Service Account must not have Project Owner, Editor, Firebase Admin, or broad project roles.
-- Play Console access must be limited to the AI Prime Studio app. Never grant Account Admin, global all-app access, or unrelated account ownership permissions.
+### Authentication and identity — P0 SECURITY STATUS
+- **WIF authentication: NOT VERIFIED / BLOCKED** (a previous WIF workflow failed at STS authentication). Mark **PASS** only after a genuine successful GitHub Actions authentication test.
+- **Project-level IAM roles: OWNER VERIFICATION REQUIRED** (previous Notion IAM evidence recorded an inherited **`Owner` (Legacy)** project-level role on `github-play-publisher@ai-prime-studio.iam.gserviceaccount.com`). Do **NOT** claim zero project-level roles; mark **PASS** only after an actual IAM read-back.
+- **Inherited `Owner` (Legacy) removal: OWNER ACTION.** Builders must never modify IAM or WIF without explicit Owner authorization.
+- Target architecture remains GitHub Actions OIDC + Google Cloud Workload Identity Federation (WIF) + short-lived Service Account impersonation. No `PLAY_SERVICE_ACCOUNT_JSON`, no downloaded JSON private keys, and numeric repo ID/branch/`workflow_dispatch` restrictions only.
+- Play Console access must be limited to the AI Prime Studio app (no Account Admin, global all-app access, or unrelated account ownership permissions).
 
-### Internal Testing upload
+### Internal Testing upload — P0 TRACK RULE
 - Manual `workflow_dispatch` only, from `main`.
-- Internal testing only: API track `qa` (Google's documented name), confirmed with `edits.tracks.list` before any write; no Production track path.
-- Draft-only release. Remove any option that can automatically complete/roll out a release.
+- Default documented Internal Testing API track is **`qa`**. Run a fresh `edits.tracks.list`, report every track returned, and **fail closed if `qa` is absent** — even if `internal` is reported — until Play Console confirms whether `internal` is a custom track or the official track. Never blindly replace `qa` with `internal`.
+- Draft-only release. No option that can automatically complete/roll out a release.
 - Require a successful Android CI run and verify exact SHA provenance against the checked-out `main` SHA.
 - Download and validate both `app-release-aab` and `release-verification-manifest` from the same CI run.
 - Fail closed for missing artifacts, mismatched SHA, invalid package, invalid version code, invalid manifest, or non-success CI.
 - No actual upload in CI/mock tests. Live draft upload requires separate explicit Owner approval.
 
+### Primary-owned 7-SKU & Store Listing automation + JUnit CI
+- **All 7 approved SKUs (`sync-products`):** dry-run, validation, idempotency, DRAFT-only creation (never inventing existing Base Plan/Offer/Purchase Option IDs, zero activation), and read-back verification. Actual catalogue writes require explicit Owner approval.
+- **Store Listing automation:** listing text, contact website, icon, Feature Graphic (`1024x500`), tester-group prep, dry-run, apply guard, and read-back verification.
+- **Android JUnit CI:** `junit:junit:4.13.2` in `android/app/build.gradle.kts` and `./gradlew testDebugUnitTest` executed inside existing GitHub Actions `android-build.yml`.
+- **Real Play Store phone screenshots:** reserved for **Cloud AI Account 2** from a real running Android build/device/emulator (zero fabricated or AI-generated screens).
+
 ### Tests and evidence
-- Add safe mocked tests for SHA/run provenance, manifest validation, draft-only status, and internal-track (`qa`) guard.
-- Keep GitHub Actions token permissions minimal.
-- Pin third-party Actions to immutable commit SHAs where practical; lock/pin dependencies.
-- Report source/unit/mock/CI/Console/API/live/device evidence separately.
-- Mock PASS or CI PASS is not proof of live Play Console upload or production readiness.
+- Safe mocked tests for SHA/run provenance, manifest validation, draft-only status, `qa`-missing/`internal`-only fail-closed guard, and 7-SKU idempotent DRAFT-only product sync.
+- Keep GitHub Actions token permissions minimal and pin third-party Play Actions to immutable 40-char commit SHAs.
+- Report source/unit/mock/CI/Console/API/live/device evidence separately. Mock PASS or CI PASS is not proof of live Play Console upload or production readiness.
 
 ---
 
@@ -290,3 +292,4 @@ The following always require explicit Owner approval:
 
 - 27 Dec 2026: Initial handoff contract prepared from the current Owner instructions, Notion Google Play Master Status/Runbook, and available repository metadata. Exact active Cloud 2 branch/head/workspace diff remain unverified and must be refreshed before implementation or takeover.
 - 28 Dec 2026: Added to the repository; checkpoint filled; track ID corrected to `qa`.
+- 28 Dec 2026 (Master Plan Execution — Primary): Ownership updated to **Google AI Studio Primary** as sole active builder with **Cloud AI Account 2** paused/deferred (reserved for genuine runtime Play Store phone screenshots and proven backend/RTDN gaps). Recorded **P0 WIF status: NOT VERIFIED / BLOCKED** (prior STS failure), **project-level IAM roles: OWNER VERIFICATION REQUIRED** (prior inherited `Owner` (Legacy) role recorded), and **inherited `Owner` (Legacy) removal: OWNER ACTION**. Enforced fail-closed `qa` verification (rejecting `internal`-only match), added Primary-owned 7-SKU DRAFT-only `sync-products` automation, added `junit:junit:4.13.2` + `testDebugUnitTest` CI step, and generated Play/Android launcher assets + `1024x500` Feature Graphic from untouched Official Logo Master v2. Note: local workspace lacks `.git`/`gh`/`java`/`python3`, so GitHub PR push, Gradle/JUnit CI, and Python unittest CI remain pending GitHub sync. Historical PR #41 checkpoint above is preserved untouched.

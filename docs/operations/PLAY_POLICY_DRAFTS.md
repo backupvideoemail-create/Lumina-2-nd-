@@ -3,10 +3,12 @@
 Sources: `AndroidManifest.xml`, `android/app/build.gradle.kts`, `public/legal/privacy-policy.html`,
 `docs/operations/PLAY_CONSOLE_RELEASE_KIT_c2505c7.md`. Not verified on a real device or against SDK disclosures.
 
-## URLs
-- Privacy Policy: `https://ai-prime-studio.ai.studio/legal/privacy-policy.html` (never the homepage)
-- Account deletion: `https://ai-prime-studio.ai.studio/legal/account-deletion.html`
-- App contact website: `https://ai-prime-studio.ai.studio`
+## URLs (Live HTTP verified 2026-12-28)
+- Privacy Policy: `https://ai-prime-studio.ai.studio/legal/privacy-policy.html` — **HTTP 200** (`Privacy Policy | AI Prime Studio`, NOT homepage)
+- Account deletion: `https://ai-prime-studio.ai.studio/legal/account-deletion.html` — **HTTP 200** (`Account and Data Deletion | AI Prime Studio`)
+- Refund Policy: `https://ai-prime-studio.ai.studio/legal/refund-policy.html` — **HTTP 200** (`Refund and Credit Policy | AI Prime Studio`)
+- Terms of Service: `https://ai-prime-studio.ai.studio/legal/terms-of-service.html` — **HTTP 200** (`Terms of Service | AI Prime Studio`)
+- App contact website: `https://ai-prime-studio.ai.studio` — **HTTP 200** (`AI Prime Studio - AI Face Swap Video, AI Avatars & AI Video Templates`)
 
 ## Data safety
 Encrypted in transit: Yes. Users can request deletion: Yes.

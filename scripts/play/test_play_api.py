@@ -59,6 +59,16 @@ class UploadTests(unittest.TestCase):
         edits.commit.assert_not_called()
         edits.delete.assert_called_once()
 
+    def test_only_internal_without_qa_fails_closed(self):
+        service, edits = fake_service([{"track": "internal"}, {"track": "alpha"}, {"track": "beta"}, {"track": "production"}])
+        with self.assertRaises(p.GuardError) as ctx:
+            p.upload(service, "media")
+        self.assertIn("internal", str(ctx.exception))
+        self.assertIn("Failing closed", str(ctx.exception))
+        edits.bundles.return_value.upload.assert_not_called()
+        edits.commit.assert_not_called()
+        edits.delete.assert_called_once()
+
 
 class ManifestTests(unittest.TestCase):
     def run_verify(self, sha=SHA, **change):
@@ -351,6 +361,87 @@ class WorkflowTests(unittest.TestCase):
         source = Path(p.__file__).read_text()
         self.assertNotRegex(source, r"track=['\"](production|beta)")
         self.assertNotRegex(source, r"['\"](completed|inProgress)['\"]\s*[,}]")
+
+
+class ProductSyncTests(unittest.TestCase):
+    def explicit_ids(self):
+        return {
+            "basePlanIds": {
+                "sub_double_bonanza_weekly": "weekly-499",
+                "sub_weekly_creator": "weekly-199",
+                "sub_monthly_creator": "monthly-998",
+            },
+            "offerIds": {"sub_double_bonanza_weekly": "intro-1rs-24h"},
+            "purchaseOptionIds": {
+                "topup_49": "buy-49",
+                "topup_99": "buy-99",
+                "topup_199": "buy-199",
+                "topup_399": "buy-399",
+            },
+        }
+
+    def test_empty_catalog_without_explicit_ids_fails_closed(self):
+        service, _ = fake_service()
+        money = service.monetization.return_value
+        money.subscriptions.return_value.list.return_value.execute.return_value = {"subscriptions": []}
+        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": []}
+        with self.assertRaises(p.GuardError):
+            p.sync_products(service, apply=True, explicit_ids=None)
+        money.subscriptions.return_value.create.assert_not_called()
+        money.onetimeproducts.return_value.patch.assert_not_called()
+
+    def test_dry_run_plans_draft_only_with_zero_writes(self):
+        service, _ = fake_service()
+        money = service.monetization.return_value
+        money.subscriptions.return_value.list.return_value.execute.return_value = {"subscriptions": []}
+        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": []}
+        result = p.sync_products(service, apply=False, explicit_ids=self.explicit_ids())
+        self.assertFalse(result["applied"])
+        creates = [a for a in result["actions"] if a["action"] == "CREATE_DRAFT"]
+        self.assertEqual(len(creates), 8)  # 3 subs + 1 intro offer + 4 one-time products
+        for item in creates:
+            if item["kind"] == "subscription":
+                self.assertEqual(item["payload"]["basePlans"][0]["state"], "DRAFT")
+                self.assertFalse(item["payload"]["basePlans"][0]["regionalConfigs"][0]["newSubscriberAvailability"])
+            elif item["kind"] == "offer":
+                self.assertEqual(item["payload"]["state"], "DRAFT")
+            else:
+                self.assertEqual(item["payload"]["purchaseOptions"][0]["state"], "DRAFT")
+        money.subscriptions.return_value.create.assert_not_called()
+        money.onetimeproducts.return_value.patch.assert_not_called()
+
+    def test_existing_matching_catalog_is_idempotent_zero_writes(self):
+        _, subs, ones, offers = good_catalog()
+        service, _ = fake_service()
+        money = service.monetization.return_value
+        api = money.subscriptions.return_value
+        api.list.return_value.execute.return_value = {"subscriptions": subs}
+        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": ones}
+        api.basePlans.return_value.offers.return_value.list.side_effect = lambda **kw: MagicMock(
+            execute=lambda: {"subscriptionOffers": offers.get(kw["productId"], [])})
+        result = p.sync_products(service, apply=True, explicit_ids=self.explicit_ids())
+        self.assertFalse(result["applied"])
+        self.assertEqual(result["created"], 0)
+        api.create.assert_not_called()
+        money.onetimeproducts.return_value.patch.assert_not_called()
+
+    def test_conflict_blocks_overwrite(self):
+        _, subs, ones, offers = good_catalog()
+        subs[0]["basePlans"][0]["regionalConfigs"][0]["price"] = inr(599)
+        service, _ = fake_service()
+        money = service.monetization.return_value
+        api = money.subscriptions.return_value
+        api.list.return_value.execute.return_value = {"subscriptions": subs}
+        money.onetimeproducts.return_value.list.return_value.execute.return_value = {"oneTimeProducts": ones}
+        api.basePlans.return_value.offers.return_value.list.side_effect = lambda **kw: MagicMock(
+            execute=lambda: {"subscriptionOffers": offers.get(kw["productId"], [])})
+        with self.assertRaises(p.GuardError):
+            p.sync_products(service, apply=True, explicit_ids=self.explicit_ids())
+        api.create.assert_not_called()
+
+    def test_no_activate_calls_in_play_api(self):
+        source = Path(p.__file__).read_text()
+        self.assertNotIn(".activate(", source)
 
 
 if __name__ == "__main__":

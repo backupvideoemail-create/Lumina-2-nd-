@@ -53,7 +53,7 @@ export const Logo: React.FC<LogoProps> = ({
     <div className={`flex items-center gap-2.5 select-none ${className}`}>
       {/*
         Official AI Prime Studio logo (static PNG, optimized 512px derivative of
-        public/brand/AI-Prime-Studio-Official-Logo-Master-v2.png). The artwork is never redrawn,
+        docs/brand/AI-Prime-Studio-Official-Logo-Master-v2.png). The artwork is never redrawn,
         cropped, stretched or recoloured: it is shown whole with object-contain on its own black canvas.
         The rotating golden light lives in a SEPARATE layer behind the image and only shows as a thin
         ring/halo around it, so it never covers or alters the logo pixels.

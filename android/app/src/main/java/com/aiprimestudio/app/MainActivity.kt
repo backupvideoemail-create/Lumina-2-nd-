@@ -10,6 +10,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.*
@@ -72,10 +75,29 @@ fun MainAppNavHost(
     val authToken by repository.token.collectAsState()
     val isBillingReady by billingManager.isReady.collectAsState()
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     // Reconcile unconsumed/unverified Play purchases automatically after startup session restore or fresh sign-in
     LaunchedEffect(currentUser?.id, authToken, isBillingReady) {
         if (currentUser != null && !authToken.isNullOrBlank() && isBillingReady) {
             billingManager.restorePurchases(userTriggered = false)
+        }
+    }
+
+    // Re-query Google Play purchases whenever the app returns to foreground (deduplicated inside BillingManager)
+    DisposableEffect(lifecycleOwner, currentUser?.id, authToken, isBillingReady) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                currentUser != null &&
+                !authToken.isNullOrBlank() &&
+                isBillingReady
+            ) {
+                billingManager.refreshOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

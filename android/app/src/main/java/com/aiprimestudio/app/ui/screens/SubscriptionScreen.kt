@@ -1,6 +1,9 @@
 package com.aiprimestudio.app.ui.screens
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +16,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,7 +30,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.ProductDetails
+import com.aiprimestudio.app.billing.ApprovedPlayCatalog
 import com.aiprimestudio.app.billing.BillingManager
+import com.aiprimestudio.app.billing.BillingValidationPolicy
+import com.aiprimestudio.app.billing.PricingPhaseSnapshot
+import com.aiprimestudio.app.billing.SubscriptionOfferSnapshot
 import com.aiprimestudio.app.data.repository.AppRepository
 import com.aiprimestudio.app.ui.theme.*
 
@@ -55,114 +63,64 @@ private data class ResolvedPlaySubDisplay(
     val primaryPrice: String,
     val periodSummary: String,
     val disclosureText: String,
-    val ctaLabel: String
+    val ctaLabel: String,
+    val isOfferValid: Boolean,
+    val validationError: String? = null
 )
-
-private fun formatIsoBillingPeriod(isoPeriod: String?): String {
-    return when (isoPeriod?.uppercase()) {
-        "P1D" -> "24 hours"
-        "P1W", "P7D" -> "7 days"
-        "P1M" -> "month"
-        "P1Y" -> "year"
-        else -> isoPeriod?.takeIf { it.isNotBlank() } ?: "billing cycle"
-    }
-}
-
-private fun formatIsoShortPeriod(isoPeriod: String?): String {
-    return when (isoPeriod?.uppercase()) {
-        "P1D" -> "24h"
-        "P1W", "P7D" -> "week"
-        "P1M" -> "month"
-        "P1Y" -> "year"
-        else -> formatIsoBillingPeriod(isoPeriod)
-    }
-}
 
 private fun resolvePlaySubscriptionDisplay(
     productDetails: ProductDetails?,
     plan: PlayPlan
 ): ResolvedPlaySubDisplay {
-    val offers = productDetails?.subscriptionOfferDetails
-    if (offers.isNullOrEmpty()) {
-        val fallbackCta = when (plan.id) {
-            "sub_double_bonanza_weekly" -> "Subscribe · ₹1 Today (then ₹499/week)"
-            "sub_weekly_creator" -> "Subscribe · ₹199/week"
-            "sub_monthly_creator" -> "Subscribe · ₹998/month"
-            else -> "Subscribe on Google Play"
-        }
+    if (productDetails == null) {
         return ResolvedPlaySubDisplay(
             primaryPrice = plan.price,
             periodSummary = plan.period,
             disclosureText = plan.disclosureText,
-            ctaLabel = fallbackCta
+            ctaLabel = "Loading Google Play offer...",
+            isOfferValid = false,
+            validationError = null
         )
     }
 
-    if (plan.id == "sub_double_bonanza_weekly") {
-        val matchingIntroOffer = offers.find { offer ->
-            offer.pricingPhases.pricingPhaseList.any { phase ->
-                phase.priceAmountMicros == 1_000_000L &&
-                    (phase.billingCycleCount == 1 || phase.billingPeriod == "P1D")
+    val offerSnapshots = productDetails.subscriptionOfferDetails.orEmpty().map { offer ->
+        SubscriptionOfferSnapshot(
+            offerToken = offer.offerToken,
+            phases = offer.pricingPhases.pricingPhaseList.map { phase ->
+                PricingPhaseSnapshot(
+                    currencyCode = phase.priceCurrencyCode,
+                    priceAmountMicros = phase.priceAmountMicros,
+                    formattedPrice = phase.formattedPrice,
+                    billingPeriod = phase.billingPeriod,
+                    billingCycleCount = phase.billingCycleCount
+                )
             }
-        } ?: offers.first()
+        )
+    }
+    val validated = BillingValidationPolicy.validateSubscriptionOffers(plan.id, offerSnapshots)
 
-        val phases = matchingIntroOffer.pricingPhases.pricingPhaseList
-        val introPhase = phases.firstOrNull()
-        val recurringPhase = phases.lastOrNull()
-        val introPrice = introPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: plan.price
-        val recurringPrice = recurringPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: "₹499"
-        val recurringLong = formatIsoBillingPeriod(recurringPhase?.billingPeriod ?: "P1W")
-        val recurringShort = formatIsoShortPeriod(recurringPhase?.billingPeriod ?: "P1W")
-        val hasMultiPhaseIntro = phases.size > 1 && introPhase != null && introPhase.priceAmountMicros == 1_000_000L
-
-        return if (hasMultiPhaseIntro) {
-            val introShort = formatIsoShortPeriod(introPhase?.billingPeriod ?: "P1D")
-            val introLong = formatIsoBillingPeriod(introPhase?.billingPeriod ?: "P1D")
-            ResolvedPlaySubDisplay(
-                primaryPrice = introPrice,
-                periodSummary = "$introShort Intro, then $recurringPrice/$recurringShort",
-                disclosureText = "$introPrice for the first $introLong, then $recurringPrice every $recurringLong until cancelled. Auto-renews. Intro credits expire after 24 hours; each verified renewal grants 400 credits valid for 7 days.",
-                ctaLabel = "Subscribe · $introPrice Today (then $recurringPrice/$recurringShort)"
-            )
-        } else {
-            ResolvedPlaySubDisplay(
-                primaryPrice = recurringPrice,
-                periodSummary = "$recurringPrice/$recurringShort Recurring",
-                disclosureText = "$recurringPrice every $recurringLong until cancelled. Auto-renews. Each verified renewal grants 400 credits valid for 7 days.",
-                ctaLabel = "Subscribe · $recurringPrice/$recurringShort"
-            )
-        }
+    if (!validated.isValid) {
+        return ResolvedPlaySubDisplay(
+            primaryPrice = "Unavailable",
+            periodSummary = plan.period,
+            disclosureText = validated.reason ?: plan.disclosureText,
+            ctaLabel = if (plan.id == ApprovedPlayCatalog.SUB_DOUBLE_BONANZA_WEEKLY) {
+                "Intro Offer Unavailable"
+            } else {
+                "Offer Unavailable"
+            },
+            isOfferValid = false,
+            validationError = validated.reason
+        )
     }
 
-    val baseOffer = offers.first()
-    val recurringPhase = baseOffer.pricingPhases.pricingPhaseList.lastOrNull()
-    val localizedPrice = recurringPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: plan.price
-    val longPeriod = formatIsoBillingPeriod(
-        recurringPhase?.billingPeriod ?: if (plan.id == "sub_monthly_creator") "P1M" else "P1W"
-    )
-    val shortPeriod = formatIsoShortPeriod(
-        recurringPhase?.billingPeriod ?: if (plan.id == "sub_monthly_creator") "P1M" else "P1W"
-    )
-    val creditClause = when (plan.id) {
-        "sub_weekly_creator" -> "230 credits per paid cycle, valid for 7 days"
-        "sub_monthly_creator" -> "1,200 credits per paid cycle, valid for 30 days"
-        else -> plan.creditSubtitle
-    }
-    val periodHeadline = when (plan.id) {
-        "sub_weekly_creator" -> "7 Days Recurring · $localizedPrice"
-        "sub_monthly_creator" -> "30 Days Recurring · $localizedPrice"
-        else -> "$longPeriod Recurring"
-    }
-    val disclosure = if (shortPeriod == "month") {
-        "$localizedPrice per month. $creditClause. Auto-renews until cancelled."
-    } else {
-        "$localizedPrice every $longPeriod. $creditClause. Auto-renews until cancelled."
-    }
     return ResolvedPlaySubDisplay(
-        primaryPrice = localizedPrice,
-        periodSummary = periodHeadline,
-        disclosureText = disclosure,
-        ctaLabel = "Subscribe · $localizedPrice/$shortPeriod"
+        primaryPrice = validated.primaryPrice.ifBlank { plan.price },
+        periodSummary = validated.periodSummary.ifBlank { plan.period },
+        disclosureText = validated.disclosureText.ifBlank { plan.disclosureText },
+        ctaLabel = validated.ctaLabel.ifBlank { "Subscribe on Google Play" },
+        isOfferValid = true,
+        validationError = null
     )
 }
 
@@ -176,6 +134,13 @@ fun SubscriptionScreen(
     val activity = context as? Activity
     val user by repository.currentUser.collectAsState()
     val authToken by repository.token.collectAsState()
+    val currentSubscription by repository.currentSubscription.collectAsState()
+    val isBillingReady by billingManager.isReady.collectAsState()
+    val isLoadingProducts by billingManager.isLoadingProducts.collectAsState()
+    val catalogLoaded by billingManager.catalogLoaded.collectAsState()
+    val billingError by billingManager.billingError.collectAsState()
+    val isRestoring by billingManager.isRestoring.collectAsState()
+    val activeOwnedSubscriptionIds by billingManager.activeOwnedSubscriptionIds.collectAsState()
     val productDetailsList by billingManager.productDetailsList.collectAsState()
     val purchaseStatus by billingManager.purchaseStatus.collectAsState()
 
@@ -196,34 +161,34 @@ fun SubscriptionScreen(
             title = "Double Bonanza",
             price = "₹1",
             priceValue = 1,
-            period = "24h Intro, then ₹499/week",
+            period = "₹1 for 24 hours, then ₹499 every 7 days",
             credits = 40,
             creditSubtitle = "40 credits for 24h, then 400 credits / 7 days",
-            badge = "TRAIL OFFER",
+            badge = "INTRO OFFER",
             isPopular = true,
-            disclosureText = "₹1 for the first 24 hours, then ₹499 every 7 days until cancelled. Auto-renews. Intro credits expire after 24 hours; each verified renewal grants 400 credits valid for 7 days."
+            disclosureText = "₹1 for 24 hours, then ₹499 every 7 days until cancelled. Paid introductory offer (not a free trial). Auto-renews. Intro credits expire after 24 hours; each verified renewal grants 400 credits valid for 7 days."
         ),
         PlayPlan(
             id = "sub_weekly_creator",
             title = "Creator Weekly",
             price = "₹199",
             priceValue = 199,
-            period = "7 Days Recurring",
+            period = "₹199 per 7 days",
             credits = 230,
             creditSubtitle = "230 credits per paid cycle, valid for 7 days",
             badge = "WEEKLY",
-            disclosureText = "₹199 every 7 days. 230 credits per paid cycle, valid for 7 days. Auto-renews until cancelled."
+            disclosureText = "₹199 per 7 days. 230 credits per paid cycle, valid for 7 days. Auto-renews until cancelled."
         ),
         PlayPlan(
             id = "sub_monthly_creator",
             title = "Creator Monthly",
             price = "₹998",
             priceValue = 998,
-            period = "30 Days Recurring",
+            period = "₹998 per month",
             credits = 1200,
             creditSubtitle = "1,200 credits per paid cycle, valid for 30 days",
             badge = "BEST VALUE",
-            disclosureText = "₹998 per month. 1,200 credits per paid cycle, valid for 30 days. Auto-renews until cancelled."
+            disclosureText = "₹998 per month; credits valid for 30 days. 1,200 credits per paid cycle. Auto-renews monthly until cancelled."
         )
     )
 
@@ -258,11 +223,31 @@ fun SubscriptionScreen(
         )
     )
 
+    val activeSubscriptionConflict = BillingValidationPolicy.resolveActiveSubscriptionConflict(
+        ownedActiveProductIds = activeOwnedSubscriptionIds,
+        serverSubscriptionStatus = currentSubscription?.status,
+        serverSubscriptionPlanId = currentSubscription?.planId
+    )
+
     val currentSelectedPlan = plans.find { it.id == selectedPlanId } ?: plans[0]
     val matchingProduct = productDetailsList.find {
         it.productId == selectedPlanId && it.productType == BillingClient.ProductType.SUBS
     }
     val selectedDisplay = resolvePlaySubscriptionDisplay(matchingProduct, currentSelectedPlan)
+
+    fun openManageSubscriptions(productId: String? = null) {
+        val url = billingManager.buildManageSubscriptionUrl(productId)
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            billingManager.setStatusMessage("Open Google Play Store > Payments & Subscriptions to manage your plan.")
+        } catch (_: Throwable) {
+            billingManager.setStatusMessage("Unable to open Google Play Subscriptions right now.")
+        }
+    }
 
     fun handlePurchaseLaunch(productDetails: ProductDetails) {
         if (!isSignedIn) {
@@ -278,6 +263,8 @@ fun SubscriptionScreen(
                 productDetails = productDetails,
                 obfuscatedAccountId = user?.id?.take(64)
             )
+        } else {
+            billingManager.setStatusMessage("Unable to open Google Play checkout from this screen.")
         }
     }
 
@@ -363,6 +350,90 @@ fun SubscriptionScreen(
             }
         }
 
+        if (billingError != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF3A1D1D)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFFE57373).copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = billingError ?: "",
+                        fontSize = 11.sp,
+                        color = Color(0xFFFFCDD2),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(onClick = { billingManager.retryConnectionAndProducts() }) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Retry",
+                            tint = AmberGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Retry",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AmberGold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isSignedIn && activeSubscriptionConflict != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = EmeraldSuccess.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, EmeraldSuccess.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Active Subscription Detected",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldSuccess
+                    )
+                    Text(
+                        text = activeSubscriptionConflict,
+                        fontSize = 11.sp,
+                        color = TextPrimary,
+                        lineHeight = 15.sp
+                    )
+                    OutlinedButton(
+                        onClick = { openManageSubscriptions() },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Manage Subscription on Google Play",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AmberGold
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
 
         // Feature list
@@ -428,13 +499,14 @@ fun SubscriptionScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Plan Selection Cards (using Google Play localized pricing when available)
+        // Plan Selection Cards (strictly validated against Google Play ProductDetails)
         plans.forEach { plan ->
             val isSelected = plan.id == selectedPlanId
             val borderColor = if (isSelected) AmberPrimary else CardBorder
             val planProduct = productDetailsList.find {
                 it.productId == plan.id && it.productType == BillingClient.ProductType.SUBS
             }
+            val planValidated = planProduct?.let { billingManager.validateSubscriptionProduct(it) }
             val planDisplay = resolvePlaySubscriptionDisplay(planProduct, plan)
 
             Card(
@@ -492,13 +564,21 @@ fun SubscriptionScreen(
                             fontSize = 11.sp,
                             color = TextSecondary
                         )
+
+                        if (catalogLoaded && planValidated != null && !planValidated.isValid) {
+                            Text(
+                                text = "Offer unavailable for this account or price mismatch",
+                                fontSize = 10.sp,
+                                color = Color(0xFFFFAB91)
+                            )
+                        }
                     }
 
                     Text(
                         text = planDisplay.primaryPrice,
-                        fontSize = 22.sp,
+                        fontSize = if (planDisplay.primaryPrice == "Unavailable") 13.sp else 22.sp,
                         fontWeight = FontWeight.Black,
-                        color = if (isSelected) AmberGold else TextPrimary
+                        color = if (isSelected && planDisplay.isOfferValid) AmberGold else TextPrimary
                     )
                 }
             }
@@ -529,17 +609,36 @@ fun SubscriptionScreen(
 
         val isIntroEligible = if (selectedPlanId == "sub_double_bonanza_weekly" && matchingProduct != null) {
             billingManager.isIntroOfferAvailable(matchingProduct)
-        } else true
+        } else {
+            selectedDisplay.isOfferValid
+        }
 
-        // Google Play Subscription Purchase CTA (guarded by Google Sign-In)
-        val subButtonReady = !isSignedIn || (matchingProduct != null && isIntroEligible)
+        // Google Play Subscription Purchase CTA (guarded by Google Sign-In, strict validation, and active-sub check)
+        val subButtonReady = !isSignedIn || (
+            isBillingReady &&
+                matchingProduct != null &&
+                selectedDisplay.isOfferValid &&
+                isIntroEligible &&
+                activeSubscriptionConflict == null
+            )
+
+        val subButtonLabel = when {
+            !isSignedIn -> "Sign in with Google first"
+            activeSubscriptionConflict != null -> "Manage Existing Subscription"
+            !isBillingReady || isLoadingProducts -> "Connecting to Google Play..."
+            matchingProduct == null -> if (billingError != null) "Play Catalog Unavailable" else "Plan Unavailable on Google Play"
+            selectedPlanId == "sub_double_bonanza_weekly" && !isIntroEligible -> "₹1 Intro Offer Unavailable"
+            !selectedDisplay.isOfferValid -> "Offer Unavailable on Google Play"
+            else -> selectedDisplay.ctaLabel
+        }
+
         Button(
             onClick = {
                 if (!isSignedIn) {
                     guestWarning = "Sign in with Google first"
                     billingManager.setStatusMessage("Sign in with Google first")
                     onNavigateToProfile()
-                } else if (matchingProduct != null) {
+                } else if (matchingProduct != null && subButtonReady) {
                     handlePurchaseLaunch(matchingProduct)
                 }
             },
@@ -563,18 +662,11 @@ fun SubscriptionScreen(
                     tint = if (subButtonReady) Color.Black else TextMuted
                 )
                 Text(
-                    text = if (!isSignedIn) {
-                        "Sign in with Google first"
-                    } else if (matchingProduct == null) {
-                        "Connecting to Google Play..."
-                    } else if (selectedPlanId == "sub_double_bonanza_weekly" && !isIntroEligible) {
-                        "Intro Offer Already Claimed"
-                    } else {
-                        selectedDisplay.ctaLabel
-                    },
-                    fontSize = 15.sp,
+                    text = subButtonLabel,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Black,
-                    color = if (subButtonReady) Color.Black else TextMuted
+                    color = if (subButtonReady) Color.Black else TextMuted,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -636,8 +728,14 @@ fun SubscriptionScreen(
             val matchingTopUp = productDetailsList.find {
                 it.productId == pack.id && it.productType == BillingClient.ProductType.INAPP
             }
+            val validatedTopUp = matchingTopUp?.let { billingManager.validateTopUpProduct(it) }
             val localizedPrice = matchingTopUp?.oneTimePurchaseOfferDetails?.formattedPrice
-            val canPurchaseTopUp = matchingTopUp != null && (!isSignedIn || activity != null)
+            val isTopUpValid = matchingTopUp != null && validatedTopUp?.isValid == true
+            val canPurchaseTopUp = if (!isSignedIn) {
+                true
+            } else {
+                isBillingReady && isTopUpValid && activity != null
+            }
 
             Card(
                 shape = RoundedCornerShape(14.dp),
@@ -683,6 +781,13 @@ fun SubscriptionScreen(
                             fontSize = 11.sp,
                             color = TextSecondary
                         )
+                        if (matchingTopUp != null && !isTopUpValid) {
+                            Text(
+                                text = "Price unavailable or mismatch on Google Play",
+                                fontSize = 10.sp,
+                                color = Color(0xFFFFAB91)
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(10.dp))
@@ -693,11 +798,11 @@ fun SubscriptionScreen(
                                 guestWarning = "Sign in with Google first"
                                 billingManager.setStatusMessage("Sign in with Google first")
                                 onNavigateToProfile()
-                            } else if (matchingTopUp != null) {
+                            } else if (matchingTopUp != null && isTopUpValid) {
                                 handlePurchaseLaunch(matchingTopUp)
                             }
                         },
-                        enabled = matchingTopUp != null && canPurchaseTopUp,
+                        enabled = canPurchaseTopUp,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AmberGold,
                             disabledContainerColor = ObsidianBackground
@@ -707,13 +812,15 @@ fun SubscriptionScreen(
                     ) {
                         Text(
                             text = when {
-                                matchingTopUp == null -> "${pack.fallbackPrice} · Syncing"
                                 !isSignedIn -> "Sign In · ${localizedPrice ?: pack.fallbackPrice}"
-                                else -> "Buy ${localizedPrice ?: pack.fallbackPrice}"
+                                !isBillingReady || isLoadingProducts -> "${pack.fallbackPrice} · Syncing"
+                                matchingTopUp == null -> "Unavailable"
+                                !isTopUpValid -> "Unavailable"
+                                else -> "Buy ${localizedPrice ?: validatedTopUp?.localizedPrice ?: pack.fallbackPrice}"
                             },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Black,
-                            color = if (matchingTopUp != null) Color.Black else TextMuted
+                            color = if (canPurchaseTopUp) Color.Black else TextMuted
                         )
                     }
                 }
@@ -722,23 +829,40 @@ fun SubscriptionScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        TextButton(
-            onClick = {
-                if (!isSignedIn) {
-                    guestWarning = "Sign in with Google first"
-                    billingManager.setStatusMessage("Sign in with Google first")
-                    onNavigateToProfile()
-                } else {
-                    billingManager.restorePurchases(userTriggered = true)
-                }
-            }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Restore Purchases",
-                fontSize = 12.sp,
-                color = TextSecondary,
-                fontWeight = FontWeight.SemiBold
-            )
+            TextButton(
+                enabled = !isRestoring,
+                onClick = {
+                    if (!isSignedIn) {
+                        guestWarning = "Sign in with Google first"
+                        billingManager.setStatusMessage("Sign in with Google first")
+                        onNavigateToProfile()
+                    } else {
+                        billingManager.restorePurchases(userTriggered = true)
+                    }
+                }
+            ) {
+                Text(
+                    text = if (isRestoring) "Restoring..." else "Restore Purchases",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Text(text = "·", color = TextMuted, fontSize = 12.sp)
+
+            TextButton(onClick = { openManageSubscriptions() }) {
+                Text(
+                    text = "Manage Subscription",
+                    fontSize = 12.sp,
+                    color = AmberGold,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))

@@ -216,6 +216,19 @@ jobs:
           chmod 644 android/app/debug.keystore
           ls -la android/app/debug.keystore
 
+      - name: Run Android Unit Tests (BillingPolicyTest)
+        run: |
+          cd android
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Upload Android Unit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-test-reports
+          path: android/app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+
       - name: Build Android Debug APK
         run: |
           cd android

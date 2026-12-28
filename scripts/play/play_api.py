@@ -1,10 +1,12 @@
-"""Google Play Developer API tool for one app. Commands: check, upload, listing, testers.
+"""Google Play Developer API tool for one app. Commands: check, upload, listing, testers, sync-products, verify-build.
 
 Authentication: a short-lived access token in PLAY_ACCESS_TOKEN (from GitHub OIDC +
 Workload Identity Federation). No key files are read or written.
 
 Hard limits, by construction: no production/open-testing track writes, releases are
-drafts only, and no product, price, order, purchase or refund writes.
+drafts only, track 'qa' is verified strictly (fails closed if only 'internal' exists),
+and product creation is dry-run/DRAFT-only (zero activation, zero invented existing IDs,
+zero order, purchase, or refund writes).
 """
 import argparse
 import hashlib
@@ -65,12 +67,26 @@ class Edit:
 
 
 def require_internal_track(edit):
+    """Verify the documented default Internal Testing track ('qa') strictly.
+
+    Never blindly upload to 'internal' when 'qa' is absent because 'internal' may be
+    a custom or unverified track until reconciled directly against Play Console.
+    """
     tracks = edit.edits.tracks().list(**edit.args).execute().get("tracks", [])
-    print(f"tracks reported by Play: {sorted(t.get('track', '?') for t in tracks)}")
+    names = sorted(t.get("track", "?") for t in tracks)
+    print(f"tracks reported by Play: {names}")
+    for track in tracks:
+        releases = [(r.get("status"), r.get("versionCodes")) for r in track.get("releases", [])]
+        print(f"  track={track.get('track', '?')} releases={releases}")
     for track in tracks:
         if track.get("track") == INTERNAL_TRACK:
             return track
-    names = sorted(t.get("track", "?") for t in tracks)
+    if "internal" in names:
+        raise GuardError(
+            f"Internal testing track '{INTERNAL_TRACK}' not found, while track 'internal' IS reported "
+            f"(all tracks: {names}). Failing closed: do NOT upload to 'internal' until Play Console "
+            "confirms whether it is a custom track or the official Internal testing track."
+        )
     raise GuardError(f"Internal testing track '{INTERNAL_TRACK}' not found. Tracks: {names}")
 
 
@@ -344,6 +360,315 @@ def describe_subscriptions(subscriptions, offers_of):
     return lines
 
 
+# Approved Subscription Source credit & expiry metadata for all 7 locked SKUs.
+# Financial prices and periods are loaded authoritatively from play/approved_products.json.
+APPROVED_CATALOG_METADATA = {
+    "sub_double_bonanza_weekly": {
+        "title": "Double Bonanza Weekly",
+        "benefits": "400 credits valid 7 days per renewal; ₹1 paid intro gives 40 credits valid 24h",
+        "credits": 400,
+        "validity": "7 days",
+        "introCredits": 40,
+        "introValidity": "24 hours",
+    },
+    "sub_weekly_creator": {
+        "title": "Creator Weekly",
+        "benefits": "230 credits per paid 7-day cycle, valid for 7 days",
+        "credits": 230,
+        "validity": "7 days",
+    },
+    "sub_monthly_creator": {
+        "title": "Creator Monthly",
+        "benefits": "1,200 credits per paid monthly cycle, valid for 30 days",
+        "credits": 1200,
+        "validity": "30 days",
+    },
+    "topup_49": {"title": "Starter Top-Up (45 Credits)", "credits": 45, "validity": "never expires"},
+    "topup_99": {"title": "Creator Top-Up (95 Credits)", "credits": 95, "validity": "never expires"},
+    "topup_199": {"title": "Power Top-Up (200 Credits)", "credits": 200, "validity": "never expires"},
+    "topup_399": {"title": "Studio Top-Up (420 Credits)", "credits": 420, "validity": "never expires"},
+}
+
+REGIONS_VERSION = "2022/02"
+VALID_PLAY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
+def _inr_money(rupees):
+    return {"currencyCode": "INR", "units": str(int(rupees)), "nanos": 0}
+
+
+def _validate_explicit_id(value, label):
+    if not value or not VALID_PLAY_ID_RE.fullmatch(str(value)):
+        raise GuardError(f"Invalid explicit {label}: {value!r} (must match lowercase Play ID rules).")
+    return str(value)
+
+
+def _draft_subscription_body(want, base_plan_id):
+    meta = APPROVED_CATALOG_METADATA[want["productId"]]
+    return {
+        "packageName": PACKAGE,
+        "productId": want["productId"],
+        "basePlans": [{
+            "basePlanId": base_plan_id,
+            "state": "DRAFT",
+            "autoRenewingBasePlanType": {
+                "billingPeriodDuration": want["period"],
+                "gracePeriodDuration": "P3D",
+            },
+            "regionalConfigs": [{
+                "regionCode": "IN",
+                "newSubscriberAvailability": False,
+                "price": _inr_money(want["priceInr"]),
+            }],
+        }],
+        "listings": [{
+            "languageCode": "en-IN",
+            "title": meta["title"],
+            "description": meta["benefits"],
+        }],
+    }
+
+
+def _draft_intro_offer_body(want, base_plan_id, offer_id):
+    intro = want["introOffer"]
+    return {
+        "packageName": PACKAGE,
+        "productId": want["productId"],
+        "basePlanId": base_plan_id,
+        "offerId": offer_id,
+        "state": "DRAFT",
+        "regionalConfigs": [{
+            "regionCode": "IN",
+            "newSubscriberAvailability": False,
+        }],
+        "phases": [{
+            "recurrenceCount": intro["recurrenceCount"],
+            "duration": intro["duration"],
+            "regionalConfigs": [{
+                "regionCode": "IN",
+                "price": _inr_money(intro["priceInr"]),
+            }],
+        }],
+    }
+
+
+def _draft_one_time_body(want, purchase_option_id):
+    meta = APPROVED_CATALOG_METADATA[want["productId"]]
+    return {
+        "packageName": PACKAGE,
+        "productId": want["productId"],
+        "purchaseOptions": [{
+            "purchaseOptionId": purchase_option_id,
+            "state": "DRAFT",
+            "buyOption": {"legacyCompatible": True},
+            "regionalPricingAndAvailabilityConfigs": [{
+                "regionCode": "IN",
+                "availability": "NO_LONGER_AVAILABLE",
+                "price": _inr_money(want["priceInr"]),
+            }],
+        }],
+        "listings": [{
+            "languageCode": "en-IN",
+            "title": meta["title"],
+            "description": f"{meta['credits']} credits ({meta['validity']}). One-time purchase.",
+        }],
+    }
+
+
+def plan_product_sync(approved, subscriptions, one_time, offers_of, explicit_ids=None):
+    """Build an idempotent, DRAFT-only creation plan for all 7 approved SKUs.
+
+    Never invents existing Base Plan IDs, Offer IDs, or Purchase Option IDs, and
+    never overwrites conflicting financial records or activates monetization.
+    """
+    explicit = explicit_ids or {}
+    base_plan_ids = explicit.get("basePlanIds") or {}
+    offer_ids = explicit.get("offerIds") or {}
+    purchase_option_ids = explicit.get("purchaseOptionIds") or {}
+
+    subs = {s["productId"]: s for s in subscriptions}
+    ones = {p["productId"]: p for p in one_time}
+    actions = []
+
+    for want in approved["subscriptions"]:
+        sku = want["productId"]
+        have = subs.get(sku)
+        existing_plans = (have or {}).get("basePlans", [])
+        matching_bp_id = None
+
+        if have and have.get("archived"):
+            actions.append({"action": "CONFLICT", "kind": "subscription", "sku": sku,
+                            "detail": "Subscription is archived in Play Console."})
+            continue
+
+        if existing_plans:
+            good_plans = [p for p in existing_plans if not _plan_problems(p, want)]
+            if good_plans:
+                matching_bp_id = good_plans[0].get("basePlanId")
+                actions.append({"action": "SKIP", "kind": "subscription", "sku": sku,
+                                "basePlanId": matching_bp_id,
+                                "detail": f"Matches approved {want['period']} INR {want['priceInr']} (state={good_plans[0].get('state')})"})
+            else:
+                actions.append({"action": "CONFLICT", "kind": "subscription", "sku": sku,
+                                "detail": f"Existing base plan(s) do not match approved {want['period']} INR {want['priceInr']}"})
+                continue
+        else:
+            bp_id = base_plan_ids.get(sku)
+            if not bp_id:
+                actions.append({"action": "REQUIRES_EXPLICIT_ID", "kind": "subscription", "sku": sku,
+                                "detail": f"Provide Owner-approved basePlanIds.{sku} (never invented automatically)"})
+                continue
+            matching_bp_id = _validate_explicit_id(bp_id, f"basePlanIds.{sku}")
+            actions.append({"action": "CREATE_DRAFT", "kind": "subscription", "sku": sku,
+                            "basePlanId": matching_bp_id,
+                            "payload": _draft_subscription_body(want, matching_bp_id),
+                            "detail": f"DRAFT subscription + base plan ({want['period']} INR {want['priceInr']})"})
+
+        intro = want.get("introOffer")
+        if intro and matching_bp_id:
+            existing_offers = offers_of(sku, matching_bp_id) if existing_plans else []
+            if existing_offers:
+                good_offers = [
+                    o for o in existing_offers
+                    if len(o.get("phases", [])) == 1
+                    and o["phases"][0].get("duration") == intro["duration"]
+                    and o["phases"][0].get("recurrenceCount") == intro["recurrenceCount"]
+                    and _is_inr((_india(o["phases"][0].get("regionalConfigs")) or {}).get("price"), intro["priceInr"])
+                ]
+                if good_offers:
+                    actions.append({"action": "SKIP", "kind": "offer", "sku": sku,
+                                    "basePlanId": matching_bp_id,
+                                    "offerId": good_offers[0].get("offerId"),
+                                    "detail": f"Matches approved intro {intro['duration']} INR {intro['priceInr']}"})
+                else:
+                    actions.append({"action": "CONFLICT", "kind": "offer", "sku": sku,
+                                    "basePlanId": matching_bp_id,
+                                    "detail": "Existing offer(s) do not match approved ₹1 P1D single-cycle intro"})
+            else:
+                oid = offer_ids.get(sku)
+                if not oid:
+                    actions.append({"action": "REQUIRES_EXPLICIT_ID", "kind": "offer", "sku": sku,
+                                    "basePlanId": matching_bp_id,
+                                    "detail": f"Provide Owner-approved offerIds.{sku} (never invented automatically)"})
+                else:
+                    valid_oid = _validate_explicit_id(oid, f"offerIds.{sku}")
+                    actions.append({"action": "CREATE_DRAFT", "kind": "offer", "sku": sku,
+                                    "basePlanId": matching_bp_id, "offerId": valid_oid,
+                                    "payload": _draft_intro_offer_body(want, matching_bp_id, valid_oid),
+                                    "detail": f"DRAFT intro offer ({intro['duration']} x{intro['recurrenceCount']} INR {intro['priceInr']})"})
+
+    for want in approved["oneTime"]:
+        sku = want["productId"]
+        have = ones.get(sku)
+        existing_opts = (have or {}).get("purchaseOptions", [])
+        if existing_opts:
+            good_opts = [
+                o for o in existing_opts
+                if "buyOption" in o
+                and _is_inr((_india(o.get("regionalPricingAndAvailabilityConfigs")) or {}).get("price"), want["priceInr"])
+            ]
+            if good_opts:
+                actions.append({"action": "SKIP", "kind": "oneTime", "sku": sku,
+                                "purchaseOptionId": good_opts[0].get("purchaseOptionId"),
+                                "detail": f"Matches approved one-time INR {want['priceInr']}"})
+            else:
+                actions.append({"action": "CONFLICT", "kind": "oneTime", "sku": sku,
+                                "detail": f"Existing purchase option(s) do not match approved INR {want['priceInr']}"})
+        else:
+            poid = purchase_option_ids.get(sku)
+            if not poid:
+                actions.append({"action": "REQUIRES_EXPLICIT_ID", "kind": "oneTime", "sku": sku,
+                                "detail": f"Provide Owner-approved purchaseOptionIds.{sku} (never invented automatically)"})
+                continue
+            valid_poid = _validate_explicit_id(poid, f"purchaseOptionIds.{sku}")
+            actions.append({"action": "CREATE_DRAFT", "kind": "oneTime", "sku": sku,
+                            "purchaseOptionId": valid_poid,
+                            "payload": _draft_one_time_body(want, valid_poid),
+                            "detail": f"DRAFT one-time product (INR {want['priceInr']})"})
+
+    return actions
+
+
+def sync_products(service, apply=False, explicit_ids=None):
+    """Dry-run by default; creates missing approved SKUs strictly in DRAFT state only.
+
+    Activation and customer-facing monetization are NEVER performed by this tool.
+    After --apply, performs mandatory API read-back via reconcile().
+    """
+    money = service.monetization()
+    subs_api = money.subscriptions()
+    approved = json.loads((ROOT / "play/approved_products.json").read_text(encoding="utf-8"))
+
+    def read_catalog():
+        subscriptions = _pages(subs_api.list, "subscriptions")
+        ones = _pages(money.onetimeproducts().list, "oneTimeProducts")
+        cache = {}
+
+        def offers_of(product, plan):
+            if (product, plan) not in cache:
+                cache[product, plan] = _pages(
+                    subs_api.basePlans().offers().list, "subscriptionOffers",
+                    productId=product, basePlanId=plan)
+            return cache[product, plan]
+
+        return subscriptions, ones, offers_of
+
+    subscriptions, ones, offers_of = read_catalog()
+    actions = plan_product_sync(approved, subscriptions, ones, offers_of, explicit_ids)
+    for item in actions:
+        print(f"  {item['action']} [{item['kind']}] {item['sku']}: {item['detail']}")
+
+    blocking = [a for a in actions if a["action"] in ("CONFLICT", "REQUIRES_EXPLICIT_ID")]
+    if blocking:
+        raise GuardError(
+            f"Product sync blocked ({len(blocking)} item(s) require explicit Owner-approved IDs or conflict resolution). Nothing was written."
+        )
+
+    creates = [a for a in actions if a["action"] == "CREATE_DRAFT"]
+    if not creates:
+        print("IDEMPOTENT: all 7 approved products already match; zero writes needed.")
+        return {"applied": False, "created": 0, "actions": actions}
+
+    if not apply:
+        print(f"DRY RUN: {len(creates)} DRAFT product/offer creation(s) planned. Nothing was written.")
+        return {"applied": False, "created": 0, "actions": actions}
+
+    for item in creates:
+        if item["kind"] == "subscription":
+            subs_api.create(
+                packageName=PACKAGE,
+                productId=item["sku"],
+                regionsVersion_version=REGIONS_VERSION,
+                body=item["payload"],
+            ).execute()
+        elif item["kind"] == "offer":
+            subs_api.basePlans().offers().create(
+                packageName=PACKAGE,
+                productId=item["sku"],
+                basePlanId=item["basePlanId"],
+                offerId=item["offerId"],
+                regionsVersion_version=REGIONS_VERSION,
+                body=item["payload"],
+            ).execute()
+        elif item["kind"] == "oneTime":
+            money.onetimeproducts().patch(
+                packageName=PACKAGE,
+                productId=item["sku"],
+                allowMissing=True,
+                regionsVersion_version=REGIONS_VERSION,
+                updateMask="purchaseOptions,listings",
+                body=item["payload"],
+            ).execute()
+
+    # Mandatory read-back verification (note: DRAFT items stay inactive until separate Owner activation).
+    rb_subs, rb_ones, rb_offers_of = read_catalog()
+    rb_rows = reconcile(approved, rb_subs, rb_ones, rb_offers_of)
+    for status, sku, item_name, detail in rb_rows:
+        print(f"  READ-BACK {status} {sku} [{item_name}]: {detail}")
+    print(f"Saved {len(creates)} DRAFT item(s). Activation and customer-facing monetization remain LOCKED.")
+    return {"applied": True, "created": len(creates), "actions": actions, "readBack": rb_rows}
+
+
 def _pages(method, key, **extra):
     items, token = [], None
     while True:
@@ -425,6 +750,9 @@ def main(argv=None):
     testers = sub.add_parser("testers")
     testers.add_argument("--group", required=True)
     testers.add_argument("--apply", action="store_true")
+    sync_p = sub.add_parser("sync-products")
+    sync_p.add_argument("--ids-json", default="")
+    sync_p.add_argument("--apply", action="store_true")
     build_check = sub.add_parser("verify-build")
     for name in ("--aab", "--manifest", "--sha", "--branch", "--version-code"):
         build_check.add_argument(name, required=True)
@@ -442,6 +770,10 @@ def main(argv=None):
         service = build_service()
         if args.command == "check":
             return 0 if check(service) else 1
+        if args.command == "sync-products":
+            explicit_ids = json.loads(Path(args.ids_json).read_text(encoding="utf-8")) if args.ids_json else None
+            sync_products(service, apply=args.apply, explicit_ids=explicit_ids)
+            return 0
         from googleapiclient.http import MediaFileUpload
         if args.command == "upload":
             media = MediaFileUpload(args.aab, mimetype="application/octet-stream", resumable=True)

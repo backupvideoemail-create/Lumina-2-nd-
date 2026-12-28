@@ -1,4 +1,4 @@
-name: Play Listing and Testers
+name: Play Listing, Products and Testers
 
 on:
   workflow_dispatch:
@@ -7,13 +7,17 @@ on:
         required: true
         default: listing
         type: choice
-        options: [listing, testers]
+        options: [listing, testers, sync-products]
       tester_group:
         description: "Only for testers: name@googlegroups.com"
         required: false
         type: string
+      ids_json_path:
+        description: "Only for sync-products: repo path to Owner-approved explicit IDs JSON (never invented)"
+        required: false
+        type: string
       confirm:
-        description: "Leave empty for a dry run. Type APPLY to save."
+        description: "Leave empty for a dry run. Type APPLY to save (DRAFT only for products; zero activation)."
         required: false
         type: string
 
@@ -53,10 +57,12 @@ jobs:
           PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           OPERATION: ${{ inputs.operation }}
           GROUP: ${{ inputs.tester_group }}
+          IDS_JSON_PATH: ${{ inputs.ids_json_path }}
           CONFIRM: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
           args=("$OPERATION")
           if [[ "$OPERATION" == "testers" ]]; then args+=(--group "$GROUP"); fi
+          if [[ "$OPERATION" == "sync-products" && -n "$IDS_JSON_PATH" ]]; then args+=(--ids-json "$IDS_JSON_PATH"); fi
           if [[ "$CONFIRM" == "APPLY" ]]; then args+=(--apply); fi
           python scripts/play/play_api.py "${args[@]}"
