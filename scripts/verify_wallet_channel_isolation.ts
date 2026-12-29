@@ -389,7 +389,8 @@ async function runWalletChannelIsolationTests() {
             productId: 'sub_double_bonanza_weekly',
             latestSuccessfulOrderId: 'GPA.INTRO.0001',
             expiryTime: new Date(endIntroMs).toISOString(),
-            offerDetails: { basePlanId: 'weekly-499', offerId: 'intro-1rs-24h', offerTags: ['intro'] }
+            offerDetails: { basePlanId: 'weekly-499', offerId: 'intro-1rs-24h', offerTags: ['intro'] },
+            offerPhase: { introductoryPrice: {} }
           }]
         }), { status: 200 });
       }
