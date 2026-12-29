@@ -79,4 +79,7 @@ for tab, name in (("Studio", "05-studio"), ("Avatar", "06-avatar"),
     shot(name)
 swipe_up()
 shot("08-plans-more")
+swipe_up()
+swipe_up()
+shot("09-plans-bottom")
 (OUT / "activity.txt").write_text(shell("dumpsys activity activities | grep -i resumed", check=False))

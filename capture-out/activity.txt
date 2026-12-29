@@ -1,5 +1,0 @@
-    topResumedActivity=ActivityRecord{c58366c u0 com.aiprimestudio.app/.MainActivity t8}
-      state=RESUMED delayedResume=false finishing=false
-  Resumed activities in task display areas (from top to bottom):
-    Resumed: ActivityRecord{c58366c u0 com.aiprimestudio.app/.MainActivity t8}
-  ResumedActivity: ActivityRecord{c58366c u0 com.aiprimestudio.app/.MainActivity t8}
