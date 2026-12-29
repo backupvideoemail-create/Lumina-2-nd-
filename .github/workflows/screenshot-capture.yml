@@ -12,12 +12,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Download the release AAB built from main 7b517448
+      - name: Download the release AAB built from main 4d77f108
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 52310943324 -R "$GITHUB_REPOSITORY" -n app-release-aab -D "$RUNNER_TEMP/aab"
-          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52310943324 --jq .head_sha)" = 7b517448ef4413674cd0e49dcdb13143b71e0cf3
+          gh run download 52459213895 -R "$GITHUB_REPOSITORY" -n app-release-aab -D "$RUNNER_TEMP/aab"
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52459213895 --jq .head_sha)" = 4d77f108fb203e6b03325272ab3487ad31f3ccc1
       - name: Build a universal APK from the AAB
         run: |
           cd "$RUNNER_TEMP"
