@@ -5,8 +5,15 @@ interface ServiceAccountConfig {
   private_key: string;
 }
 
+const DOUBLE_BONANZA_IDS = ['sub_double_bonanza_weekly', 'plan_intro_daily', 'sub_intro_daily'];
+
+// Play/OAuth statuses worth asking again about: throttling and server-side failures.
+const isRetryableStatus = (status: unknown) => status === 429 || (typeof status === 'number' && status >= 500);
+
 export interface GooglePlayVerificationResult {
   verified: boolean;
+  /** The check could not be completed (429, 5xx or network). It says nothing about the purchase. */
+  retryable?: boolean;
   orderId?: string;
   purchaseState?: number;
   subscriptionState?: string | number;
@@ -77,7 +84,9 @@ class GooglePlayService {
 
     if (!tokenRes.ok) {
       const errText = await tokenRes.text();
-      throw new Error(`Failed to obtain Google Play OAuth token: ${tokenRes.status} ${errText}`);
+      throw Object.assign(new Error(`Failed to obtain Google Play OAuth token: ${tokenRes.status} ${errText}`), {
+        status: tokenRes.status
+      });
     }
 
     const data = await tokenRes.json();
@@ -190,9 +199,30 @@ class GooglePlayService {
           if (!isActiveOrGrace) {
             return {
               verified: false,
+              orderId: subData.lineItems?.[0]?.latestSuccessfulOrderId || subData.latestOrderId,
               subscriptionState: state,
               rawDetails: subData,
               error: `Subscription is not active. State: ${state}`
+            };
+          }
+
+          // The pricing phase comes only from Play's lineItems[].offerPhase (exactly one field is set).
+          // Offer IDs, tags and durations persist across renewals and are never evidence of the phase.
+          const phaseItem = subData.lineItems?.[0];
+          const phases = Object.keys(phaseItem?.offerPhase || {});
+          const phase = phases.length === 1 ? phases[0] : undefined;
+          const cycleOrderId = String(phaseItem?.latestSuccessfulOrderId || subData.latestOrderId || '');
+          // Order IDs: the first order has no suffix; renewals end in ..0, ..1, ..2
+          const isRenewalCycle = /\.\.\d+$/.test(cycleOrderId);
+          const isIntroOffer = phase === 'introductoryPrice' && !isRenewalCycle && cycleOrderId !== '';
+          if (DOUBLE_BONANZA_IDS.includes(productId) && !isIntroOffer && phase !== 'basePrice') {
+            // Fail closed before acknowledging: no credits, and Play refunds unacknowledged purchases.
+            return {
+              verified: false,
+              orderId: cycleOrderId || undefined,
+              subscriptionState: state,
+              rawDetails: subData,
+              error: 'Google Play pricing phase is missing or conflicting; no entitlement until it can be verified.'
             };
           }
 
@@ -221,19 +251,7 @@ class GooglePlayService {
           const offerDetails = lineItem?.offerDetails;
           const basePlanId = offerDetails?.basePlanId;
           const offerId = offerDetails?.offerId;
-          const offerTags = offerDetails?.offerTags || [];
           const expiryTime = subData.expiryTime || lineItem?.expiryTime;
-          const startTime = subData.startTime;
-
-          // Determine intro offer status authoritatively from duration and offer tags
-          const durationHours = (startTime && expiryTime)
-            ? (new Date(expiryTime).getTime() - new Date(startTime).getTime()) / (3600 * 1000)
-            : 0;
-          const isIntroOffer = Boolean(
-            (offerId && String(offerId).toLowerCase().includes('intro')) ||
-            offerTags.includes('intro') ||
-            (durationHours > 0 && durationHours <= 36)
-          );
 
           return {
             verified: true,
@@ -252,6 +270,7 @@ class GooglePlayService {
         }
 
         // 2. Fallback to Subscriptions v1 API
+        const v2Retryable = isRetryableStatus(resV2.status);
         const urlV1 = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/subscriptions/${productId}/tokens/${encodeURIComponent(purchaseToken)}`;
         const resV1 = await fetch(urlV1, {
           headers: { Authorization: `Bearer ${accessToken}` }
@@ -261,16 +280,26 @@ class GooglePlayService {
           const errText = await resV1.text();
           return {
             verified: false,
+            retryable: v2Retryable || isRetryableStatus(resV1.status),
             error: `Google Play API subscription verification failed: HTTP ${resV1.status} - ${errText}`
           };
         }
 
         const dataV1 = await resV1.json();
+        if (DOUBLE_BONANZA_IDS.includes(productId)) {
+          return {
+            verified: false,
+            retryable: v2Retryable,
+            rawDetails: dataV1,
+            error: 'Google Play pricing phase is unavailable; no entitlement until it can be verified.'
+          };
+        }
         // paymentState: 0 = Payment pending, 1 = Payment received, 2 = Free trial
         const isValid = dataV1.paymentState === 1 || dataV1.paymentState === 2;
         if (!isValid) {
           return {
             verified: false,
+            retryable: v2Retryable,
             rawDetails: dataV1,
             error: `Subscription paymentState is invalid: ${dataV1.paymentState}`
           };
@@ -357,8 +386,11 @@ class GooglePlayService {
         };
       }
     } catch (err: any) {
+      // fetch throws TypeError/AbortError/TimeoutError on network failure; a truncated body throws SyntaxError.
       return {
         verified: false,
+        retryable:
+          isRetryableStatus(err?.status) || ['TypeError', 'AbortError', 'TimeoutError', 'SyntaxError'].includes(err?.name),
         error: `Network or crypto error verifying Google Play purchase: ${err.message}`
       };
     }
