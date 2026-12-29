@@ -1127,6 +1127,19 @@ export interface AdminTestRun {
   createdAt: string;
 }
 
+export interface PlayReconciliation {
+  id: string;
+  userId?: string;
+  subscriptionId: string;
+  tokenHash: string;
+  orderId?: string;
+  messageId?: string;
+  notificationType: number;
+  reason: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+}
+
 export interface AdminActivityLog {
   id: string;
   actorEmail: string;
@@ -1163,6 +1176,7 @@ export interface ProductionDatabaseSchema {
   faceSwapScenes: FaceSwapScene[];
   userLikes: Record<string, string[]>; // userId -> templateId[]
   processedWebhooks: string[];
+  playReconciliations?: PlayReconciliation[];
   reports: Array<{ id: string; generationId: string; reason: string; timestamp: string }>;
   adminTestRuns?: AdminTestRun[];
   categoryPrompts?: Record<string, string>;
@@ -6723,6 +6737,36 @@ export class ProductionDatabase {
     if (!this.db.processedWebhooks.includes(eventId)) {
       this.db.processedWebhooks.push(eventId);
     }
+    this.save();
+  }
+
+  /**
+   * Durable record of a Google Play event that could not be turned into an entitlement and needs a human.
+   * Create-once, so a redelivery never reopens a resolved record. A failed write throws so the caller retries.
+   * Holds a purchase-token hash, never the token.
+   */
+  public async recordPlayReconciliation(entry: Omit<PlayReconciliation, 'id' | 'status' | 'createdAt'>): Promise<void> {
+    if (this.isStrictAuthoritativeUnavailable()) {
+      throw new AuthoritativeDatabaseError('Authoritative Firestore database is unavailable to record Play reconciliation.');
+    }
+    const id = `playrec_${crypto
+      .createHash('sha256')
+      .update([entry.tokenHash, entry.orderId || entry.messageId || '', entry.notificationType, entry.reason].join('|'))
+      .digest('hex')
+      .slice(0, 40)}`;
+    const record: PlayReconciliation = { ...entry, id, status: 'open', createdAt: new Date().toISOString() };
+    const fsDb = this.firestoreDb;
+    if (fsDb) {
+      const ref = fsDb.collection('play_reconciliations').doc(id);
+      if (!(await ref.get()).exists) {
+        const syncRes = await this.syncToFirestore('play_reconciliations', id, record);
+        if (!syncRes.cloudPersisted) {
+          throw new AuthoritativeDatabaseError(`Failed to persist Play reconciliation '${id}': ${syncRes.error || 'write failed'}`);
+        }
+      }
+    }
+    if (!this.db.playReconciliations) this.db.playReconciliations = [];
+    if (!this.db.playReconciliations.some((r) => r.id === id)) this.db.playReconciliations.push(record);
     this.save();
   }
 

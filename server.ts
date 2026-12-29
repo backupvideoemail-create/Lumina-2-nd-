@@ -16714,8 +16714,40 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
       });
     }
 
+    // A Play event that cannot become an entitlement is kept for a human. Throws if it cannot be stored (500 -> redelivery).
+    const flagPlayReconciliation = async (reason: string, userId?: string, orderId?: string) => {
+      await prodDb.recordPlayReconciliation({
+        userId,
+        subscriptionId: subscriptionId || 'unknown',
+        tokenHash: crypto.createHash('sha256').update(String(purchaseToken || '')).digest('hex'),
+        orderId,
+        messageId,
+        notificationType,
+        reason
+      });
+      emitCloudMonitoringEvent(
+        'PAYMENT_FAILURE',
+        'ERROR',
+        `Google Play RTDN needs reconciliation (${reason}) for ${subscriptionId || 'unknown'}`,
+        { subscriptionId: subscriptionId || 'unknown', notificationType }
+      );
+    };
+    // 503 is the only thing that makes Pub/Sub redeliver; the message is deliberately not marked processed.
+    const retryLater = () => {
+      emitCloudMonitoringEvent(
+        'PAYMENT_FAILURE',
+        'WARNING',
+        `Google Play RTDN verification temporarily unavailable for ${subscriptionId || 'unknown'}; awaiting redelivery`,
+        { subscriptionId: subscriptionId || 'unknown', notificationType }
+      );
+      return res.status(503).json({ status: 'retry', notificationType, reason: 'play_api_temporarily_unavailable' });
+    };
+
     const sub = await prodDb.getSubscriptionByMandateOrIdAuthoritative(purchaseToken);
     if (!sub) {
+      if (notificationType === 2 || (notificationType === 1 && subscriptionId === 'sub_double_bonanza_weekly')) {
+        await flagPlayReconciliation('subscription_not_mapped');
+      }
       emitCloudMonitoringEvent(
         'PAYMENT_FAILURE',
         'WARNING',
@@ -16734,6 +16766,65 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
     const lastEventMillis = Number((sub as any).lastRtdnEventTimeMillis || 0);
     const isStaleEvent = parsedEventMillis > 0 && lastEventMillis > 0 && parsedEventMillis < lastEventMillis;
     const resolvedSubProductId = subscriptionId || sub.planId;
+    const isDoubleBonanza = subscriptionId === 'sub_double_bonanza_weekly' || sub.planId === 'plan_intro_daily';
+
+    // Exact-once per Play order ID: creditWallet rejects a reference it has already credited.
+    const grantRenewal = async (orderId: string) => {
+      const renewalCredits = isDoubleBonanza ? 400 : (subscriptionId === 'sub_monthly_creator' ? 1200 : 230);
+      const renewalAmount = isDoubleBonanza ? 499 : (subscriptionId === 'sub_monthly_creator' ? 998 : 199);
+
+      await prodDb.creditWallet(
+        userId,
+        renewalCredits,
+        `${sub.planName} Verified Renewal`,
+        orderId,
+        'renewal' as any,
+        sub.planId,
+        { channel: 'PLAY' }
+      );
+
+      await prodDb.recordPayment({
+        id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        orderId,
+        paymentId: purchaseToken,
+        userId,
+        provider: 'google_play',
+        channel: 'PLAY',
+        amount: renewalAmount,
+        currency: 'INR',
+        type: 'subscription',
+        status: 'captured',
+        isAutoPay: true,
+        verificationStatus: 'verified',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+    };
+
+    // RECOVERED (type 1) alone never earns credits. Double Bonanza gets them only when Play shows an ACTIVE,
+    // base-price renewal order that has not been credited yet. Runs even for out-of-order events.
+    let recoveryCheck: Awaited<ReturnType<typeof googlePlayService.verifyPurchase>> | undefined;
+    if (notificationType === 1 && isDoubleBonanza) {
+      recoveryCheck = await googlePlayService.verifyPurchase(
+        'com.aiprimestudio.app',
+        resolvedSubProductId,
+        purchaseToken,
+        true
+      );
+      if (!recoveryCheck.verified && (recoveryCheck.retryable || recoveryCheck.acknowledgementPending)) {
+        return retryLater();
+      }
+      if (!recoveryCheck.verified || !recoveryCheck.orderId) {
+        await flagPlayReconciliation('recovery_not_verified', userId, recoveryCheck.orderId);
+      } else if (
+        recoveryCheck.subscriptionState === 'SUBSCRIPTION_STATE_ACTIVE' &&
+        recoveryCheck.lineItems?.[0]?.offerPhase?.basePrice &&
+        /\.\.\d+$/.test(recoveryCheck.orderId) &&
+        !(await prodDb.hasTransactionForReference(recoveryCheck.orderId))
+      ) {
+        await grantRenewal(recoveryCheck.orderId);
+      }
+    }
 
     // Always allow idempotent renewal verification (type 2), even if timestamps arrive close/out-of-order,
     // while blocking older state transitions from overwriting newer subscription status.
@@ -16746,12 +16837,15 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
         true
       );
 
+      if (!verifyResult.verified && (verifyResult.retryable || verifyResult.acknowledgementPending)) {
+        return retryLater();
+      }
+
       if (!verifyResult.verified || !verifyResult.orderId) {
-        emitCloudMonitoringEvent(
-          'PAYMENT_FAILURE',
-          'WARNING',
-          `Google Play renewal RTDN unverified or missing authoritative orderId for ${resolvedSubProductId}`,
-          { subscriptionId: resolvedSubProductId, notificationType }
+        await flagPlayReconciliation(
+          !verifyResult.verified ? 'renewal_not_verified' : 'missing_authoritative_order_id',
+          userId,
+          verifyResult.orderId
         );
         return res.status(202).json({
           status: 'reconciliation_required',
@@ -16764,37 +16858,18 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
       const latestOrderId = verifyResult.orderId;
       const isAlreadyCredited = await prodDb.hasTransactionForReference(latestOrderId);
 
-      if (!isAlreadyCredited) {
-        const isDoubleBonanza = subscriptionId === 'sub_double_bonanza_weekly' || sub.planId === 'plan_intro_daily';
-        const renewalCredits = isDoubleBonanza ? 400 : (subscriptionId === 'sub_monthly_creator' ? 1200 : 230);
-        const renewalAmount = isDoubleBonanza ? 499 : (subscriptionId === 'sub_monthly_creator' ? 998 : 199);
-
-        await prodDb.creditWallet(
-          userId,
-          renewalCredits,
-          `${sub.planName} Verified Renewal`,
-          latestOrderId,
-          'renewal' as any,
-          sub.planId,
-          { channel: 'PLAY' }
-        );
-
-        await prodDb.recordPayment({
-          id: `pay_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-          orderId: latestOrderId,
-          paymentId: purchaseToken,
-          userId,
-          provider: 'google_play',
-          channel: 'PLAY',
-          amount: renewalAmount,
-          currency: 'INR',
-          type: 'subscription',
-          status: 'captured',
-          isAutoPay: true,
-          verificationStatus: 'verified',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+      if (!isAlreadyCredited && isDoubleBonanza && !verifyResult.lineItems?.[0]?.offerPhase?.basePrice) {
+        await flagPlayReconciliation('renewal_not_base_price', userId, latestOrderId);
+        return res.status(202).json({
+          status: 'reconciliation_required',
+          notificationType,
+          alertEmitted: true,
+          reason: 'renewal_not_base_price'
         });
+      }
+
+      if (!isAlreadyCredited) {
+        await grantRenewal(latestOrderId);
       }
 
       if (!isStaleEvent) {
@@ -16806,7 +16881,7 @@ app.post('/api/billing/googleplay/rtdn', async (req, res) => {
       }
     } else if (!isStaleEvent) {
       // Authoritatively re-verify EVERY real subscription RTDN event against Google Play Developer API
-      const verifyResult = await googlePlayService.verifyPurchase(
+      const verifyResult = recoveryCheck ?? await googlePlayService.verifyPurchase(
         'com.aiprimestudio.app',
         resolvedSubProductId,
         purchaseToken,

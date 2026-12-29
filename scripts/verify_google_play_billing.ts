@@ -1083,6 +1083,129 @@ async function runGooglePlayBillingTests() {
     await renew('rtdn_msg_cycle_2');
     assert((await balanceC()) === before + 800, 'A later cycle on the same token grants another 400 credits');
 
+    console.log('\n--- SUITE 5C: RTDN retry, reconciliation records and recovery ---');
+    let eventClock = Date.now() + 10_000;
+    const rtdn = (notificationType: number, messageId: string, purchaseToken = 'tok_double_rtdn', eventTime = (eventClock += 10)) =>
+      postRtdn(
+        {
+          packageName: 'com.aiprimestudio.app',
+          eventTimeMillis: String(eventTime),
+          subscriptionNotification: { notificationType, purchaseToken, subscriptionId: 'sub_double_bonanza_weekly' }
+        },
+        messageId
+      );
+    const walletC = async () => {
+      const w: any = await baseDb.getWalletAuthoritative(userCId);
+      return { total: w.balance as number, play: (w.playBalance || 0) as number, web: (w.webBalance || 0) as number };
+    };
+    const records = async () =>
+      (await fsMock.collection('play_reconciliations').where('status', '==', 'open').get()).docs.map((d: any) => d.data());
+    const processed = (messageId: string) => baseDb.isWebhookProcessed(`rtdn_${messageId}`);
+    const setPlay = (offerPhase: any, orderId: string, state = 'SUBSCRIPTION_STATE_ACTIVE') => {
+      mockBehavior.subV2Handler = () => ({
+        status: 200,
+        body: {
+          subscriptionState: state,
+          acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+          lineItems: [{ productId: 'sub_double_bonanza_weekly', latestSuccessfulOrderId: orderId, offerPhase }]
+        }
+      });
+    };
+    const failPlay = (status: number | 'network') => {
+      mockBehavior.subV2Handler = () => {
+        if (status === 'network') throw new TypeError('fetch failed');
+        return { status, body: { error: 'mock' } };
+      };
+      mockBehavior.subV1Handler = undefined;
+    };
+
+    const start = await walletC();
+    const recordsAtStart = (await records()).length;
+    for (const failure of [429, 500, 503, 'network'] as const) {
+      failPlay(failure);
+      const res = await rtdn(2, 'rtdn_retry_msg');
+      assert(res.status === 503 && !(await processed('rtdn_retry_msg')),
+        `Transient Play failure (${failure}) returns 503 and leaves the message unprocessed`);
+    }
+    failPlay(500);
+    mockBehavior.subV1Handler = () => ({ status: 200, body: { paymentState: 1, acknowledgementState: 1, orderId: 'GPA.9999-0001..3' } });
+    assert((await rtdn(2, 'rtdn_retry_msg')).status === 503, 'v2 5xx with a v1 answer (no pricing phase) is still retried');
+    assert((await walletC()).total === start.total && (await records()).length === recordsAtStart,
+      'Transient failures grant nothing and create no reconciliation record');
+
+    setPlay({ basePrice: {} }, 'GPA.9999-0001..3');
+    const redelivered = await rtdn(2, 'rtdn_retry_msg');
+    const afterRetry = await walletC();
+    assert(redelivered.status === 200 && afterRetry.total === start.total + 400 && (await processed('rtdn_retry_msg')),
+      'Redelivery after recovery of the Play API grants exactly 400 credits');
+    assert(afterRetry.play === start.play + 400 && afterRetry.web === start.web, 'Renewal credits stay in the PLAY wallet only');
+    const grant = (await fsMock.collection('credit_grants').where('referenceId', '==', 'GPA.9999-0001..3').get()).docs[0].data();
+    assert(Date.parse(grant.expiresAt) - Date.parse(grant.grantedAt) === 7 * 86400_000, 'Renewal credits are valid for seven days');
+    await rtdn(2, 'rtdn_retry_msg');
+    await rtdn(2, 'rtdn_retry_msg_other_id');
+    assert((await walletC()).total === afterRetry.total, 'Duplicate delivery adds nothing');
+
+    mockBehavior.subV1Handler = undefined;
+    failPlay(404);
+    const invalid = await rtdn(2, 'rtdn_invalid');
+    const afterInvalid = await records();
+    assert(invalid.status === 202 && (await walletC()).total === afterRetry.total && afterInvalid.length === recordsAtStart + 1,
+      'Permanently invalid purchase: 202, zero credits, one durable reconciliation record');
+    assert(!JSON.stringify(afterInvalid).includes('tok_double_rtdn') && afterInvalid.some((r: any) => r.userId === userCId),
+      'Reconciliation record identifies the user and stores no raw purchase token');
+    await rtdn(2, 'rtdn_invalid');
+    assert((await records()).length === recordsAtStart + 1, 'Redelivery does not duplicate the reconciliation record');
+    failPlay(404);
+    mockBehavior.subV1Handler = () => ({ status: 200, body: { paymentState: 1, acknowledgementState: 1, orderId: 'GPA.9999-0001..4' } });
+    assert((await rtdn(2, 'rtdn_v1_only')).status === 202 && (await walletC()).total === afterRetry.total,
+      'v1-only answer for a permanent v2 error grants nothing');
+    mockBehavior.subV1Handler = undefined;
+
+    for (const [name, phase, orderId] of [
+      ['missing', undefined, 'GPA.7777-0001..0'],
+      ['ambiguous', { introductoryPrice: {}, basePrice: {} }, 'GPA.7777-0001..1'],
+      ['introductory', { introductoryPrice: {} }, 'GPA.7777-0001']
+    ] as const) {
+      setPlay(phase, orderId);
+      const count = (await records()).length;
+      const res = await rtdn(2, `rtdn_phase_${name}`);
+      assert(res.status === 202 && (await walletC()).total === afterRetry.total && (await records()).length === count + 1,
+        `${name} phase on a renewal event: zero credits and a reconciliation record`);
+    }
+
+    failPlay(503);
+    assert((await rtdn(1, 'rtdn_rec_retry')).status === 503 && !(await processed('rtdn_rec_retry')),
+      'Recovery with a transient failure returns 503 and stays unprocessed');
+    setPlay({ basePrice: {} }, 'GPA.9999-0001..3');
+    await rtdn(1, 'rtdn_rec_old');
+    setPlay({ basePrice: {} }, 'GPA.9999-0001..4', 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD');
+    await rtdn(1, 'rtdn_rec_grace');
+    setPlay({ basePrice: {} }, 'GPA.9999-0001..4', 'SUBSCRIPTION_STATE_ON_HOLD');
+    await rtdn(1, 'rtdn_rec_hold');
+    setPlay({ basePrice: {} }, 'GPA.8888-0001');
+    await rtdn(1, 'rtdn_rec_initial');
+    setPlay(undefined, 'GPA.9999-0001..4');
+    await rtdn(1, 'rtdn_rec_nophase');
+    assert((await walletC()).total === afterRetry.total,
+      'Recovery without a new paid renewal order (old, grace, on hold, initial or unknown phase) grants nothing');
+
+    setPlay({ basePrice: {} }, 'GPA.9999-0001..4');
+    const recovered = await rtdn(1, 'rtdn_rec_paid');
+    assert(recovered.status === 200 && (await walletC()).total === afterRetry.total + 400,
+      'Recovery with a new paid base-price order grants exactly 400 credits');
+    await rtdn(1, 'rtdn_rec_paid');
+    await rtdn(1, 'rtdn_rec_paid_again');
+    await rtdn(2, 'rtdn_rec_then_renewed');
+    assert((await walletC()).total === afterRetry.total + 400, 'The recovered order is credited once across event types');
+    setPlay({ basePrice: {} }, 'GPA.9999-0001..5');
+    await rtdn(1, 'rtdn_rec_out_of_order', 'tok_double_rtdn', 1);
+    assert((await walletC()).total === afterRetry.total + 800, 'An out-of-order recovery still credits its new paid order');
+
+    const beforeUnmapped = (await records()).length;
+    const unmapped = await rtdn(2, 'rtdn_unmapped_record', 'tok_never_seen');
+    assert(unmapped.status === 202 && (await records()).length === beforeUnmapped + 1,
+      'Renewal for an unmapped subscription keeps a reconciliation record');
+
     console.log('\n--- SUITE 6: Financial Safety Partial-Failure Fault Injection (No Financial Logic Modified) ---');
     mockBehavior.productHandler = () => ({
       status: 200,
