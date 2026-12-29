@@ -466,11 +466,6 @@ export const PlansModal: React.FC = () => {
                         <p className="text-[11px] sm:text-xs font-medium text-stone-300 pl-0.5">
                           24 Hours Validity
                         </p>
-                        {isIntroActivationPending && (
-                          <p className="text-[10px] font-semibold text-amber-300/95 pl-0.5">
-                            Launch offer · Activation pending
-                          </p>
-                        )}
                       </div>
 
                       {/* Right Side: LIMITED TIME OFFER badge above right-aligned ₹1 and struck-through ₹499 */}
@@ -609,8 +604,6 @@ export const PlansModal: React.FC = () => {
                         ? `Connecting to ${gatewayLabel}...`
                         : introOfferState === 'pending_reconciliation' && isIntroPlanSelected
                         ? 'Verify Pending ₹1 Payment'
-                        : isIntroPlanSelected && isIntroActivationPending
-                        ? '₹1 Offer · Activation Pending'
                         : isIntroPlanSelected
                         ? 'Continue & Pay ₹1'
                         : `Continue & Pay ₹${currentPlan.price}`}
@@ -619,10 +612,8 @@ export const PlansModal: React.FC = () => {
                   </motion.button>
 
                   <div className="text-center pt-2 px-2">
-                    <p className="text-[9px] text-stone-300/90 leading-snug tracking-tight font-normal max-w-md mx-auto">
-                      {isIntroPlanSelected && isIntroActivationPending
-                        ? 'The ₹1 Double Bonanza launch offer is preserved for future activation and is not currently purchasable. Select Creator Weekly or Creator Monthly to purchase credits.'
-                        : 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.'}
+                    <p className="text-[10px] text-stone-300/90 leading-snug tracking-tight font-normal max-w-md mx-auto">
+                      Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.
                     </p>
                   </div>
                 </>

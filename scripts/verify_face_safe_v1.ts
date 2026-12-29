@@ -154,7 +154,7 @@ async function main() {
   // 8. UI disclosures & ₹1 activation-pending guards
   const plansSrc = readText('src/components/PlansModal.tsx');
   check('PlansModal checks doubleBonanzaAvailable', plansSrc.includes('doubleBonanzaAvailable'));
-  check('PlansModal discloses pending activation for ₹1 offer', plansSrc.includes('Activation pending') && plansSrc.includes('Activation Pending'));
+  check('PlansModal removes default Activation Pending labels and shows exact auto-renew disclosure', !plansSrc.includes('Activation pending') && !plansSrc.includes('Activation Pending') && plansSrc.includes('Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.'));
 
   const adminSrc = readText('src/components/AdminDashboardModal.tsx');
   check('AdminDashboardModal wires PATCH /api/admin/reports/', adminSrc.includes('/api/admin/reports/'));

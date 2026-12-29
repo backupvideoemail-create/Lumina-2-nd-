@@ -53,7 +53,7 @@ export const CENTRAL_SUBSCRIPTION_PLANS: CentralSubscriptionPlan[] = [
     validityHours: 24,
     autoPayEnabled: true,
     scheduleRule: 'next_calendar_day',
-    disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.',
+    disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.',
     badge: 'HOT',
     isIntro: true,
     isPopular: true
@@ -73,7 +73,7 @@ export const CENTRAL_SUBSCRIPTION_PLANS: CentralSubscriptionPlan[] = [
     validityHours: 168,
     autoPayEnabled: true,
     scheduleRule: 'interval_days',
-    disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.',
+    disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.',
     badge: 'Weekly'
   },
   {
@@ -91,7 +91,7 @@ export const CENTRAL_SUBSCRIPTION_PLANS: CentralSubscriptionPlan[] = [
     validityHours: 720,
     autoPayEnabled: true,
     scheduleRule: 'interval_days',
-    disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.',
+    disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.',
     badge: 'Best Value'
   }
 ];
@@ -107,7 +107,7 @@ export const SUBSCRIPTION_CONFIG = {
   validityHours: 24,
   timezone: 'Asia/Kolkata',
   timezoneOffsetMinutes: 330, // UTC+5:30 (Indian Standard Time for INR ₹ transactions)
-  disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.',
+  disclosureText: 'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.',
   plans: CENTRAL_SUBSCRIPTION_PLANS
 } as const;
 

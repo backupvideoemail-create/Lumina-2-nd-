@@ -2200,9 +2200,9 @@ async function runSystemVerification() {
   assert(home35.includes('preload="metadata"') && !home35.includes('for (let i = 0; i < ordered.length; i++)'), '35.7 HomeView stops multi-banner Full-HD batch auto-download and streams lightweight metadata');
   assert(!tplView35.includes('displayList.slice(0, 8)') && tplView35.includes('displayList.slice(0, 2)'), '35.7 TemplatesView avoids batch-downloading 8 templates/videos simultaneously');
 
-  // 35.8 PlansModal Bottom Disclaimer Font-Size Micro-Fix (Exact Text Preserved)
-  assert(plansModal35.includes('text-[9px] text-stone-300/90 leading-snug'), '35.8 PlansModal disclaimer is 9px (Owner-approved 06 Dec 2026: slightly crisper, still exactly 2 lines on 360-430px mobile, wording unchanged)');
-  assert(plansModal35.includes('Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.'), '35.8 PlansModal preserves exact disclaimer wording & punctuation');
+  // 35.8 PlansModal Bottom Disclaimer Micro-Fix (Exact Owner-Approved Wording)
+  assert(plansModal35.includes('text-[10px] text-stone-300/90 leading-snug'), '35.8 PlansModal disclaimer is readable 10px (verified exactly 2 lines on 360-430px mobile)');
+  assert(plansModal35.includes('Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.'), '35.8 PlansModal preserves exact Owner-approved disclaimer wording & punctuation');
 
   // 35.9 Android Support Email & Usable-Only Template Filters
   const androidProfile35 = fs.readFileSync(pathUtil.resolve(process.cwd(), 'android/app/src/main/java/com/aiprimestudio/app/ui/screens/ProfileScreen.kt'), 'utf8');

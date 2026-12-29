@@ -868,11 +868,12 @@ fun SubscriptionScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = "Google Play Subscriptions auto-renew unless cancelled at least 24 hours prior to renewal in your Google Play account (Settings > Payments & Subscriptions). Unused subscription credits do not rollover; purchased one-time Top-Up credits never expire.",
+            text = "Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.",
             fontSize = 10.sp,
             color = TextMuted,
             textAlign = TextAlign.Center,
-            lineHeight = 14.sp
+            lineHeight = 14.sp,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

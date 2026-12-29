@@ -541,7 +541,7 @@ async function runFocusedRazorpayTests() {
     console.log('\n--- TEST 4: Disclosure Lock, Config Integrity, Secret Scoping & Live Server Probes ---');
     const plansModalSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PlansModal.tsx'), 'utf-8');
     const approvedDisclosure =
-      'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled at least 24 hours before renewal.';
+      'Subscription auto-renews at the fixed price and billing frequency shown on your payment screen, unless cancelled before renewal.';
     const disclosureCount = plansModalSource.split(approvedDisclosure).length - 1;
     assert(disclosureCount === 1, `PlansModal preserves exact single approved disclosure sentence verbatim once (count=${disclosureCount})`);
     assert(
